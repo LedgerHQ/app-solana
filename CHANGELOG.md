@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use docker lint and remove third party workflows
 - Transaction Check uses the SDK Transaction Check feature
 - The signature confirmation text gives the risk level and the operation, for example "Accept threat and sign transaction to send SOL?"
+- The Transaction Check switch is the first item of the settings page
 
 ### Fixed
 

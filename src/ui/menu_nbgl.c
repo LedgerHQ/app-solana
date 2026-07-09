@@ -42,13 +42,13 @@ static const nbgl_contentInfoList_t infoList = {
 };
 
 enum {
-    BLIND_SIGNING_IDX = 0,
-    PUBLIC_KEY_LENGTH_IDX,
-    DISPLAY_MODE_IDX,
-    FULL_INSTRUCTION_DISPLAY_IDX,
 #ifdef HAVE_TX_CHECK
     TRANSACTION_CHECKS_IDX,
 #endif
+    BLIND_SIGNING_IDX,
+    PUBLIC_KEY_LENGTH_IDX,
+    DISPLAY_MODE_IDX,
+    FULL_INSTRUCTION_DISPLAY_IDX,
     NB_SETTINGS_SWITCHES,
 };
 static nbgl_layoutSwitch_t G_switches[NB_SETTINGS_SWITCHES];
