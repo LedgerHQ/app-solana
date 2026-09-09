@@ -131,6 +131,8 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     bool dest_ata_ok = false;
     bool dest_sol_address_ok = false;
     bool create_token_account_received = false;
+    // Only the fees are summed and compared with the fee validated by Exchange
+    uint64_t sol_spent = 0;
 
     if (g_trusted_info == NULL || !g_trusted_info->received) {
         // This case should never happen because this is already checked at TX parsing
@@ -185,17 +187,9 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                 amount_ok = true;
                 break;
 
-            case SummaryItemAmount:
-                if (strcmp(G_transaction_summary_title, "Max fees") == 0) {
-                    if (!check_swap_fee(G_transaction_summary_text)) {
-                        PRINTF("check_swap_fee failed\n");
-                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
-                                                    SWAP_EC_ERROR_WRONG_FEES,
-                                                    SWAP_EC_APP_GENERIC,
-                                                    "Token fee mismatch: %s",
-                                                    G_transaction_summary_text);
-                    }
-                } else {
+            case SummaryItemAmount: {
+                if (strcmp(G_transaction_summary_title, "Max fees") != 0 &&
+                    strcmp(G_transaction_summary_title, "Funded with min") != 0) {
                     PRINTF("Refusing non fee amount in token swap context\n");
                     send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
                                                 SWAP_EC_ERROR_WRONG_METHOD,
@@ -203,10 +197,35 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                 "Non-fee amount in token swap: %s",
                                                 G_transaction_summary_title);
                 }
+                if (strcmp(G_transaction_summary_title, "Max fees") == 0) {
+                    uint64_t lamports = 0;
+                    if (transaction_summary_get_item_amount(i, &lamports) != 0) {
+                        PRINTF("Failed to read the lamports of the SOL amount\n");
+                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                    SWAP_EC_ERROR_GENERIC,
+                                                    SWAP_EC_APP_GENERIC,
+                                                    "Unreadable SOL amount: %s",
+                                                    G_transaction_summary_title);
+                    }
+                    if (sol_spent > UINT64_MAX - lamports) {
+                        PRINTF("Overflow while adding the SOL amounts of the transaction\n");
+                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                    SWAP_EC_ERROR_WRONG_FEES,
+                                                    SWAP_EC_APP_GENERIC,
+                                                    "SOL amounts overflow at: %s",
+                                                    G_transaction_summary_title);
+                    }
+                    sol_spent += lamports;
+                } else {
+                    // The rent is not summed: the lamports per byte rate is a network value the
+                    // application cannot read
+                    PRINTF("Not summing the rent of the created account\n");
+                }
                 break;
+            }
 
             case SummaryItemPubkey:
-                if (strcmp(G_transaction_summary_title, "Create token account") == 0) {
+                if (strcmp(G_transaction_summary_title, "Create token acct") == 0) {
                     if (strcmp(g_trusted_info->encoded_token_address, G_transaction_summary_text) !=
                         0) {
                         PRINTF("Create ATA address does not match with address in descriptor\n");
@@ -264,6 +283,13 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                     G_transaction_summary_text);
                     }
                     dest_ata_ok = true;
+                } else {
+                    PRINTF("Refused pubkey title '%s'\n", G_transaction_summary_title);
+                    send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                SWAP_EC_ERROR_WRONG_METHOD,
+                                                SWAP_EC_APP_GENERIC,
+                                                "Unexpected pubkey title: %s",
+                                                G_transaction_summary_title);
                 }
                 break;
 
@@ -322,6 +348,14 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                     mint_ok,
                                     dest_ata_ok,
                                     dest_sol_address_ok);
+    }
+
+    // The summed fees must fit in the fee validated by Exchange
+    if (!check_swap_fee_raw_less_or_equal(sol_spent)) {
+        PRINTF("check_swap_fee_raw_less_or_equal failed on the SOL spent\n");
+        send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                               SWAP_EC_ERROR_WRONG_FEES,
+                               SWAP_EC_APP_GENERIC);
     }
 
     // Reaching here means all checks passed
@@ -548,8 +582,16 @@ int handle_sign_message_parse_message(void) {
                 start_blind_sign_error_ui();
                 return reply_sw(ApduReplySdkNotSupported);
             } else {
-                // Blind sign allowed. Prepare UI items content
+                // Blind sign allowed. Prepare UI items content.
+                // A refused message may have left items behind, start from a clean state
+                transaction_summary_reset();
                 transaction_summary_set_blind_signing(true);
+
+                // Re-add the extension warning the reset above cleared
+                if (message_print_extension_warning() != 0) {
+                    PRINTF("Failed to re-add the extension warning\n");
+                    return io_send_sw(ApduReplySolanaSummaryFinalizeFailed);
+                }
 
                 SummaryItem *item = transaction_summary_primary_item();
                 summary_item_set_string(item, "Unrecognized", "format");

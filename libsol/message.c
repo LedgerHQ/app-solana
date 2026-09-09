@@ -17,7 +17,7 @@
 #include "app_mem_utils.h"
 
 static void debug_print_header(const MessageHeader *header) {
-    PRINTF("instructions_length = %d\n", header->instructions_length);
+    PRINTF("instructions_length = %u\n", header->instructions_length);
     PRINTF("num_required_signatures = %d\n", header->pubkeys_header.num_required_signatures);
     PRINTF("num_readonly_signed_accounts = %d\n",
            header->pubkeys_header.num_readonly_signed_accounts);
@@ -50,23 +50,36 @@ static int parse_validate_and_debug_instruction_accounts(Parser *parser,
             return -1;
         }
     }
-    // size_t counter: accounts_length is a size_t (compact-u16) and can exceed 255;
-    // a uint8_t index would wrap and loop forever.
+    // accounts_length is a compact-u16 and can exceed 255, a uint8_t index would wrap
     for (size_t i = 0; i < instruction->accounts_length; ++i) {
         if (instruction->accounts[i] >= header->pubkeys_header.pubkeys_length) {
             // ALT-loaded account: not present in the wire format, cannot be resolved on device
-            PRINTF("accounts[%d] = pubkeys[%d] = <ALT loaded>\n",
-                   (int) i,
-                   instruction->accounts[i]);
+            PRINTF("accounts[%u] = pubkeys[%d] = <ALT loaded>\n", i, instruction->accounts[i]);
         } else {
-            PRINTF("accounts[%d] = pubkeys[%d] = %.*H\n",
-                   (int) i,
+            PRINTF("accounts[%u] = pubkeys[%d] = %.*H\n",
+                   i,
                    instruction->accounts[i],
                    PUBKEY_SIZE,
                    header->pubkeys[instruction->accounts[i]].data);
         }
     }
     return 0;
+}
+
+// Set while parsing the last processed message
+static bool G_generate_extension_warning;
+
+int message_print_extension_warning() {
+    int ret = 0;
+
+    if (G_generate_extension_warning) {
+        PRINTF("Print the token extension warning\n");
+        ret = print_spl_token_extension_warning();
+    } else {
+        PRINTF("No token extension warning to print\n");
+    }
+
+    return ret;
 }
 
 // Inner worker: the instruction buffers are caller-owned (allocated and freed by
@@ -78,17 +91,12 @@ static int process_message_body_inner(const uint8_t *message_body,
                                       InstructionInfo **display_instruction_info) {
     const MessageHeader *header = &print_config->header;
 
-    // Track if given transaction contains token2022 extensions that are not fully supported
-    // Needed to display user proper warning
-    bool generate_extension_warning = false;
-
     size_t display_instruction_count = 0;
 
     Parser parser = {message_body, message_body_length};
     for (size_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
         Instruction instruction;
-        // Every account is displayed to the user and therefore must be resolvable in the statically
-        // listed keys. An ALT-loaded index is rejected and no account is returned.
+        // Every account is displayed and be resolvable in the statically listed keys, reject ALT
         if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header, false) !=
             0) {
             PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n",
@@ -129,7 +137,7 @@ static int process_message_body_inner(const uint8_t *message_body,
                                                  &info->spl_token,
                                                  &ignore_instruction_info) == 0) {
                     info->kind = program_id;
-                    generate_extension_warning |= info->spl_token.generate_extension_warning;
+                    G_generate_extension_warning |= info->spl_token.generate_extension_warning;
                 }
                 break;
             case ProgramIdSystem: {
@@ -177,7 +185,7 @@ static int process_message_body_inner(const uint8_t *message_body,
                 case ProgramIdVote:
                 case ProgramIdComputeBudget:
                 case ProgramIdUnknown:
-                    PRINTF("Registered info %d to display in slot %d\n",
+                    PRINTF("Registered info %d to display in slot %u\n",
                            info->kind,
                            display_instruction_count);
                     display_instruction_info[display_instruction_count++] = info;
@@ -202,15 +210,12 @@ static int process_message_body_inner(const uint8_t *message_body,
     // If we don't know about all the instructions, bail
     for (size_t i = 0; i < header->instructions_length; i++) {
         if (instruction_info[i].kind == ProgramIdUnknown) {
-            PRINTF("Unknown program id for instruction n %d\n", i);
+            PRINTF("Unknown program id for instruction n %u\n", i);
             return -1;
         }
     }
 
-    if (generate_extension_warning) {
-        PRINTF("generate_extension_warning\n");
-        BAIL_IF(print_spl_token_extension_warning());
-    }
+    BAIL_IF(message_print_extension_warning());
     if (print_transaction(print_config, display_instruction_info, display_instruction_count) != 0) {
         PRINTF("print_transaction failed\n");
         return -1;
@@ -224,6 +229,10 @@ int process_message_body(const uint8_t *message_body,
                          const PrintConfig *print_config) {
     const MessageHeader *header = &print_config->header;
     debug_print_header(header);
+
+    // Clear before the first refusal path, the blind signing screen reads it back
+    G_generate_extension_warning = false;
+
     BAIL_IF(header->instructions_length == 0);
 
     // Size the instruction buffers to the real count; bounded by the wire
@@ -258,6 +267,10 @@ int process_message_body_with_descriptor(const uint8_t *message_body,
                                          const PrintConfig *print_config) {
     const MessageHeader *header = &print_config->header;
     debug_print_header(header);
+
+    // Clear before the first refusal path, the blind signing screen reads it back
+    G_generate_extension_warning = false;
+
     BAIL_IF(header->instructions_length == 0);
     BAIL_IF(!instruction_descriptor_received());
 
@@ -265,8 +278,8 @@ int process_message_body_with_descriptor(const uint8_t *message_body,
     size_t received_descriptors = get_descriptor_count();
     if (received_descriptors != header->instructions_length) {
         PRINTF("Error: received %u descriptors but message has %u instructions\n",
-               (unsigned) received_descriptors,
-               (unsigned) header->instructions_length);
+               received_descriptors,
+               header->instructions_length);
         return -1;
     }
 
@@ -284,7 +297,7 @@ int process_message_body_with_descriptor(const uint8_t *message_body,
                    (int) ins_idx);
             return -1;
         }
-        PRINTF("Checking instruction length %d data '%.*H'\n",
+        PRINTF("Checking instruction length %u data '%.*H'\n",
                instruction.data_length,
                instruction.data_length,
                instruction.data);
