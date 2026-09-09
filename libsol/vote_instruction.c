@@ -116,26 +116,36 @@ static int parse_vote_update_validator_id_instruction(Parser *parser,
                                                       const Instruction *instruction,
                                                       const MessageHeader *header,
                                                       VoteUpdateValidatorIdInfo *info) {
-    InstructionAccountsIterator it;
-    instruction_accounts_iterator_init(&it, header, instruction);
+    PRINTF("Parse vote update validator ID data_length=%u accounts_length=%u\n",
+           instruction->data_length,
+           instruction->accounts_length);
 
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
-    if (instruction->data_length == sizeof(uint32_t)) {
-        // 1.0.8+, 1.1.3+ format
-        // https://github.com/solana-labs/solana/pull/8947
-        BAIL_IF(instruction_accounts_iterator_next(&it, &info->new_validator_id));
-    } else if (instruction->data_length == (sizeof(uint32_t) + sizeof(Pubkey))) {
-        // Before 1.0.8 and 1.1.3, the validaotr identity was passed
-        // as an instruction arg
-        BAIL_IF(parse_pubkey(parser, &info->new_validator_id));
-        // Skip clock sysvar
-        BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    } else {
+    if (instruction->data_length != sizeof(uint32_t)) {
+        PRINTF("Invalid vote update validator ID data_length=%u\n", instruction->data_length);
+        return 1;
+    }
+    if (!parser_is_empty(parser)) {
+        PRINTF("Vote update validator ID has %u trailing data bytes\n", parser->buffer_length);
         return 1;
     }
 
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
+    InstructionAccountsIterator it;
+    instruction_accounts_iterator_init(&it, header, instruction);
 
+    if (instruction_accounts_iterator_next(&it, &info->account) != 0) {
+        PRINTF("Vote update validator ID is missing vote account\n");
+        return 1;
+    }
+    if (instruction_accounts_iterator_next(&it, &info->new_validator_id) != 0) {
+        PRINTF("Vote update validator ID is missing new validator identity\n");
+        return 1;
+    }
+    if (instruction_accounts_iterator_next(&it, &info->authority) != 0) {
+        PRINTF("Vote update validator ID is missing authority\n");
+        return 1;
+    }
+
+    PRINTF("Parsed vote update validator ID\n");
     return 0;
 }
 

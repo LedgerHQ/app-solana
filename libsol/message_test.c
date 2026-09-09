@@ -1301,7 +1301,7 @@ void test_process_message_body_vote_authorize_both_checked_mismatched_accounts()
     process_message_body_and_expect_refusal(message, sizeof(message));
 }
 
-void test_process_message_body_vote_update_node_v1_0_7() {
+void test_process_message_body_vote_update_validator_id_with_trailing_data() {
     uint8_t message[] = {
         1, 1, 2,
         4,
@@ -1320,19 +1320,7 @@ void test_process_message_body_vote_update_node_v1_0_7() {
                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 4);
-
-    Pubkey expected_node = {{
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
-    }};
-    char bs58_expected[BASE58_PUBKEY_LENGTH];
-    encode_base58(&expected_node, sizeof(expected_node), bs58_expected, sizeof(bs58_expected));
-    char expected[SUMMARY_LENGTH + 2 + SUMMARY_LENGTH + 1];
-    print_summary(bs58_expected, expected, sizeof(expected), SUMMARY_LENGTH, SUMMARY_LENGTH);
-
-    transaction_summary_display_item(1, DisplayFlagNone); // node id
-    assert_string_equal(G_transaction_summary_text, expected);
+    process_message_body_and_expect_refusal(message, sizeof(message));
 }
 
 void test_process_message_body_vote_update_node_v1_0_8() {
@@ -3860,7 +3848,7 @@ int main() {
     RUN_TEST(test_process_message_body_vote_authorize_both_mismatched_accounts);
     RUN_TEST(test_process_message_body_vote_authorize_both_checked_mismatched_accounts);
     RUN_TEST(test_process_message_body_vote_update_commission);
-    RUN_TEST(test_process_message_body_vote_update_node_v1_0_7);
+    RUN_TEST(test_process_message_body_vote_update_validator_id_with_trailing_data);
     RUN_TEST(test_process_message_body_vote_update_node_v1_0_8);
     RUN_TEST(test_process_message_body_stake_delegate);
     RUN_TEST(test_process_message_body_stake_delegate_with_nonce);
