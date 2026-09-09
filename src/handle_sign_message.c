@@ -590,7 +590,7 @@ int handle_sign_message_parse_message(void) {
                 // Re-add the extension warning the reset above cleared
                 if (message_print_extension_warning() != 0) {
                     PRINTF("Failed to re-add the extension warning\n");
-                    return io_send_sw(ApduReplySolanaSummaryFinalizeFailed);
+                    return reply_sw(ApduReplySolanaSummaryFinalizeFailed);
                 }
 
                 SummaryItem *item = transaction_summary_primary_item();
