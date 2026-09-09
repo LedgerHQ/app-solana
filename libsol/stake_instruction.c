@@ -8,6 +8,7 @@
 #include <string.h>
 
 const Pubkey stake_program_id = {{PROGRAM_ID_STAKE}};
+static const Pubkey default_pubkey = {{0}};
 
 static int parse_stake_instruction_kind(Parser *parser, enum StakeInstructionKind *kind) {
     uint32_t maybe_kind;
@@ -580,7 +581,10 @@ int print_stake_initialize_info(const char *primary_title,
 
     int64_t lockup_time = info->lockup.unix_timestamp;
     uint64_t lockup_epoch = info->lockup.epoch;
-    if (lockup_time > 0 || lockup_epoch > 0) {
+    bool has_lockup = lockup_time > 0 || lockup_epoch > 0;
+    bool has_custodian = (info->lockup.present & StakeLockupHasCustodian) &&
+                         !pubkeys_equal(info->lockup.custodian, &default_pubkey);
+    if (has_lockup) {
         if (lockup_time > 0) {
             item = transaction_summary_general_item();
             BAIL_IF(summary_item_set_timestamp(item, "Lockup time", lockup_time));
@@ -590,7 +594,9 @@ int print_stake_initialize_info(const char *primary_title,
             item = transaction_summary_general_item();
             summary_item_set_u64(item, "Lockup epoch", lockup_epoch);
         }
+    }
 
+    if (has_lockup || has_custodian) {
         item = transaction_summary_general_item();
         summary_item_set_pubkey(item, "Lockup authority", info->lockup.custodian);
     } else if (print_config->expert_mode) {

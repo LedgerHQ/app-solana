@@ -134,7 +134,10 @@ void test_process_message_body_ix_with_unknown_program_id_fail() {
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
-static void process_message_body_and_sanity_check(const uint8_t* message, size_t message_length, size_t expected_fields) {
+static void process_message_body_and_sanity_check_with_title(const uint8_t *message,
+                                                             size_t message_length,
+                                                             size_t expected_fields,
+                                                             const char *expected_title) {
     PrintConfig print_config = {0};
     print_config.expert_mode = true;
     Parser parser = { message, message_length };
@@ -146,11 +149,27 @@ static void process_message_body_and_sanity_check(const uint8_t* message, size_t
 
     enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
+    bool title_found = false;
     assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
     assert(num_kinds == expected_fields);
     for (size_t i = 0; i < num_kinds; i++) {
         assert(transaction_summary_display_item(i, DisplayFlagNone) == 0);
+        if (expected_title != NULL && strcmp(G_transaction_summary_title, expected_title) == 0) {
+            title_found = true;
+        }
     }
+    if (expected_title != NULL) {
+        assert(title_found);
+    }
+}
+
+static void process_message_body_and_sanity_check(const uint8_t *message,
+                                                  size_t message_length,
+                                                  size_t expected_fields) {
+    process_message_body_and_sanity_check_with_title(message,
+                                                     message_length,
+                                                     expected_fields,
+                                                     NULL);
 }
 
 // Compares the value shown by the only item of the finalized summary that carries this title
@@ -495,10 +514,13 @@ void test_process_message_body_create_stake_account_no_lockup() {
                 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
                 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                BYTES32_BS58_5
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 7);
+    process_message_body_and_sanity_check_with_title(message,
+                                                     sizeof(message),
+                                                     7,
+                                                     "Lockup authority");
 }
 
 void test_process_message_body_nonced_stake_create_with_seed_checked() {
