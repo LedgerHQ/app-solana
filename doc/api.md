@@ -500,7 +500,10 @@ N/A
 
 _This command closes the descriptor stream. It checks that an `INSTRUCTION_INFO` was
 received for every distinct `(PROGRAM_ID, DISCRIMINATOR)` the transaction uses and that each
-template's substructures matched its committed hash, then runs the merge engine and
+template's substructures matched its committed hash. It then asserts the account shape of
+every instruction whose template carries an `ACCOUNT_SCHEMA`: the account count lies within
+`COUNT_MIN` and `COUNT_MAX`, and every slot satisfies its constraint nibble. A template
+without the field leaves the account list unconstrained. It finally runs the merge engine and
 preformats the review in RAM. It displays nothing. Requires `STREAMING`, and moves the
 session to `FINALIZED`._
 

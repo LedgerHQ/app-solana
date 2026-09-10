@@ -12,6 +12,7 @@
 #include "ledger_pki.h"
 #include "tlv_library.h"
 #include "tlv_parser_cs_value.h"
+#include "cs_account_schema.h"
 #include "cs_instruction_template.h"
 #include "cs_substructure.h"
 #include "reply.h"
@@ -35,6 +36,7 @@ typedef struct tlv_out_s {
     // OWNER_ASSOC_OWNER is a VALUE sub-TLV
     cs_value_t owner_assoc_owner;
     bool owner_assoc_owner_parsed;
+    buffer_t account_schema;
 
     cx_sha256_t hash_ctx;
     buffer_t signature;
@@ -106,6 +108,14 @@ static bool handle_owner_assoc_owner(const tlv_data_t *data, tlv_out_t *out) {
     return true;
 }
 
+static bool handle_account_schema(const tlv_data_t *data, tlv_out_t *out) {
+    // No copy: keep a view into the message, decoded once the signature is verified.
+    return get_buffer_from_tlv_data(data,
+                                    &out->account_schema,
+                                    CS_ACCOUNT_SCHEMA_HEADER_SIZE,
+                                    G_command.message_length);
+}
+
 static bool handle_signature(const tlv_data_t *data, tlv_out_t *out) {
     return get_buffer_from_tlv_data(data,
                                     &out->signature,
@@ -129,6 +139,7 @@ static bool handle_common(const tlv_data_t *data, tlv_out_t *out);
     X(0x09, II_TAG_MINT_ASSOC_MINT,     handle_mint_assoc_mint,     ENFORCE_UNIQUE_TAG) \
     X(0x0A, II_TAG_OWNER_ASSOC_ACCOUNT, handle_owner_assoc_account, ENFORCE_UNIQUE_TAG) \
     X(0x0B, II_TAG_OWNER_ASSOC_OWNER,   handle_owner_assoc_owner,   ENFORCE_UNIQUE_TAG) \
+    X(0x0C, II_TAG_ACCOUNT_SCHEMA,      handle_account_schema,      ENFORCE_UNIQUE_TAG) \
     X(0x15, II_TAG_SIGNATURE,           handle_signature,           ENFORCE_UNIQUE_TAG)
 // clang-format on
 
@@ -291,6 +302,18 @@ int handle_provide_instruction_info(void) {
                                                     tlv_extracted.owner_assoc_owner.payload.size) !=
             0) {
             PRINTF("Error: failed to set owner association\n");
+            return reply_sw(ApduReplySolanaInvalidInstructionInfo);
+        }
+    }
+
+    // ACCOUNT_SCHEMA is optional; when absent the account list is unconstrained.
+    if (TLV_CHECK_RECEIVED_TAGS(tlv_extracted.received_tags, II_TAG_ACCOUNT_SCHEMA)) {
+        PRINTF("account_schema     = %.*H\n",
+               tlv_extracted.account_schema.size,
+               tlv_extracted.account_schema.ptr);
+        if (cs_instruction_template_set_account_schema(tlv_extracted.account_schema.ptr,
+                                                       tlv_extracted.account_schema.size) != 0) {
+            PRINTF("Error: failed to set account schema\n");
             return reply_sw(ApduReplySolanaInvalidInstructionInfo);
         }
     }

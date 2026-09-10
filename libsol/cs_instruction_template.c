@@ -139,6 +139,8 @@ static void free_template_owned_buffers(cs_instruction_template_t *template) {
     template->account_reset_count = 0;
 
     free_stored_value(&template->owner_assoc_owner);
+    cs_account_schema_free(&template->account_schema);
+    template->has_account_schema = false;
 }
 
 // Grow the builder's display-field array by one zeroed slot and return it, or
@@ -679,6 +681,23 @@ int cs_instruction_template_set_mint_assoc(uint8_t account_idx, uint8_t mint_idx
     builder->mint_assoc_account = account_idx;
     builder->mint_assoc_mint = mint_idx;
     builder->has_mint_assoc = true;
+    return 0;
+}
+
+int cs_instruction_template_set_account_schema(const uint8_t *payload, size_t size) {
+    cs_instruction_template_t *builder = cs_instruction_template_current();
+    if (builder == NULL) {
+        PRINTF("cs_instruction_template_set_account_schema: no builder open\n");
+        return -1;
+    }
+    // ENFORCE_UNIQUE_TAG bounds this to one call per builder; release defensively anyway.
+    cs_account_schema_free(&builder->account_schema);
+    builder->has_account_schema = false;
+    if (cs_account_schema_decode(payload, size, &builder->account_schema) != 0) {
+        PRINTF("cs_instruction_template_set_account_schema: decode refused\n");
+        return -1;
+    }
+    builder->has_account_schema = true;
     return 0;
 }
 

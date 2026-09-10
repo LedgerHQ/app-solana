@@ -12,7 +12,8 @@ from solders.instruction import Instruction, AccountMeta
 
 from application_client.solana import (SolanaClient, INS, CLA, P2_NONE, P1_NON_CONFIRM, ErrorType,
                                       TokenAccountStateTag, AltResolutionTag, EnumVariantTag,
-                                      InstructionInfoTag, ValueTag)
+                                      InstructionInfoTag, ValueTag, AccountConstraint,
+                                      build_account_schema, pack_account_constraint)
 from application_client.solana_signing_partners import GENERIC_CLEAR_SIGNING_PARTNER
 from application_client.solana_cmd_builder import verify_signature
 from application_client.tlv import format_tlv
@@ -168,6 +169,22 @@ def _craft_instruction_with_accounts(sol: SolanaClient, program_id: bytes, data:
     for pubkey_bytes in extra_accounts:
         accounts.append(AccountMeta(pubkey=Pubkey.from_bytes(pubkey_bytes),
                                     is_signer=False, is_writable=True))
+    instruction = Instruction(
+        program_id=Pubkey.from_bytes(program_id),
+        accounts=accounts,
+        data=data,
+    )
+    return sol.craft_tx([instruction], sender)
+
+
+def _craft_instruction_with_readonly_accounts(sol: SolanaClient, program_id: bytes, data: bytes,
+                                              extra_accounts: list) -> bytes:
+    """Build a message with one instruction carrying extra readonly non-signer accounts."""
+    sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    accounts = [AccountMeta(pubkey=sender, is_signer=True, is_writable=True)]
+    for pubkey_bytes in extra_accounts:
+        accounts.append(AccountMeta(pubkey=Pubkey.from_bytes(pubkey_bytes),
+                                    is_signer=False, is_writable=False))
     instruction = Instruction(
         program_id=Pubkey.from_bytes(program_id),
         accounts=accounts,
@@ -959,6 +976,90 @@ def test_instruction_info_with_owner_assoc(backend):
     _wipe_session(sol)
 
 
+# ── ACCOUNT_SCHEMA INGEST ────────────────────────────────────────────────────
+
+# The spec worked example, spl_token.transfer: two writable slots then a slot
+# under no constraint, with an unbounded tail.
+_EITHER_EITHER = pack_account_constraint(AccountConstraint.EITHER, AccountConstraint.EITHER)
+_EITHER_WRITABLE = pack_account_constraint(AccountConstraint.EITHER, AccountConstraint.REQUIRED)
+_SIGNER_EITHER = pack_account_constraint(AccountConstraint.REQUIRED, AccountConstraint.EITHER)
+_FORBIDDEN_SIGNER = pack_account_constraint(AccountConstraint.FORBIDDEN, AccountConstraint.EITHER)
+TRANSFER_ACCOUNT_SCHEMA = build_account_schema(
+    count_min=3,
+    slots=[_EITHER_WRITABLE, _EITHER_WRITABLE, _EITHER_EITHER],
+    remaining_policy=_EITHER_EITHER,
+)
+
+
+def test_instruction_info_with_account_schema(backend):
+    """The optional ACCOUNT_SCHEMA payload of the spec worked example is accepted."""
+    sol = SolanaClient(backend)
+    _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
+    assert TRANSFER_ACCOUNT_SCHEMA == bytes.fromhex("03ff03059905")
+    sol.provide_instruction_info(
+        program_id=b'\x01' * 32,
+        discriminator=b'\xab\xcd\xef\x01',
+        operation_type="Transfer",
+        substructures_hash=b'\x00' * 32,
+        idl_type_pool=b'\x01\x02\x03',
+        idl_root_type=0,
+        account_schema=TRANSFER_ACCOUNT_SCHEMA,
+    )
+    _wipe_session(sol)
+
+
+@pytest.mark.parametrize("payload,reason", [
+    (bytes([0x00, 0xFF, 0x00]), "payload shorter than the four-byte header"),
+    (bytes([0x03, 0xFF, 0x03, 0x05, 0x99]), "SLOT_MASK one byte short"),
+    (bytes([0x03, 0xFF, 0x03, 0x05, 0x99, 0x05, 0x00]), "SLOT_MASK one byte long"),
+    (bytes([0x03, 0xFF, 0x03, 0x05, 0x99, 0x15]), "trailing SLOT_MASK nibble not zero"),
+    (bytes([0x01, 0xFF, 0x01, 0x15, 0x05]), "REMAINING_POLICY high nibble not zero"),
+])
+def test_instruction_info_malformed_account_schema_rejected(backend, payload, reason):
+    """A payload that does not match its own SLOT_COUNT is refused at ingest."""
+    sol = SolanaClient(backend)
+    _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_info(
+            program_id=b'\x01' * 32,
+            discriminator=b'\xab\xcd\xef\x01',
+            operation_type="Transfer",
+            substructures_hash=b'\x00' * 32,
+            idl_type_pool=b'\x01\x02\x03',
+            idl_root_type=0,
+            account_schema=payload,
+        )
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_INFO
+    _wipe_session(sol)
+
+
+@pytest.mark.parametrize("payload", [
+    # Reserved on the SIGNER axis of slot 0.
+    bytes([0x01, 0xFF, 0x01, 0x05, 0x07]),
+    # Reserved on the WRITABLE axis of slot 0.
+    bytes([0x01, 0xFF, 0x01, 0x05, 0x0D]),
+    # Reserved inside REMAINING_POLICY.
+    bytes([0x01, 0xFF, 0x01, 0x0D, 0x05]),
+])
+def test_instruction_info_reserved_constraint_rejected(backend, payload):
+    """The reserved constraint value has no meaning, so the descriptor is refused
+    rather than read as "no constraint" on that slot."""
+    sol = SolanaClient(backend)
+    _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_info(
+            program_id=b'\x01' * 32,
+            discriminator=b'\xab\xcd\xef\x01',
+            operation_type="Transfer",
+            substructures_hash=b'\x00' * 32,
+            idl_type_pool=b'\x01\x02\x03',
+            idl_root_type=0,
+            account_schema=payload,
+        )
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_INFO
+    _wipe_session(sol)
+
+
 # ── BRIDGE: GENERIC PREVIEW → INFO → SUBSTRUCTURE → PROMPT UI DISPLAY ─────────
 
 # Synthetic program whose single instruction argument struct is {u32, u64},
@@ -1036,6 +1137,156 @@ def test_bridge_walks_instruction(backend, sol, scenario_navigator, root_pytest_
         scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
 
     assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+# ── ACCOUNT_SCHEMA ENFORCEMENT AT FINALIZE ───────────────────────────────────
+
+def _finalize_bridge_with_account_schema(sol: SolanaClient, message: bytes,
+                                         account_schema) -> None:
+    """Stream a bridge session carrying `account_schema` and finalize it.
+
+    Raises ExceptionRAPDU when the device refuses the shape.
+    """
+    _begin_session(sol, message)
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=hashlib.sha256(display_field).digest(),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+        account_schema=account_schema,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+
+
+def _bridge_message_with_writable_accounts(sol: SolanaClient) -> bytes:
+    """Three slots: the signing fee payer, then two writable non-signers."""
+    return _craft_instruction_with_accounts(sol, BRIDGE_PROGRAM_ID,
+                                            _bridge_instruction_data(1000, 5_000_000),
+                                            [b'\x21' * 32, b'\x22' * 32])
+
+
+def _bridge_message_with_readonly_accounts(sol: SolanaClient) -> bytes:
+    """Three slots: the signing fee payer, then two readonly non-signers."""
+    return _craft_instruction_with_readonly_accounts(sol, BRIDGE_PROGRAM_ID,
+                                                     _bridge_instruction_data(1000, 5_000_000),
+                                                     [b'\x21' * 32, b'\x22' * 32])
+
+
+def test_cs_account_schema_shape_fits(backend, sol):
+    """Three writable slots satisfy the worked-example commitment, so the session
+    finalizes exactly as it does without the field."""
+    _finalize_bridge_with_account_schema(sol,
+                                         _bridge_message_with_writable_accounts(sol),
+                                         TRANSFER_ACCOUNT_SCHEMA)
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_absent_leaves_shape_unconstrained(backend, sol):
+    """ACCOUNT_SCHEMA is optional: a template without it accepts any account list,
+    including one that the worked-example commitment would refuse."""
+    _finalize_bridge_with_account_schema(sol,
+                                         _craft_single_instruction_message(
+                                             sol, BRIDGE_PROGRAM_ID,
+                                             _bridge_instruction_data(1000, 5_000_000)),
+                                         None)
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_count_below_minimum_refused(backend, sol):
+    """A one-account instruction cannot carry the three slots the template names,
+    so its ACCOUNT_PATH indices would point at accounts it never described."""
+    message = _craft_single_instruction_message(sol, BRIDGE_PROGRAM_ID,
+                                                _bridge_instruction_data(1000, 5_000_000))
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        _finalize_bridge_with_account_schema(sol, message, TRANSFER_ACCOUNT_SCHEMA)
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_count_above_maximum_refused(backend, sol):
+    """COUNT_MAX is enforced when a descriptor pins one."""
+    schema = build_account_schema(count_min=1,
+                                  slots=[_EITHER_EITHER],
+                                  remaining_policy=_EITHER_EITHER,
+                                  count_max=1)
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        _finalize_bridge_with_account_schema(sol,
+                                             _bridge_message_with_writable_accounts(sol),
+                                             schema)
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_unbounded_tail_accepted(backend, sol):
+    """COUNT_MAX 0xFF admits an undeclared tail, which REMAINING_POLICY then judges."""
+    schema = build_account_schema(count_min=1,
+                                  slots=[_EITHER_EITHER],
+                                  remaining_policy=_EITHER_EITHER)
+    _finalize_bridge_with_account_schema(sol,
+                                         _bridge_message_with_writable_accounts(sol),
+                                         schema)
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_writable_required_unmet_refused(backend, sol):
+    """A slot the template needs writable is readonly in the message."""
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        _finalize_bridge_with_account_schema(sol,
+                                             _bridge_message_with_readonly_accounts(sol),
+                                             TRANSFER_ACCOUNT_SCHEMA)
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_signer_required_unmet_refused(backend, sol):
+    """A slot the template needs signed holds a non-signer."""
+    schema = build_account_schema(count_min=2,
+                                  slots=[_EITHER_EITHER, _SIGNER_EITHER],
+                                  remaining_policy=_EITHER_EITHER)
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        _finalize_bridge_with_account_schema(sol,
+                                             _bridge_message_with_writable_accounts(sol),
+                                             schema)
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_signer_forbidden_violated_refused(backend, sol):
+    """A slot the template refuses to see signed holds the signing fee payer."""
+    schema = build_account_schema(count_min=1,
+                                  slots=[_FORBIDDEN_SIGNER],
+                                  remaining_policy=_EITHER_EITHER)
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        _finalize_bridge_with_account_schema(sol,
+                                             _bridge_message_with_writable_accounts(sol),
+                                             schema)
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_cs_account_schema_remaining_policy_enforced(backend, sol):
+    """Slots past SLOT_COUNT are judged by REMAINING_POLICY, not left unchecked."""
+    schema = build_account_schema(count_min=1,
+                                  slots=[_EITHER_EITHER],
+                                  remaining_policy=_EITHER_WRITABLE)
+    # The two readonly tail slots break the policy.
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        _finalize_bridge_with_account_schema(sol,
+                                             _bridge_message_with_readonly_accounts(sol),
+                                             schema)
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+    # The same policy over a writable tail finalizes.
+    _finalize_bridge_with_account_schema(sol,
+                                         _bridge_message_with_writable_accounts(sol),
+                                         schema)
     _wipe_session(sol)
 
 

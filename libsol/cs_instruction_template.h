@@ -22,6 +22,7 @@
 #include <stdint.h>
 
 #include "cx.h"
+#include "cs_account_schema.h"
 #include "sol/cs_value_source.h"
 #include "sol/pubkey.h"
 
@@ -334,6 +335,8 @@ typedef struct cs_instruction_template_s {
     bool has_owner_assoc;
     uint8_t owner_assoc_account;
     cs_stored_value_t owner_assoc_owner;  // pubkey-resolving VALUE, owned
+    bool has_account_schema;
+    cs_account_schema_t account_schema;  // account-shape commitment, owned
 } cs_instruction_template_t;
 
 // Open a fresh in-flight builder committed to `target_hash` (the SHA-256 the
@@ -443,6 +446,11 @@ int cs_instruction_template_set_owner_assoc(uint8_t account_idx,
                                             uint8_t owner_source,
                                             const uint8_t *owner_payload,
                                             size_t owner_payload_size);
+
+// Decode the ACCOUNT_SCHEMA payload onto the in-flight builder, which then owns
+// the SLOT_MASK copy. Returns 0, -1 on no builder / malformed payload /
+// allocation failure.
+int cs_instruction_template_set_account_schema(const uint8_t *payload, size_t size);
 
 // Promote the in-flight builder into the committed array. Must be called only
 // once the substructure accumulation has matched the committed target. Returns 0

@@ -367,6 +367,13 @@ bool pubkey_index_is_writable(const MessageHeader *header,
     return writable;
 }
 
+bool pubkey_index_is_signer(const MessageHeader *header, uint16_t global_index) {
+    // The resolved key list opens with the signers, so the index alone decides.
+    bool signer = (global_index < header->pubkeys_header.num_required_signatures);
+    PRINTF("pubkey_index_is_signer: index=%d signer=%d\n", global_index, signer);
+    return signer;
+}
+
 int resolve_alt_loaded_index(const uint8_t *transaction,
                              size_t transaction_size,
                              uint16_t global_index,

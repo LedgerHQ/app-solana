@@ -5,6 +5,7 @@
 #include "cs_transaction.h"
 #include "cs_merge_engine.h"
 #include "cs_display_renderer.h"
+#include "cs_account_schema.h"
 #include "cs_instruction_template.h"
 #include "cs_token_account_cache.h"
 #include "cs_alt_cache.h"
@@ -798,6 +799,15 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
         instruction->data_length);
     if (template == NULL) {
         PRINTF("finalize cs: no template for instruction, refusing to sign\n");
+        return -1;
+    }
+    // A template committing to an account shape must fit the instruction it matched,
+    // otherwise its ACCOUNT_PATH indices point at accounts it never described.
+    if (template->has_account_schema && !cs_account_schema_matches(&template->account_schema,
+                                                                   header,
+                                                                   instruction,
+                                                                   alt_writable_count)) {
+        PRINTF("finalize cs: instruction does not fit its template account schema\n");
         return -1;
     }
     result->template = template;

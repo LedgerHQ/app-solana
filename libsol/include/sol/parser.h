@@ -120,3 +120,8 @@ int message_alt_writable_count(const uint8_t *transaction,
 bool pubkey_index_is_writable(const MessageHeader *header,
                               size_t alt_writable_count,
                               uint16_t global_index);
+
+// Whether the account at `global_index` in the resolved key ordering signs the
+// message. Solana requires every signer among the static keys, so an ALT-loaded
+// index is never a signer.
+bool pubkey_index_is_signer(const MessageHeader *header, uint16_t global_index);

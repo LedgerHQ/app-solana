@@ -258,7 +258,44 @@ class InstructionInfoTag(IntEnum):
     MINT_ASSOC_MINT = 0x09
     OWNER_ASSOC_ACCOUNT = 0x0A
     OWNER_ASSOC_OWNER = 0x0B
+    ACCOUNT_SCHEMA = 0x0C
     SIGNATURE = 0x15
+
+
+class AccountConstraint(IntEnum):
+    """One axis of an ACCOUNT_SCHEMA slot constraint nibble."""
+    FORBIDDEN = 0
+    EITHER = 1
+    REQUIRED = 2
+    RESERVED = 3
+
+
+# COUNT_MAX sentinel: the on-chain account count has no upper bound.
+ACCOUNT_COUNT_UNBOUNDED = 0xFF
+
+
+def pack_account_constraint(signer: int, writable: int) -> int:
+    """Pack one constraint nibble: bits 0-1 SIGNER, bits 2-3 WRITABLE."""
+    return (signer & 0x03) | ((writable & 0x03) << 2)
+
+
+def build_account_schema(count_min: int,
+                         slots: list,
+                         remaining_policy: int,
+                         count_max: int = ACCOUNT_COUNT_UNBOUNDED) -> bytes:
+    """Serialize an ACCOUNT_SCHEMA payload from its constraint nibbles.
+
+    `slots` holds one nibble per declared slot, packed two per SLOT_MASK byte:
+    slot i takes the low nibble of byte i // 2 when i is even, the high nibble
+    when odd.
+    """
+    mask = bytearray((len(slots) + 1) // 2)
+    for index, nibble in enumerate(slots):
+        if index % 2 == 0:
+            mask[index // 2] |= nibble & 0x0F
+        else:
+            mask[index // 2] |= (nibble & 0x0F) << 4
+    return bytes([count_min, count_max, len(slots), remaining_policy]) + bytes(mask)
 
 class ValueTag(IntEnum):
     SOURCE = 0x01
@@ -572,7 +609,8 @@ class SolanaClient:
                                  mint_assoc_account: int = None,
                                  mint_assoc_mint: int = None,
                                  owner_assoc_account: int = None,
-                                 owner_assoc_owner_value: bytes = None):
+                                 owner_assoc_owner_value: bytes = None,
+                                 account_schema: bytes = None):
         payload = format_tlv(InstructionInfoTag.VERSION, 1)
         payload += format_tlv(InstructionInfoTag.PROGRAM_ID, program_id)
         payload += format_tlv(InstructionInfoTag.DISCRIMINATOR, discriminator)
@@ -590,6 +628,8 @@ class SolanaClient:
             payload += format_tlv(InstructionInfoTag.OWNER_ASSOC_ACCOUNT, owner_assoc_account)
         if owner_assoc_owner_value is not None:
             payload += format_tlv(InstructionInfoTag.OWNER_ASSOC_OWNER, owner_assoc_owner_value)
+        if account_schema is not None:
+            payload += format_tlv(InstructionInfoTag.ACCOUNT_SCHEMA, account_schema)
         payload += format_tlv(InstructionInfoTag.SIGNATURE,
                               GENERIC_CLEAR_SIGNING_PARTNER.sign(payload))
 
