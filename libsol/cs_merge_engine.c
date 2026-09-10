@@ -925,59 +925,64 @@ static bool instruction_may_deposit(const cs_instruction_result_t *item, const u
     return false;
 }
 
-// List the accounts whose balance a collapse would have to take on trust. Writes at
-// most one entry per junction leg on either side.
-static size_t collect_symbolic_junction_accounts(const cs_instruction_result_t *survivor,
-                                                 uint8_t survivor_direction,
-                                                 const cs_instruction_result_t *consumed,
-                                                 uint8_t consumed_direction,
-                                                 const uint8_t **accounts) {
-    // Only the sides facing each other are examined, and only the ports naming no amount:
-    // a leg with a number needs nothing taken on trust.
-    size_t account_count = 0;
-    for (size_t p = 0; p < survivor->resolved_port_count; p++) {
-        if (survivor->template->ports[p].direction == survivor_direction &&
-            !survivor->resolved_ports[p].excluded && survivor->resolved_ports[p].is_symbolic) {
-            accounts[account_count] = survivor->resolved_ports[p].account;
-            account_count++;
-        }
+// Add one account to the list the guard has to vouch for, unless it is already there.
+static void append_guarded_account(const uint8_t **accounts,
+                                   size_t *account_count,
+                                   const uint8_t *account) {
+    // Both sides of a junction usually name the same accounts, so the same address
+    // reaches this from several ports and vouching for it twice would add nothing.
+    bool already_listed = false;
+    for (size_t a = 0; a < *account_count && !already_listed; a++) {
+        already_listed = (accounts[a] != NULL && account != NULL &&
+                          memcmp(accounts[a], account, PUBKEY_SIZE) == 0);
     }
-    // The two sides meet on the same accounts, so this pass usually finds them already
-    // listed and adds nothing.
-    for (size_t p = 0; p < consumed->resolved_port_count; p++) {
-        if (consumed->template->ports[p].direction != consumed_direction ||
-            consumed->resolved_ports[p].excluded || !consumed->resolved_ports[p].is_symbolic) {
-            continue;
-        }
-        bool already_listed = false;
-        for (size_t a = 0; a < account_count && !already_listed; a++) {
-            already_listed = (accounts[a] != NULL && consumed->resolved_ports[p].account != NULL &&
-                              memcmp(accounts[a],
-                                     consumed->resolved_ports[p].account,
-                                     PUBKEY_SIZE) == 0);
-        }
-        if (!already_listed) {
-            accounts[account_count] = consumed->resolved_ports[p].account;
-            account_count++;
-        }
+    if (already_listed) {
+        PRINTF("append_guarded_account: account already listed\n");
+    } else {
+        accounts[*account_count] = account;
+        (*account_count)++;
+        PRINTF("append_guarded_account: %d accounts listed\n", (int) *account_count);
     }
-    PRINTF("collect_symbolic_junction_accounts: %d symbolic junction accounts\n",
-           (int) account_count);
-    return account_count;
 }
 
-// Decide whether a collapse may go ahead when the device cannot read how much crosses
-// the junction. Such a collapse shows the survivor's amount while the other side moves
-// the account's whole balance, so it is only honest if that balance is provably nothing
-// more than what the chain itself put there. `symbolic_accounts` is caller-owned scratch
-// holding one entry per junction leg on either side.
-static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instructions,
-                                    const merge_scratch_t *scratch,
-                                    size_t survivor_index,
-                                    size_t consumed_index,
-                                    bool consumed_is_downstream,
-                                    const uint8_t **symbolic_accounts) {
-    // The two items face each other, so their junction sides are opposite directions.
+// List the accounts the consumed instruction's far side drains without naming an amount.
+static void collect_unbounded_fill_accounts(const cs_instruction_result_t *consumed,
+                                            bool consumed_is_downstream,
+                                            const uint8_t **accounts,
+                                            size_t *account_count) {
+    // A known junction balance bounds a drain of the junction, never a fill of it: a reset
+    // states what the account starts with, not how much an instruction moves into it.
+    if (consumed_is_downstream) {
+        // This far side is fed by the junction the consumed instruction drains, so the
+        // bound on the junction carries over to it and there is nothing to add.
+        PRINTF("collect_unbounded_fill_accounts: consumed side is downstream, nothing to add\n");
+    } else {
+        // The consumed instruction fills the junction and drains its far side, so a reset on
+        // the junction bounds neither. The collapse still keeps the survivor's figure and
+        // stamps the far account onto it, which would state a fixed number about a movement
+        // of that account's whole balance. Hold it to the same standard as the junction.
+        for (size_t p = 0; p < consumed->resolved_port_count; p++) {
+            if (consumed->template->ports[p].direction == CS_PORT_DIRECTION_INPUT &&
+                !consumed->resolved_ports[p].excluded &&
+                consumed->resolved_ports[p].is_symbolic) {
+                PRINTF("collect_unbounded_fill_accounts: far leg %d drains a whole balance\n",
+                       (int) p);
+                append_guarded_account(accounts,
+                                       account_count,
+                                       consumed->resolved_ports[p].account);
+            }
+        }
+    }
+}
+
+// List the accounts whose balance a collapse would have to take on trust. Writes at
+// most one entry per port of either instruction.
+static size_t collect_symbolic_junction_accounts(const cs_instruction_result_t *survivor,
+                                                 const cs_instruction_result_t *consumed,
+                                                 bool consumed_is_downstream,
+                                                 const uint8_t **accounts) {
+    // The two instructions face each other, so their junction sides are opposite
+    // directions.
     uint8_t survivor_direction = CS_PORT_DIRECTION_INPUT;
     uint8_t consumed_direction = CS_PORT_DIRECTION_OUTPUT;
     if (consumed_is_downstream) {
@@ -985,23 +990,57 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
         consumed_direction = CS_PORT_DIRECTION_INPUT;
     }
 
+    // The sides facing each other come first, and only the ports naming no amount: a leg
+    // with a number needs nothing taken on trust.
+    size_t account_count = 0;
+    for (size_t p = 0; p < survivor->resolved_port_count; p++) {
+        if (survivor->template->ports[p].direction == survivor_direction &&
+            !survivor->resolved_ports[p].excluded && survivor->resolved_ports[p].is_symbolic) {
+            append_guarded_account(accounts, &account_count, survivor->resolved_ports[p].account);
+        }
+    }
+    for (size_t p = 0; p < consumed->resolved_port_count; p++) {
+        if (consumed->template->ports[p].direction == consumed_direction &&
+            !consumed->resolved_ports[p].excluded && consumed->resolved_ports[p].is_symbolic) {
+            append_guarded_account(accounts, &account_count, consumed->resolved_ports[p].account);
+        }
+    }
+    // Then the far side the collapse propagates, which the junction does not always bound.
+    collect_unbounded_fill_accounts(consumed, consumed_is_downstream, accounts, &account_count);
+    PRINTF("collect_symbolic_junction_accounts: %d symbolic accounts\n", (int) account_count);
+    return account_count;
+}
+
+// Decide whether a collapse may go ahead when the device cannot read how much crosses
+// the junction. Such a collapse shows the survivor's amount while the other side moves
+// the account's whole balance, so it is only honest if that balance is provably nothing
+// more than what the chain itself put there. The far side the collapse propagates is held
+// to the same standard, since a reset on the junction does not bound a fill of it.
+// `symbolic_accounts` is caller-owned scratch holding one entry per port of either
+// instruction.
+static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instructions,
+                                    const merge_scratch_t *scratch,
+                                    size_t survivor_index,
+                                    size_t consumed_index,
+                                    bool consumed_is_downstream,
+                                    const uint8_t **symbolic_accounts) {
+    // Scratch is absent only when the run allocated none for want of any port. Nothing
+    // symbolic can exist then, but the list is written before it is counted, so refuse
+    // rather than hand a null base to the collection below.
+    if (symbolic_accounts == NULL) {
+        PRINTF("symbolic_junction_guard: symbolic account scratch missing\n");
+        return false;
+    }
+
     size_t account_count = collect_symbolic_junction_accounts(&walked_instructions[survivor_index],
-                                                              survivor_direction,
                                                               &walked_instructions[consumed_index],
-                                                              consumed_direction,
+                                                              consumed_is_downstream,
                                                               symbolic_accounts);
     // Both sides named their amounts, so there is nothing to take on trust and this is an
     // exact relay rather than the case this guard is for.
     if (account_count == 0) {
         PRINTF("symbolic_junction_guard: nothing symbolic to vouch for\n");
         return true;
-    }
-
-    // Scratch is absent only when the run allocated none for want of any port; a
-    // non-zero count then has nowhere to live, so refuse rather than index a null base.
-    if (symbolic_accounts == NULL) {
-        PRINTF("symbolic_junction_guard: symbolic account scratch missing\n");
-        return false;
     }
 
     // The chain begins at whichever of the pair runs first, and a reset has to be in place

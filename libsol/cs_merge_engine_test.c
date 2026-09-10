@@ -1372,6 +1372,110 @@ static void test_reset_before_the_junction_admits(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// ---- Unbounded symbolic fill ------------------------------------------------
+
+// An upstream instruction fills the junction by an amount nobody states, and a downstream
+// one takes a fixed amount back out. Dropping the fill would stamp its source account onto
+// the withdrawal's figure, stating 100 about a movement of that account's whole balance.
+// The reset bounds a drain of the junction, never a fill of it, so the collapse is refused.
+static void test_unbounded_symbolic_fill_refused(void) {
+    printf("  test_unbounded_symbolic_fill_refused\n");
+    mock_mem_reset();
+
+    test_item_t opener;
+    test_item_t sweep;
+    test_item_t withdraw;
+    item_init(&opener);
+    item_init(&sweep);
+    item_init(&withdraw);
+
+    item_add_reset(&opener, ACCT_JUNCTION, NULL);
+
+    item_add_balance_port(&sweep, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE);
+    item_add_balance_port(&sweep, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+
+    item_add_port(&withdraw, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&withdraw, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[3] = {opener.result, sweep.result, withdraw.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(survivors[2] == true);
+    // The sweep keeps its own leg, still draining a balance the device cannot read.
+    assert(items[1].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[1].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The same shape once a reset vouches for the drained account too: the sweep reads a
+// balance the transaction states, so nothing about the collapse is unbounded.
+static void test_unbounded_symbolic_fill_vouched_far_side_collapses(void) {
+    printf("  test_unbounded_symbolic_fill_vouched_far_side_collapses\n");
+    mock_mem_reset();
+
+    test_item_t opener;
+    test_item_t sweep;
+    test_item_t withdraw;
+    item_init(&opener);
+    item_init(&sweep);
+    item_init(&withdraw);
+
+    item_add_reset(&opener, ACCT_JUNCTION, NULL);
+    item_add_reset(&opener, ACCT_SOURCE, NULL);
+
+    item_add_balance_port(&sweep, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE);
+    item_add_balance_port(&sweep, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+
+    item_add_port(&withdraw, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&withdraw, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[3] = {opener.result, sweep.result, withdraw.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    // The withdrawal names the account the sweep drained, at the balance the reset
+    // established for it rather than at a figure the sweep never stated.
+    assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[2].resolved_ports[0].is_symbolic == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A consumed upstream instruction that names its far-side amount is unaffected: the check
+// only asks about a leg the device cannot read. Both figures stay on the review, so a
+// discrepancy between what entered and what left remains visible.
+static void test_numeric_far_side_collapses(void) {
+    printf("  test_numeric_far_side_collapses\n");
+    mock_mem_reset();
+
+    test_item_t opener;
+    test_item_t sweep;
+    test_item_t withdraw;
+    item_init(&opener);
+    item_init(&sweep);
+    item_init(&withdraw);
+
+    item_add_reset(&opener, ACCT_JUNCTION, NULL);
+
+    item_add_port(&sweep, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
+    item_add_balance_port(&sweep, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+
+    item_add_port(&withdraw, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&withdraw, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[3] = {opener.result, sweep.result, withdraw.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[2].resolved_ports[0].amount_le == AMT_50);
+    assert(items[2].resolved_ports[1].amount_le == AMT_100);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // ---- Known balances ---------------------------------------------------------
 
 // A reset states what the account holds, so the next instruction draining it moves
@@ -2369,6 +2473,9 @@ int main(void) {
     test_declined_junction_stops_the_scan();
     test_reset_after_the_junction_refused();
     test_reset_before_the_junction_admits();
+    test_unbounded_symbolic_fill_refused();
+    test_unbounded_symbolic_fill_vouched_far_side_collapses();
+    test_numeric_far_side_collapses();
 
     test_reset_makes_a_drain_concrete();
     test_intervening_write_invalidates_a_known_balance();
