@@ -3,6 +3,7 @@
 
 #include "cs_merge_engine.h"
 #include "cs_instruction_template.h"
+#include "common_byte_strings.h"
 #include "cs_token_account_cache.h"
 #include "app_mem_utils.h"
 #include "idl_kinds.h"
@@ -74,6 +75,11 @@ typedef struct merge_scratch_s {
 // Stands in for the RESET_VALUE of a reset that carries none, which declares an
 // implicit zero. Static so the known-balance map can borrow it like any other amount.
 static const uint8_t G_implicit_zero_reset_le[8] = {0};
+
+// The mint every lamport balance is denominated in once wrapped. A NATIVE port names no
+// mint of its own, which does not leave it without a token identity, and stating this one
+// is what tells a wrap apart from lamports meeting an unrelated token.
+static const uint8_t G_wrapped_sol_mint[PUBKEY_SIZE] = {MINT_WRAPPED_SOL};
 
 // Find the nth input or output port of an instruction. Returns its index in
 // `resolved_ports`, or SIZE_MAX when the instruction has no such port.
@@ -174,19 +180,71 @@ static bool port_moves_no_value(const cs_resolved_port_t *port) {
     return amount == 0;
 }
 
+// What a port states about the token it moves.
+enum cs_token_identity {
+    // It names a token. A NATIVE port names one too, since lamports are wrapped SOL.
+    CS_TOKEN_IDENTITY_MINT = 0,
+    // It claims no token, and moves no value to claim one about: the marker of an account
+    // coming into existence.
+    CS_TOKEN_IDENTITY_ABSENT,
+    // It means to name a token and the device could not read which, or it moves value
+    // while naming none.
+    CS_TOKEN_IDENTITY_UNKNOWN,
+};
+
+// What a port states about the token it moves, reporting the mint it names through
+// `out_mint`.
+static enum cs_token_identity port_token_identity(const cs_resolved_port_t *port,
+                                                  const uint8_t **out_mint) {
+    enum cs_token_identity identity = CS_TOKEN_IDENTITY_UNKNOWN;
+    *out_mint = NULL;
+    if (port->token_kind == CS_TOKEN_KIND_NATIVE) {
+        // Lamports carry no mint in the descriptor, and are wrapped SOL all the same.
+        *out_mint = G_wrapped_sol_mint;
+        identity = CS_TOKEN_IDENTITY_MINT;
+    } else if (port->mint != NULL) {
+        *out_mint = port->mint;
+        identity = CS_TOKEN_IDENTITY_MINT;
+    } else if (port->token_kind == CS_TOKEN_KIND_NULL && port_moves_no_value(port)) {
+        PRINTF("port_token_identity: creation marker, no claim to contradict\n");
+        identity = CS_TOKEN_IDENTITY_ABSENT;
+    } else {
+        // A token reference no attestation resolved, or a port moving value under no token
+        // at all. Nothing is known here, so nothing agrees with it.
+        PRINTF("port_token_identity: token_kind=%d states no readable identity\n",
+               port->token_kind);
+    }
+    return identity;
+}
+
 // Whether two junction legs can be carrying the same token.
 static bool tokens_compatible(const cs_resolved_port_t *output_port,
                               const cs_resolved_port_t *input_port) {
-    // An unresolved mint states no identity, so it contradicts none.
-    if (output_port->mint == NULL || input_port->mint == NULL) {
-        PRINTF("tokens_compatible: a mint unresolved, treated compatible\n");
-        return true;
+    const uint8_t *output_mint = NULL;
+    const uint8_t *input_mint = NULL;
+    enum cs_token_identity output_identity = port_token_identity(output_port, &output_mint);
+    enum cs_token_identity input_identity = port_token_identity(input_port, &input_mint);
+
+    // Only two legs that both state what they carry can be read as carrying the same
+    // thing. An absent mint is an unknown, never an agreement: read as an agreement it lets
+    // a leg of any token pair with a leg of any other, and across the lamport and token
+    // boundary that leaves the equality of two raw integers as the only remaining test,
+    // both of which the host picks. The collapse across the two value kinds survives this,
+    // because that is what wrapping is: a native leg states the wrapped-SOL mint, so it
+    // agrees with a token leg exactly when that leg holds wrapped SOL.
+    bool compatible = false;
+    if (output_identity == CS_TOKEN_IDENTITY_UNKNOWN ||
+        input_identity == CS_TOKEN_IDENTITY_UNKNOWN) {
+        PRINTF("tokens_compatible: a leg states no readable token, refusing\n");
+    } else if (output_identity == CS_TOKEN_IDENTITY_ABSENT ||
+               input_identity == CS_TOKEN_IDENTITY_ABSENT) {
+        PRINTF("tokens_compatible: a leg claims no token and moves none\n");
+        compatible = true;
+    } else {
+        compatible = (memcmp(output_mint, input_mint, PUBKEY_SIZE) == 0);
+        PRINTF("tokens_compatible: stated mints agree=%d\n", compatible);
     }
-    if (memcmp(output_port->mint, input_port->mint, PUBKEY_SIZE) != 0) {
-        PRINTF("tokens_compatible: mint mismatch\n");
-        return false;
-    }
-    return true;
+    return compatible;
 }
 
 // Whether two junction legs can be carrying the same value.
@@ -227,10 +285,9 @@ static bool junction_pair_matches(const cs_resolved_port_t *output_port,
         PRINTF("junction_pair_matches: value kinds do not line up\n");
         return false;
     }
-    // The rule table scopes the token guard to Rule 2, but applying it before the rule is
-    // classified holds it over Rule 1 too. Deliberately stricter: two legs naming different
-    // mints describe different tokens whatever their amounts say, so the merges this turns
-    // away are ones no display would gain from.
+    // Part of the account match, so it holds before the rule is classified and therefore
+    // over both rules: two legs naming different tokens describe different movements
+    // whatever their amounts say, and equal amounts are no test of what is the same.
     return tokens_compatible(output_port, input_port);
 }
 
@@ -1189,16 +1246,23 @@ static void copy_port_value(cs_resolved_port_t *destination, const cs_resolved_p
     PRINTF("copy_port_value: value moved onto the survivor slot\n");
 }
 
-// Move only how much a port moves, leaving its account and token alone.
-static void copy_port_amount(cs_resolved_port_t *destination, const cs_resolved_port_t *source) {
+// Move only how much a port moves and what it is measured in, leaving its account and
+// token alone.
+static void copy_port_amount_and_value_kind(cs_resolved_port_t *destination,
+                                            const cs_resolved_port_t *source) {
     // Whether the amount is readable travels with it, since the bytes mean nothing
-    // without it.
+    // without it. So does the value kind: lamports and a six-decimal token's base units
+    // are both raw integers, so a figure taken from one leg and shown in the units of
+    // another states a quantity of one asset as a quantity of the other.
     destination->amount_kind = source->amount_kind;
     destination->amount_le = source->amount_le;
     destination->amount_size = source->amount_size;
     destination->amount_leaf_kind = source->amount_leaf_kind;
     destination->is_symbolic = source->is_symbolic;
-    PRINTF("copy_port_amount: is_symbolic=%d\n", destination->is_symbolic);
+    destination->value_kind = source->value_kind;
+    PRINTF("copy_port_amount_and_value_kind: is_symbolic=%d value_kind=%d\n",
+           destination->is_symbolic,
+           destination->value_kind);
 }
 
 // Move only which token a port moves, leaving its account and amount alone.
@@ -1225,7 +1289,7 @@ static void rewrite_junction_leg(cs_resolved_port_t *survivor_port,
         // anything the replacement says is an improvement.
         PRINTF("rewrite_junction_leg: symbolic survivor leg adopts the replacement\n");
         survivor_port->account = replacement->account;
-        copy_port_amount(survivor_port, replacement);
+        copy_port_amount_and_value_kind(survivor_port, replacement);
         if (port_has_token(replacement)) {
             copy_port_token(survivor_port, replacement);
         }
@@ -1237,7 +1301,7 @@ static void rewrite_junction_leg(cs_resolved_port_t *survivor_port,
         memcpy(&merged, replacement, sizeof(merged));
         if (merged.is_symbolic) {
             PRINTF("rewrite_junction_leg: concrete survivor amount kept over a symbolic one\n");
-            copy_port_amount(&merged, survivor_port);
+            copy_port_amount_and_value_kind(&merged, survivor_port);
         }
         if (!port_has_token(&merged) && port_has_token(survivor_port)) {
             PRINTF("rewrite_junction_leg: replacement inherits the survivor token\n");

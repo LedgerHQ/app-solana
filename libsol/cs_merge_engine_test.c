@@ -7,6 +7,7 @@
 
 #include "cs_merge_engine.h"
 #include "cs_instruction_template.h"
+#include "common_byte_strings.h"
 #include "cs_token_account_cache.h"
 #include "app_mem_utils.h"
 #include "idl_kinds.h"
@@ -124,8 +125,8 @@ static void item_set_owner_assoc(test_item_t *item,
     item->result.owner_assoc_owner = owner;
 }
 
-// Append a resolved port carrying a concrete little-endian u64 amount and no token
-// identity: the shape of a plain native transfer leg.
+// Append a resolved port carrying a concrete little-endian u64 amount of lamports: the
+// shape of a plain native transfer leg, which names its token as native.
 static void item_add_port(test_item_t *item,
                           uint8_t direction,
                           const uint8_t *account,
@@ -141,7 +142,7 @@ static void item_add_port(test_item_t *item,
     item->resolved_ports[p].amount_le = amount_le;
     item->resolved_ports[p].amount_size = 8;
     item->resolved_ports[p].amount_leaf_kind = IDL_KIND_U64;
-    item->resolved_ports[p].token_kind = CS_TOKEN_KIND_NULL;
+    item->resolved_ports[p].token_kind = CS_TOKEN_KIND_NATIVE;
     item->template.port_count++;
     item->result.resolved_port_count = item->template.port_count;
 }
@@ -161,6 +162,14 @@ static void item_set_port_mint(test_item_t *item, size_t port_index, const uint8
     assert(port_index < item->template.port_count);
     item->resolved_ports[port_index].token_kind = CS_TOKEN_KIND_DIRECT;
     item->resolved_ports[port_index].mint = mint;
+}
+
+// Give one port a token reference the device could not resolve, as an unattested mint
+// reaches the merge engine.
+static void item_set_port_unresolved_token(test_item_t *item, size_t port_index) {
+    assert(port_index < item->template.port_count);
+    item->resolved_ports[port_index].token_kind = CS_TOKEN_KIND_RESOLVE;
+    item->resolved_ports[port_index].mint = NULL;
 }
 
 static void item_set_port_value_kind(test_item_t *item, size_t port_index, uint8_t value_kind) {
@@ -236,6 +245,8 @@ static const uint8_t ACCT_OTHER[32] = {0xD0};
 static const uint8_t ACCT_FAR[32] = {0xE0};
 
 static const uint8_t MINT_X[32] = {0x11};
+// The mint a native leg states, so a wrap can be told from an unrelated token.
+static const uint8_t MINT_WSOL[32] = {MINT_WRAPPED_SOL};
 static const uint8_t MINT_Y[32] = {0x22};
 static const uint8_t MINT_Z[32] = {0x33};
 
@@ -247,6 +258,15 @@ static const uint8_t AMT_0[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 static const uint8_t AMT_50[8] = {50, 0, 0, 0, 0, 0, 0, 0};
 static const uint8_t AMT_100[8] = {100, 0, 0, 0, 0, 0, 0, 0};
 static const uint8_t AMT_101[8] = {101, 0, 0, 0, 0, 0, 0, 0};
+
+// Append a resolved port declaring an account coming into existence rather than value
+// moving: a zero amount under no token at all.
+static void item_add_creation_port(test_item_t *item,
+                                   uint8_t direction,
+                                   const uint8_t *account) {
+    item_add_port(item, direction, account, AMT_0);
+    item->resolved_ports[item->template.port_count - 1].token_kind = CS_TOKEN_KIND_NULL;
+}
 
 // Instruction data of the wrap instruction used by the symbolic-junction fixtures.
 static const uint8_t WRAP_DATA[4] = {0x11, 0x22, 0x33, 0x44};
@@ -315,7 +335,7 @@ static void build_wrap_chain(test_item_t *create, test_item_t *transfer, test_it
     item_init(transfer);
     item_init(wrap);
 
-    item_add_port(create, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(create, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_reset(create, ACCT_JUNCTION, NULL);
 
     item_add_port(transfer, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
@@ -569,8 +589,120 @@ static void test_value_kind_change_collapses(void) {
     item_add_port(&b, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
     item_add_port(&b, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
     item_set_port_value_kind(&b, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    // What makes this a wrap rather than two unrelated assets meeting: the token side
+    // holds wrapped SOL, which is the identity the lamport side states.
+    item_set_port_mint(&b, 0, MINT_WSOL);
 
     cs_instruction_result_t items[2] = {a.result, b.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[0].account == ACCT_SOURCE);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The reported attack: lamports leaving the user's wallet for an account the attacker
+// controls, and the token transfer the user came to review drawing on that same account.
+// The host picks both figures, so it makes the two raw integers equal. Only the token
+// identity tells the two movements apart, and a native leg states one: the wrapped-SOL
+// mint. Nothing merges, and the lamport transfer keeps its own screen.
+static void test_lamports_do_not_fuse_with_a_token(void) {
+    printf("  test_lamports_do_not_fuse_with_a_token\n");
+    mock_mem_reset();
+
+    test_item_t sol_transfer;
+    test_item_t token_transfer;
+    item_init(&sol_transfer);
+    item_init(&token_transfer);
+    item_add_port(&sol_transfer, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&sol_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&token_transfer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&token_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_value_kind(&token_transfer, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&token_transfer, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&token_transfer, 0, MINT_X);
+    item_set_port_mint(&token_transfer, 1, MINT_X);
+
+    cs_instruction_result_t items[2] = {sol_transfer.result, token_transfer.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    // The token transfer still names the account it draws on, not the user's wallet.
+    assert(items[1].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A token reference no attestation resolved states nothing, and nothing is not an
+// agreement: the device cannot tell whether the leg carries what the other side does.
+static void test_unresolved_mint_does_not_fuse_with_lamports(void) {
+    printf("  test_unresolved_mint_does_not_fuse_with_lamports\n");
+    mock_mem_reset();
+
+    test_item_t sol_transfer;
+    test_item_t token_transfer;
+    item_init(&sol_transfer);
+    item_init(&token_transfer);
+    item_add_port(&sol_transfer, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&sol_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&token_transfer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&token_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_value_kind(&token_transfer, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_unresolved_token(&token_transfer, 0);
+
+    cs_instruction_result_t items[2] = {sol_transfer.result, token_transfer.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Two unknowns are not a match either. Neither leg said what it carries.
+static void test_two_unresolved_mints_do_not_fuse(void) {
+    printf("  test_two_unresolved_mints_do_not_fuse\n");
+    mock_mem_reset();
+
+    test_item_t a;
+    test_item_t b;
+    item_init(&a);
+    item_init(&b);
+    item_add_port(&a, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&a, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&b, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&b, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_unresolved_token(&a, 1);
+    item_set_port_unresolved_token(&b, 0);
+
+    cs_instruction_result_t items[2] = {a.result, b.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A leg claiming no token because it moves no value contradicts nothing, so a creation
+// marker still collapses into the instruction that uses the account it opened.
+static void test_creation_marker_agrees_with_a_stated_mint(void) {
+    printf("  test_creation_marker_agrees_with_a_stated_mint\n");
+    mock_mem_reset();
+
+    test_item_t marker;
+    test_item_t token_move;
+    item_init(&marker);
+    item_init(&token_move);
+    item_add_creation_port(&marker, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE);
+    item_add_creation_port(&marker, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_add_port(&token_move, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_0);
+    item_add_port(&token_move, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_0);
+    item_set_port_value_kind(&token_move, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&token_move, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&token_move, 0, MINT_X);
+    item_set_port_mint(&token_move, 1, MINT_X);
+
+    cs_instruction_result_t items[2] = {marker.result, token_move.result};
     bool survivors[2] = {false, false};
     assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
     assert(survivors[0] == false);
@@ -821,10 +953,11 @@ static void test_symbolic_junction_collapses(void) {
     assert(survivors[1] == true);
     assert(survivors[2] == false);
 
-    // The transfer's output leg now describes the wrapped token, at the amount the
-    // transfer itself declared.
+    // The transfer's output leg now names the token the wrap produced, at the amount the
+    // transfer itself declared. The value kind stays with that amount: the figure is a
+    // number of lamports, so it is not restated as a number of token units.
     assert(items[1].resolved_ports[1].account == ACCT_JUNCTION);
-    assert(items[1].resolved_ports[1].value_kind == CS_PORT_VALUE_KIND_SPL_TOKEN);
+    assert(items[1].resolved_ports[1].value_kind == CS_PORT_VALUE_KIND_NATIVE);
     assert(items[1].resolved_ports[1].mint == MINT_X);
     assert(items[1].resolved_ports[1].amount_le == AMT_100);
     assert(items[1].resolved_ports[1].is_symbolic == false);
@@ -1004,6 +1137,38 @@ static void test_reset_scope_vouches_for_both_legs_in_scope(void) {
     // The drain now names where the value came from, at the amount the fill declared.
     assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
     assert(items[2].resolved_ports[0].amount_le == AMT_100);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A whole-balance leg adopting the folded figure takes the units that figure was measured
+// in with it. Here a lamport fill is folded into a token drain: the drain shows the
+// lamports the fill declared, said in lamports, rather than as that many token units.
+static void test_adopted_amount_arrives_with_its_value_kind(void) {
+    printf("  test_adopted_amount_arrives_with_its_value_kind\n");
+    mock_mem_reset();
+
+    test_item_t snapshot;
+    test_item_t fill;
+    test_item_t drain;
+    build_snapshot_chain(&snapshot, &fill, &drain, PROGRAM_TOKEN);
+    // The drain reads the account as a wrapped-SOL balance, which is the identity the
+    // fill's lamport leg states, so the two still meet on the junction.
+    item_set_port_value_kind(&drain, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&drain, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&drain, 0, MINT_WSOL);
+    item_set_port_mint(&drain, 1, MINT_WSOL);
+
+    cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[2].resolved_ports[0].amount_le == AMT_100);
+    assert(items[2].resolved_ports[0].value_kind == CS_PORT_VALUE_KIND_NATIVE);
+    // The token identity travels with the same leg as the figure.
+    assert(items[2].resolved_ports[0].token_kind == CS_TOKEN_KIND_NATIVE);
+    assert(items[2].resolved_ports[0].mint == NULL);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -1227,7 +1392,7 @@ static void test_attested_empty_account_seeds_known_zero_balance(void) {
     test_item_t drain;
     item_init(&drain);
     item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
-    item_add_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_0);
+    item_add_creation_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
 
     cs_instruction_result_t items[1] = {drain.result};
     bool survivors[1] = {false};
@@ -1252,7 +1417,7 @@ static void test_drain_without_attestation_stays_symbolic(void) {
     test_item_t drain;
     item_init(&drain);
     item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
-    item_add_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_0);
+    item_add_creation_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
 
     cs_instruction_result_t items[1] = {drain.result};
     bool survivors[1] = {false};
@@ -1299,7 +1464,7 @@ static void test_zero_amount_port_is_not_a_depositor(void) {
     test_item_t transfer;
     test_item_t wrap;
     item_init(&placeholder);
-    item_add_port(&placeholder, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&placeholder, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     build_wrap_chain(&create, &transfer, &wrap);
 
     cs_instruction_result_t items[4] = {placeholder.result,
@@ -1389,7 +1554,7 @@ static void test_declined_junction_stops_the_scan(void) {
     item_init(&interloper);
     item_init(&consumer);
 
-    item_add_port(&create, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&create, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_reset(&create, ACCT_JUNCTION, NULL);
     item_set_last_reset_scope(&create, PROGRAM_OTHER, NULL, 0);
 
@@ -1670,11 +1835,11 @@ static void test_absent_reset_value_reads_as_zero(void) {
     test_item_t drain;
     item_init(&close);
     item_init(&drain);
-    item_add_port(&close, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_0);
-    item_add_port(&close, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&close, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE);
+    item_add_creation_port(&close, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_reset(&close, ACCT_JUNCTION, NULL);
     item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
-    item_add_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_0);
+    item_add_creation_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
 
     cs_instruction_result_t items[2] = {close.result, drain.result};
     bool survivors[2] = {false, false};
@@ -1880,7 +2045,7 @@ static void test_hide_created_in_transaction_hides(void) {
     item_init(&creator);
     item_init(&hidden);
     // A zero-amount, no-token output is the shape of an account brought into existence.
-    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
     item_add_hide_rule(&hidden, 0, CS_HIDE_CONDITION_CREATED_IN_TRANSACTION, ACCT_JUNCTION);
 
@@ -1899,7 +2064,7 @@ static void test_hide_rule_fails_stays_visible(void) {
     test_item_t candidate;
     item_init(&creator);
     item_init(&candidate);
-    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
     // Nothing creates ACCT_FAR, so the rule fails.
     item_add_hide_rule(&candidate, 0, CS_HIDE_CONDITION_CREATED_IN_TRANSACTION, ACCT_FAR);
@@ -1919,7 +2084,7 @@ static void test_hide_or_across_rule_sets(void) {
     test_item_t hidden;
     item_init(&creator);
     item_init(&hidden);
-    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
     // Set 0 fails (ACCT_FAR is never created); set 1 passes (ACCT_JUNCTION is created).
     item_add_hide_rule(&hidden, 0, CS_HIDE_CONDITION_CREATED_IN_TRANSACTION, ACCT_FAR);
@@ -1940,7 +2105,7 @@ static void test_hide_and_within_rule_set(void) {
     test_item_t candidate;
     item_init(&creator);
     item_init(&candidate);
-    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
     // Same set: one rule passes, the other fails, so the set fails.
     item_add_hide_rule(&candidate, 0, CS_HIDE_CONDITION_CREATED_IN_TRANSACTION, ACCT_JUNCTION);
@@ -1960,7 +2125,7 @@ static void test_hide_unresolved_target_stays_visible(void) {
     test_item_t candidate;
     item_init(&creator);
     item_init(&candidate);
-    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
     item_add_hide_rule(&candidate, 0, CS_HIDE_CONDITION_CREATED_IN_TRANSACTION, NULL);
 
@@ -2406,7 +2571,7 @@ static void test_hide_created_ignores_excluded_port(void) {
     item_init(&candidate);
     // A creation output on the junction, but excluded: MINT_PREDICATE cannot hold on a port
     // whose token resolved to no mint.
-    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
     memcpy(&stream[1], MINT_X, 32);
     item_set_port_active_when(&creator, 0, stream, sizeof(stream));
@@ -2564,6 +2729,10 @@ int main(void) {
     test_account_mismatch();
     test_token_mismatch();
     test_value_kind_change_collapses();
+    test_lamports_do_not_fuse_with_a_token();
+    test_unresolved_mint_does_not_fuse_with_lamports();
+    test_two_unresolved_mints_do_not_fuse();
+    test_creation_marker_agrees_with_a_stated_mint();
     test_asymmetric_consumed_refused();
     test_three_link_chain();
     test_no_output_ports();
@@ -2584,6 +2753,7 @@ int main(void) {
     test_reset_scope_does_not_vouch_for_a_foreign_survivor();
     test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor();
     test_reset_scope_vouches_for_both_legs_in_scope();
+    test_adopted_amount_arrives_with_its_value_kind();
     test_unscoped_reset_vouches_for_both_legs();
     test_pre_balance_zero_without_attestation_refused();
     test_pre_balance_zero_attested_admits();

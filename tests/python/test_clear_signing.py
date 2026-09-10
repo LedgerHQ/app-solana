@@ -1345,21 +1345,31 @@ def test_bridge_token_amount_max_label_accepted(backend, sol):
     _wipe_session(sol)
 
 
+def _build_native_token_value() -> bytes:
+    """The TOKEN_VALUE a lamport port declares. A native port states its token as native,
+    which the device reads as the wrapped-SOL mint, so a junction can tell lamports from
+    an unrelated SPL token."""
+    return format_tlv(TOKEN_VALUE_TAG_KIND, TOKEN_KIND_NATIVE)
+
+
 def _build_value_flow_port(*, account_index: int, amount_path: bytes,
                            value_kind: int = PORT_VALUE_KIND_NATIVE,
                            direction: int = PORT_DIRECTION_OUTPUT) -> bytes:
     """A VALUE_FLOW_PORT: one account candidate, a NUMERIC amount read from an
-    ARGUMENT_PATH leaf, and a native value kind (no token)."""
+    ARGUMENT_PATH leaf, and a native value kind naming lamports."""
     amount_value = (format_tlv(AMOUNT_VALUE_TAG_KIND, AMOUNT_KIND_NUMERIC)
                     + format_tlv(AMOUNT_VALUE_TAG_VALUE,
                                  format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
                                  + format_tlv(ValueTag.PAYLOAD, amount_path)))
-    return (format_tlv(VFP_TAG_VERSION, 1)
-            + format_tlv(VFP_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT)
-            + format_tlv(VFP_TAG_DIRECTION, direction)
-            + format_tlv(VFP_TAG_ACCOUNT_INDEX, account_index)
-            + format_tlv(VFP_TAG_VALUE_KIND, value_kind)
-            + format_tlv(VFP_TAG_AMOUNT_VALUE, amount_value))
+    payload = (format_tlv(VFP_TAG_VERSION, 1)
+               + format_tlv(VFP_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT)
+               + format_tlv(VFP_TAG_DIRECTION, direction)
+               + format_tlv(VFP_TAG_ACCOUNT_INDEX, account_index)
+               + format_tlv(VFP_TAG_VALUE_KIND, value_kind)
+               + format_tlv(VFP_TAG_AMOUNT_VALUE, amount_value))
+    if value_kind == PORT_VALUE_KIND_NATIVE:
+        payload += format_tlv(VFP_TAG_TOKEN_VALUE, _build_native_token_value())
+    return payload
 
 
 def _build_balance_port(*, account_index: int, value_kind: int, direction: int,
@@ -1380,6 +1390,8 @@ def _build_balance_port(*, account_index: int, value_kind: int, direction: int,
                                     + format_tlv(ValueTag.PAYLOAD,
                                                  bytes([token_account_index]))))
         payload += format_tlv(VFP_TAG_TOKEN_VALUE, token_value)
+    elif value_kind == PORT_VALUE_KIND_NATIVE:
+        payload += format_tlv(VFP_TAG_TOKEN_VALUE, _build_native_token_value())
     return payload
 
 
@@ -1990,6 +2002,54 @@ def test_cs_symbolic_junction_without_reset_shows_both(backend, sol, scenario_na
     reviewed on their own screens."""
     _begin_session(sol, _craft_chain_message(sol))
     _provide_chain(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def _provide_chain_wrap_foreign_token(sol: SolanaClient) -> None:
+    """The wrap declaring the leg it takes in as an unrelated token rather than as
+    lamports. Its mint is read from the junction's own address, which is any mint that is
+    not wrapped SOL."""
+    account_field = _build_account_display_field(CHAIN_SLOT_JUNCTION, "Account")
+    input_port = _build_balance_port(account_index=CHAIN_SLOT_JUNCTION,
+                                     value_kind=PORT_VALUE_KIND_SPL_TOKEN,
+                                     direction=PORT_DIRECTION_INPUT,
+                                     token_account_index=CHAIN_SLOT_JUNCTION)
+    output_port = _build_balance_port(account_index=CHAIN_SLOT_JUNCTION,
+                                      value_kind=PORT_VALUE_KIND_SPL_TOKEN,
+                                      direction=PORT_DIRECTION_OUTPUT,
+                                      token_account_index=CHAIN_SLOT_MINT)
+    substructures = account_field + input_port + output_port
+
+    sol.provide_instruction_info(
+        program_id=CHAIN_WRAP_PROGRAM_ID,
+        discriminator=CHAIN_WRAP_DISCRIMINATOR,
+        operation_type="Wrap",
+        program_name="Chain",
+        substructures_hash=hashlib.sha256(substructures).digest(),
+        idl_type_pool=CHAIN_DISCRIMINATOR_ONLY_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)
+
+
+def test_cs_junction_token_mismatch_shows_both(backend, sol, scenario_navigator,
+                                               root_pytest_dir):
+    """Lamports and an unrelated token meeting on one account are not the same value. The
+    ACCOUNT_RESET vouches for the junction balance here, so the token identity is the only
+    thing left to decide the collapse, and it refuses: the transfer keeps the screen naming
+    the account its lamports went to, and the wrap keeps its own."""
+    _begin_session(sol, _craft_chain_message(sol))
+    _provide_chain_create(sol, reset=_build_account_reset(account_index=CHAIN_SLOT_JUNCTION,
+                                                         require_zero=False))
+    _provide_chain_transfer(sol)
+    _provide_chain_wrap_foreign_token(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():
