@@ -45,6 +45,14 @@ typedef struct guarded_account_s {
     bool consumed_owns_leg;
 } guarded_account_t;
 
+// The scratch one guard call fills, carrying the room it was allocated with. The two
+// travel together because the collection walks three loops over two instructions, and a
+// count that outgrows the block has to refuse the collapse rather than write past it.
+typedef struct guarded_account_list_s {
+    guarded_account_t *entries;
+    size_t capacity;
+} guarded_account_list_t;
+
 // A balance the device knows for an account. Entries live from the reset that declared
 // them until an instruction writes the account, which ends the knowledge.
 typedef struct known_balance_s {
@@ -1037,40 +1045,50 @@ static bool instruction_may_deposit(const cs_instruction_result_t *item, const u
     return false;
 }
 
-// Record that one of the two instructions rests a symbolic leg on an account.
-static void record_symbolic_leg(guarded_account_t *guarded,
-                                size_t *guarded_count,
-                                const uint8_t *account,
-                                bool owned_by_survivor) {
+// Record that one of the two instructions rests a symbolic leg on an account. Returns 0,
+// -1 when the list has no room left for a new account.
+static int record_symbolic_leg(const guarded_account_list_t *guarded,
+                               size_t *guarded_count,
+                               const uint8_t *account,
+                               bool owned_by_survivor) {
     // Both sides of a junction usually name the same accounts, so one address reaches this
     // from several ports. The owners gather on the single entry, because the account has to
     // be vouched for towards every instruction whose leg rests on it.
     size_t slot = *guarded_count;
     for (size_t g = 0; g < *guarded_count && slot == *guarded_count; g++) {
-        if (guarded[g].account != NULL && account != NULL &&
-            memcmp(guarded[g].account, account, PUBKEY_SIZE) == 0) {
+        if (guarded->entries[g].account != NULL && account != NULL &&
+            memcmp(guarded->entries[g].account, account, PUBKEY_SIZE) == 0) {
             slot = g;
         }
     }
     if (slot == *guarded_count) {
-        guarded[slot].account = account;
-        guarded[slot].survivor_owns_leg = false;
-        guarded[slot].consumed_owns_leg = false;
+        if (*guarded_count >= guarded->capacity) {
+            PRINTF("record_symbolic_leg: no room left for account %d\n", (int) *guarded_count);
+            return -1;
+        }
+        guarded->entries[slot].account = account;
+        guarded->entries[slot].survivor_owns_leg = false;
+        guarded->entries[slot].consumed_owns_leg = false;
         (*guarded_count)++;
         PRINTF("record_symbolic_leg: %d accounts listed\n", (int) *guarded_count);
     }
     if (owned_by_survivor) {
-        guarded[slot].survivor_owns_leg = true;
+        PRINTF("record_symbolic_leg: the survivor owns the leg on account %d\n", (int) slot);
+        guarded->entries[slot].survivor_owns_leg = true;
     } else {
-        guarded[slot].consumed_owns_leg = true;
+        PRINTF("record_symbolic_leg: the consumed side owns the leg on account %d\n", (int) slot);
+        guarded->entries[slot].consumed_owns_leg = true;
     }
+    return 0;
 }
 
 // List the accounts the consumed instruction's far side drains without naming an amount.
-static void collect_unbounded_fill_accounts(const cs_instruction_result_t *consumed,
-                                            bool consumed_is_downstream,
-                                            guarded_account_t *guarded,
-                                            size_t *guarded_count) {
+// Returns 0, -1 when the list runs out of room.
+static int collect_unbounded_fill_accounts(const cs_instruction_result_t *consumed,
+                                           bool consumed_is_downstream,
+                                           const guarded_account_list_t *guarded,
+                                           size_t *guarded_count) {
+    int rc = 0;
     // A known junction balance bounds a drain of the junction, never a fill of it: a reset
     // states what the account starts with, not how much an instruction moves into it.
     if (consumed_is_downstream) {
@@ -1082,7 +1100,7 @@ static void collect_unbounded_fill_accounts(const cs_instruction_result_t *consu
         // the junction bounds neither. The collapse still keeps the survivor's figure and
         // stamps the far account onto it, which would state a fixed number about a movement
         // of that account's whole balance. Hold it to the same standard as the junction.
-        for (size_t p = 0; p < consumed->resolved_port_count; p++) {
+        for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
             if (consumed->template->ports[p].direction == CS_PORT_DIRECTION_INPUT &&
                 !consumed->resolved_ports[p].excluded &&
                 consumed->resolved_ports[p].is_symbolic) {
@@ -1090,22 +1108,24 @@ static void collect_unbounded_fill_accounts(const cs_instruction_result_t *consu
                        (int) p);
                 // The consumed instruction is the one reading that balance, so it is the
                 // party a reset scope has to admit.
-                record_symbolic_leg(guarded,
-                                    guarded_count,
-                                    consumed->resolved_ports[p].account,
-                                    false);
+                rc = record_symbolic_leg(guarded,
+                                         guarded_count,
+                                         consumed->resolved_ports[p].account,
+                                         false);
             }
         }
     }
+    return rc;
 }
 
 // List the accounts whose balance a collapse would have to take on trust, each with the
-// instructions resting a symbolic leg on it. Writes at most one entry per port of either
-// instruction.
-static size_t collect_guarded_accounts(const cs_instruction_result_t *survivor,
-                                       const cs_instruction_result_t *consumed,
-                                       bool consumed_is_downstream,
-                                       guarded_account_t *guarded) {
+// instructions resting a symbolic leg on it, reporting how many through `out_count`.
+// Returns 0, -1 when the list runs out of room.
+static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
+                                    const cs_instruction_result_t *consumed,
+                                    bool consumed_is_downstream,
+                                    const guarded_account_list_t *guarded,
+                                    size_t *out_count) {
     // The two instructions face each other, so their junction sides are opposite
     // directions.
     uint8_t survivor_direction = CS_PORT_DIRECTION_INPUT;
@@ -1118,29 +1138,32 @@ static size_t collect_guarded_accounts(const cs_instruction_result_t *survivor,
     // The sides facing each other come first, and only the ports naming no amount: a leg
     // with a number needs nothing taken on trust, and its instruction is never tested
     // against a reset scope.
-    size_t guarded_count = 0;
-    for (size_t p = 0; p < survivor->resolved_port_count; p++) {
+    int rc = 0;
+    *out_count = 0;
+    for (size_t p = 0; p < survivor->resolved_port_count && rc == 0; p++) {
         if (survivor->template->ports[p].direction == survivor_direction &&
             !survivor->resolved_ports[p].excluded && survivor->resolved_ports[p].is_symbolic) {
-            record_symbolic_leg(guarded,
-                                &guarded_count,
-                                survivor->resolved_ports[p].account,
-                                true);
+            rc = record_symbolic_leg(guarded,
+                                     out_count,
+                                     survivor->resolved_ports[p].account,
+                                     true);
         }
     }
-    for (size_t p = 0; p < consumed->resolved_port_count; p++) {
+    for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
         if (consumed->template->ports[p].direction == consumed_direction &&
             !consumed->resolved_ports[p].excluded && consumed->resolved_ports[p].is_symbolic) {
-            record_symbolic_leg(guarded,
-                                &guarded_count,
-                                consumed->resolved_ports[p].account,
-                                false);
+            rc = record_symbolic_leg(guarded,
+                                     out_count,
+                                     consumed->resolved_ports[p].account,
+                                     false);
         }
     }
     // Then the far side the collapse propagates, which the junction does not always bound.
-    collect_unbounded_fill_accounts(consumed, consumed_is_downstream, guarded, &guarded_count);
-    PRINTF("collect_guarded_accounts: %d guarded accounts\n", (int) guarded_count);
-    return guarded_count;
+    if (rc == 0) {
+        rc = collect_unbounded_fill_accounts(consumed, consumed_is_downstream, guarded, out_count);
+    }
+    PRINTF("collect_guarded_accounts: %d guarded accounts rc=%d\n", (int) *out_count, rc);
+    return rc;
 }
 
 // Decide whether a collapse may go ahead when the device cannot read how much crosses
@@ -1148,26 +1171,33 @@ static size_t collect_guarded_accounts(const cs_instruction_result_t *survivor,
 // the account's whole balance, so it is only honest if that balance is provably nothing
 // more than what the chain itself put there. The far side the collapse propagates is held
 // to the same standard, since a reset on the junction does not bound a fill of it.
-// `guarded_accounts` is caller-owned scratch holding one entry per port of either
+// `guarded_accounts` is caller-owned scratch, allocated with one entry per port of either
 // instruction.
 static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instructions,
                                     const merge_scratch_t *scratch,
                                     size_t survivor_index,
                                     size_t consumed_index,
                                     bool consumed_is_downstream,
-                                    guarded_account_t *guarded_accounts) {
+                                    const guarded_account_list_t *guarded_accounts) {
     // Scratch is absent only when the run allocated none for want of any port. Nothing
     // symbolic can exist then, but the list is written before it is counted, so refuse
     // rather than hand a null base to the collection below.
-    if (guarded_accounts == NULL) {
+    if (guarded_accounts->entries == NULL) {
         PRINTF("symbolic_junction_guard: guarded account scratch missing\n");
         return false;
     }
 
-    size_t account_count = collect_guarded_accounts(&walked_instructions[survivor_index],
-                                                    &walked_instructions[consumed_index],
-                                                    consumed_is_downstream,
-                                                    guarded_accounts);
+    // A list too small for the accounts of this pair is a sizing bug, and what it leaves
+    // uncollected is exactly what the checks below would have refused the collapse over.
+    size_t account_count = 0;
+    if (collect_guarded_accounts(&walked_instructions[survivor_index],
+                                 &walked_instructions[consumed_index],
+                                 consumed_is_downstream,
+                                 guarded_accounts,
+                                 &account_count) != 0) {
+        PRINTF("symbolic_junction_guard: guarded accounts do not fit the scratch\n");
+        return false;
+    }
     // Both sides named their amounts, so there is nothing to take on trust and this is an
     // exact relay rather than the case this guard is for.
     if (account_count == 0) {
@@ -1184,12 +1214,12 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
 
     for (size_t a = 0; a < account_count; a++) {
         // An account the device cannot even name is one it certainly cannot reason about.
-        if (guarded_accounts[a].account == NULL) {
+        if (guarded_accounts->entries[a].account == NULL) {
             PRINTF("symbolic_junction_guard: unresolved guarded account\n");
             return false;
         }
         if (!guarded_account_is_vouched(scratch,
-                                        &guarded_accounts[a],
+                                        &guarded_accounts->entries[a],
                                         &walked_instructions[survivor_index],
                                         &walked_instructions[consumed_index],
                                         junction_index)) {
@@ -1209,14 +1239,15 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
                 continue;
             }
             if (declares_admitting_reset(scratch,
-                                         &guarded_accounts[a],
+                                         &guarded_accounts->entries[a],
                                          &walked_instructions[survivor_index],
                                          &walked_instructions[consumed_index],
                                          junction_index,
                                          i)) {
                 continue;
             }
-            if (instruction_may_deposit(&walked_instructions[i], guarded_accounts[a].account)) {
+            if (instruction_may_deposit(&walked_instructions[i],
+                                        guarded_accounts->entries[a].account)) {
                 PRINTF("symbolic_junction_guard: instruction %d is an unaccounted depositor\n",
                        (int) i);
                 return false;
@@ -1400,7 +1431,7 @@ static bool try_merge_pair(cs_instruction_result_t *walked_instructions,
                            const merge_scratch_t *scratch,
                            size_t upstream_index,
                            size_t downstream_index,
-                           guarded_account_t *guarded_accounts,
+                           const guarded_account_list_t *guarded_accounts,
                            bool *consumed_is_downstream) {
     // The rule comes first because the roles depend on it.
     enum cs_merge_rule rule = determine_junction_rule(&walked_instructions[upstream_index],
@@ -1473,7 +1504,7 @@ static void inherit_merge_history(merge_scratch_t *scratch,
 static void run_merge_scan(cs_instruction_result_t *walked_instructions,
                            size_t count,
                            merge_scratch_t *scratch,
-                           guarded_account_t *guarded_accounts) {
+                           const guarded_account_list_t *guarded_accounts) {
     size_t upstream = 0;
     while (upstream < count) {
         // A junction hangs off an output port, so an instruction already folded away or
@@ -2418,7 +2449,7 @@ static void merge_scratch_free(merge_scratch_t *scratch) {
 static int merge_engine_run_inner(cs_instruction_result_t *walked_instructions,
                                   size_t count,
                                   merge_scratch_t *scratch,
-                                  guarded_account_t *guarded_accounts,
+                                  const guarded_account_list_t *guarded_accounts,
                                   const cs_merge_context_t *context,
                                   bool *survivors) {
     // Annotate first: excluding a port changes the balances the next pass reads and the
@@ -2471,7 +2502,8 @@ int cs_merge_engine_run(cs_instruction_result_t *walked_instructions,
     // Zeroed up front so the free path can run over a partly-built scratch.
     merge_scratch_t scratch;
     memset(&scratch, 0, sizeof(scratch));
-    guarded_account_t *guarded_accounts = NULL;
+    guarded_account_list_t guarded_accounts;
+    memset(&guarded_accounts, 0, sizeof(guarded_accounts));
     int rc = merge_scratch_allocate(
         &scratch,
         walked_instructions_count,
@@ -2479,12 +2511,14 @@ int cs_merge_engine_run(cs_instruction_result_t *walked_instructions,
             attested_empty_account_count());
     if (rc == 0) {
         // Allocated once for the whole run rather than per guard call: the guard fills it
-        // and reads the count back, so nothing carries over between calls.
-        size_t guarded_capacity = 2 *
-                                  max_port_count(walked_instructions, walked_instructions_count);
-        if (guarded_capacity > 0 &&
-            !APP_MEM_CALLOC((void **) &guarded_accounts,
-                            guarded_capacity * sizeof(*guarded_accounts))) {
+        // and reads the count back, so nothing carries over between calls. One entry per
+        // port of either instruction is what a single call can list, since each side
+        // contributes its junction direction and the consumed side its far one.
+        guarded_accounts.capacity =
+            2 * max_port_count(walked_instructions, walked_instructions_count);
+        if (guarded_accounts.capacity > 0 &&
+            !APP_MEM_CALLOC((void **) &guarded_accounts.entries,
+                            guarded_accounts.capacity * sizeof(*guarded_accounts.entries))) {
             PRINTF("cs_merge_engine_run: guarded account scratch allocation failed\n");
             rc = -1;
         }
@@ -2493,13 +2527,13 @@ int cs_merge_engine_run(cs_instruction_result_t *walked_instructions,
         rc = merge_engine_run_inner(walked_instructions,
                                     walked_instructions_count,
                                     &scratch,
-                                    guarded_accounts,
+                                    &guarded_accounts,
                                     context,
                                     survivors);
     }
 
-    if (guarded_accounts != NULL) {
-        APP_MEM_FREE_AND_NULL((void **) &guarded_accounts);
+    if (guarded_accounts.entries != NULL) {
+        APP_MEM_FREE_AND_NULL((void **) &guarded_accounts.entries);
     }
     merge_scratch_free(&scratch);
 
