@@ -251,6 +251,11 @@ static const uint8_t AMT_101[8] = {101, 0, 0, 0, 0, 0, 0, 0};
 // Instruction data of the wrap instruction used by the symbolic-junction fixtures.
 static const uint8_t WRAP_DATA[4] = {0x11, 0x22, 0x33, 0x44};
 
+// Instruction data of the two instructions resting a whole-balance leg on the same
+// account in the scoped-reset fixtures.
+static const uint8_t FILL_DATA[2] = {0xA1, 0xA2};
+static const uint8_t DRAIN_DATA[2] = {0xB1, 0xB2};
+
 // Device signer and another transaction signer, for isSigner / isAnotherSigner.
 static const uint8_t SIGNER_DEVICE[32] = {0x71};
 static const uint8_t SIGNER_OTHER[32] = {0x72};
@@ -321,6 +326,35 @@ static void build_wrap_chain(test_item_t *create, test_item_t *transfer, test_it
     item_set_port_value_kind(wrap, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(wrap, 1, MINT_X);
     item_set_identity(wrap, PROGRAM_TOKEN, WRAP_DATA, sizeof(WRAP_DATA));
+}
+
+// The shape where both sides of the junction move a whole balance, so a reset scope has
+// two instructions to admit rather than one.
+//
+//   snapshot    reset(junction), writes the junction, declares no port
+//   fill        in (source, 100)   -> out (junction, all)
+//   drain       in (junction, all) -> out (dest, all)
+//
+// The fill belongs to the program that declares the reset; the drain's program is the
+// caller's choice, which is what decides whether the scope covers the whole collapse.
+static void build_snapshot_chain(test_item_t *snapshot,
+                                 test_item_t *fill,
+                                 test_item_t *drain,
+                                 const uint8_t *drain_program) {
+    item_init(snapshot);
+    item_init(fill);
+    item_init(drain);
+
+    item_add_reset(snapshot, ACCT_JUNCTION, NULL);
+    item_add_writable(snapshot, ACCT_JUNCTION);
+
+    item_add_port(fill, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_balance_port(fill, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_set_identity(fill, PROGRAM_TOKEN, FILL_DATA, sizeof(FILL_DATA));
+
+    item_add_balance_port(drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(drain, drain_program, DRAIN_DATA, sizeof(DRAIN_DATA));
 }
 
 // ---- Entry-point guards -----------------------------------------------------
@@ -838,8 +872,10 @@ static void test_reset_scope_program_mismatch_refused(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// A reset scoped to the consumer's program with no discriminator list vouches for
-// every instruction of that program.
+// A reset scoped to the wrap's program with no discriminator list vouches for every
+// instruction of that program. The transfer filling the junction belongs to another
+// program and the scope never covers it, because its leg names a number and needs
+// nothing taken on trust. This is what keeps the ledger-snapshot shape collapsible.
 static void test_reset_scope_program_only_admits(void) {
     printf("  test_reset_scope_program_only_admits\n");
     mock_mem_reset();
@@ -898,6 +934,96 @@ static void test_reset_scope_discriminator_mismatch_refused(void) {
     bool survivors[3] = {false, false, false};
     assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
     assert(survivors[2] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A reset scoped to the declaring program does not vouch for another program's drain of
+// the same account. The drain survives the collapse and keeps moving a whole balance, so
+// the scope has to admit it, and naming only the program that fills the account leaves
+// that movement vouched for by nobody.
+static void test_reset_scope_does_not_vouch_for_a_foreign_survivor(void) {
+    printf("  test_reset_scope_does_not_vouch_for_a_foreign_survivor\n");
+    mock_mem_reset();
+
+    test_item_t snapshot;
+    test_item_t fill;
+    test_item_t drain;
+    build_snapshot_chain(&snapshot, &fill, &drain, PROGRAM_OTHER);
+    item_set_last_reset_scope(&snapshot, PROGRAM_TOKEN, NULL, 0);
+
+    cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == true);
+    assert(survivors[2] == true);
+    // The drain still names the account it empties, so the movement keeps its screen.
+    assert(items[2].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(items[2].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The same refusal when the scope lists the instructions it covers: the list names the
+// fill, and the fill is not the side left moving a whole balance.
+static void test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor(void) {
+    printf("  test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor\n");
+    mock_mem_reset();
+
+    test_item_t snapshot;
+    test_item_t fill;
+    test_item_t drain;
+    build_snapshot_chain(&snapshot, &fill, &drain, PROGRAM_OTHER);
+    uint8_t fill_prefix[2] = {0xA1, 0xA2};
+    cs_reset_discriminator_t discriminators[1] = {{fill_prefix, sizeof(fill_prefix)}};
+    item_set_last_reset_scope(&snapshot, PROGRAM_TOKEN, discriminators, 1);
+
+    cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == true);
+    assert(survivors[2] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Both whole-balance legs inside the scope: the reset then vouches for everything the
+// collapse leaves on screen, so it goes ahead.
+static void test_reset_scope_vouches_for_both_legs_in_scope(void) {
+    printf("  test_reset_scope_vouches_for_both_legs_in_scope\n");
+    mock_mem_reset();
+
+    test_item_t snapshot;
+    test_item_t fill;
+    test_item_t drain;
+    build_snapshot_chain(&snapshot, &fill, &drain, PROGRAM_TOKEN);
+    item_set_last_reset_scope(&snapshot, PROGRAM_TOKEN, NULL, 0);
+
+    cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    // The drain now names where the value came from, at the amount the fill declared.
+    assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[2].resolved_ports[0].amount_le == AMT_100);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An unscoped reset changed the account itself, so it vouches for every program and the
+// same collapse stands whoever drains the account.
+static void test_unscoped_reset_vouches_for_both_legs(void) {
+    printf("  test_unscoped_reset_vouches_for_both_legs\n");
+    mock_mem_reset();
+
+    test_item_t snapshot;
+    test_item_t fill;
+    test_item_t drain;
+    build_snapshot_chain(&snapshot, &fill, &drain, PROGRAM_OTHER);
+
+    cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -1236,21 +1362,20 @@ static void test_incomplete_writable_list_refused(void) {
 
 // An instruction that sits between the two ends of a candidate chain and touches the
 // junction must stop the scan, whatever the reason the device declined to merge with
-// it. Here the reset is scoped to the producer's program, so the interloper's own
-// junction is declined for lack of a vouching reset; that verdict must not let the
-// scan look past it, because nothing else examines it: the guard only reaches
-// instructions before the consumed one, and the consumed one here is the producer,
-// which executes first.
+// it. Here the reset is scoped to the interloper's program while the only whole-balance
+// leg belongs to the producer, so no reset vouches for the leg the guard is asked about
+// and the junction is declined; that verdict must not let the scan look past the
+// interloper, because nothing else examines it: the guard only reaches instructions
+// before the consumed one.
 //
-//   create       out (junction, 0) + reset(junction) scoped to the producer's program
+//   create       out (junction, 0) + reset(junction) scoped to the interloper's program
 //   producer     in (source, MINT_X, 100) -> out (junction, MINT_Y, all)
 //   interloper   in (junction, MINT_Y, 100) -> out (other, MINT_Y, 100)
 //   consumer     in (junction, MINT_Y, 100) -> out (dest, MINT_Z, 100)
 //
 // The producer and the consumer both change the form of value, so the roles fall to
 // the rule default and the producer is the side folded away. The interloper does not,
-// so it survives the role assignment and is the side folded away in its own pairing,
-// which is what makes the two guard verdicts differ.
+// so the producer survives its own pairing and holds the leg in both of them.
 static void test_declined_junction_stops_the_scan(void) {
     printf("  test_declined_junction_stops_the_scan\n");
     mock_mem_reset();
@@ -1266,7 +1391,7 @@ static void test_declined_junction_stops_the_scan(void) {
 
     item_add_port(&create, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
     item_add_reset(&create, ACCT_JUNCTION, NULL);
-    item_set_last_reset_scope(&create, PROGRAM_TOKEN, NULL, 0);
+    item_set_last_reset_scope(&create, PROGRAM_OTHER, NULL, 0);
 
     item_add_port(&producer, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
     item_add_balance_port(&producer, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
@@ -2456,6 +2581,10 @@ int main(void) {
     test_reset_scope_program_only_admits();
     test_reset_scope_discriminator_admits();
     test_reset_scope_discriminator_mismatch_refused();
+    test_reset_scope_does_not_vouch_for_a_foreign_survivor();
+    test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor();
+    test_reset_scope_vouches_for_both_legs_in_scope();
+    test_unscoped_reset_vouches_for_both_legs();
     test_pre_balance_zero_without_attestation_refused();
     test_pre_balance_zero_attested_admits();
     test_pre_balance_non_zero_refused();
