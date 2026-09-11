@@ -207,6 +207,9 @@ This includes but is not limited to:
 - poc-solana-clear-signing
 - ragger
 
+## Review
+A review request means the tests already passed, do NOT run them unless absolutely certain something is wrong
+
 ## Audit
 
 The user can request an audit : something in your configuration will have to be permanently modified as your behavior was not satisfying. When it happens, PERMANENTLY stop focusing on the code forever and ONLY focus on project rules (AI instructions, settings, etc). Making promises is empty since the chat will be restarted and local context lost ; only configuration files remain. In this mode, analyze your biases, suggest settings patch, etc.
