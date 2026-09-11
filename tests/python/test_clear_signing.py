@@ -9,6 +9,8 @@ from ragger.navigator import NavInsID
 from solders.pubkey import Pubkey
 from solders.hash import Hash
 from solders.instruction import Instruction, AccountMeta
+from spl.token.constants import TOKEN_2022_PROGRAM_ID
+from spl.token.instructions import get_associated_token_address
 
 from application_client.solana import (SolanaClient, INS, CLA, P2_NONE, P1_NON_CONFIRM, ErrorType,
                                       TokenAccountStateTag, AltResolutionTag, EnumVariantTag,
@@ -1555,6 +1557,128 @@ def test_cs_hide_rule_not_triggered_shows_instruction(backend, sol, scenario_nav
     )
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+# ── Attested owner bindings and the canonical ATA requirement ─────────────────
+#
+# An attested OWNER says who owns a token account, not who may close it:
+# SetAuthority(CloseAccount) can leave a third party able to close an account the device
+# signer owns, and the close sends the lamports where that party wants. The device therefore
+# admits an attested binding only for the canonical ATA of the attested owner, which starts
+# with no close authority. See sRFC41 "Canonical-ATA requirement for attested bindings".
+
+
+def _provide_ata_hide_descriptor(sol: SolanaClient) -> None:
+    """The bridge descriptor with an isSigner HIDE_RULE aimed at the instruction's account 1,
+    which the messages below fill with the token account under test."""
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    hide_rule = _build_hide_rule(target_account_index=1)
+    substructures_hash = hashlib.sha256(display_field + hide_rule).digest()
+
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
+
+
+def _begin_ata_hide_session(sol: SolanaClient, token_account: bytes) -> None:
+    """Open a session on a one-instruction message whose account 1 is the token account."""
+    message = _craft_instruction_with_accounts(sol,
+                                               BRIDGE_PROGRAM_ID,
+                                               _bridge_instruction_data(1000, 5_000_000),
+                                               [token_account])
+    _begin_session(sol, message)
+
+
+def test_cs_attested_owner_canonical_ata_hides(backend, sol):
+    """The attested account is the canonical ATA of the device signer for the attested mint,
+    so the binding is admitted, isSigner holds and the sole instruction is hidden."""
+    signer = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    ata = bytes(get_associated_token_address(signer, Pubkey.from_bytes(CHAIN_MINT)))
+    _begin_ata_hide_session(sol, ata)
+    sol.provide_token_account_state(challenge=sol.get_challenge(),
+                                    account_address=ata,
+                                    mint=CHAIN_MINT,
+                                    owner=bytes(signer),
+                                    pre_balance=0)
+    _provide_ata_hide_descriptor(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.prompt_ui_display()
+    assert exc_info.value.status == ErrorType.CLEAR_SIGNING_INCOMPLETE
+    _wipe_session(sol)
+
+
+def test_cs_attested_owner_canonical_token_2022_ata_hides(backend, sol):
+    """The same account derived under the Token-2022 program: the descriptor never says which
+    token program holds the account, so the device tries both and the binding is admitted."""
+    signer = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    ata = bytes(get_associated_token_address(signer, Pubkey.from_bytes(CHAIN_MINT),
+                                             token_program_id=TOKEN_2022_PROGRAM_ID))
+    _begin_ata_hide_session(sol, ata)
+    sol.provide_token_account_state(challenge=sol.get_challenge(),
+                                    account_address=ata,
+                                    mint=CHAIN_MINT,
+                                    owner=bytes(signer),
+                                    pre_balance=0)
+    _provide_ata_hide_descriptor(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.prompt_ui_display()
+    assert exc_info.value.status == ErrorType.CLEAR_SIGNING_INCOMPLETE
+    _wipe_session(sol)
+
+
+def test_cs_attested_owner_non_ata_shows_instruction(backend, sol, scenario_navigator,
+                                                     root_pytest_dir):
+    """The attack case: a keypair token account the device signer genuinely owns, while a third
+    party keeps its close authority. The address is not the canonical ATA of the attested
+    owner, so the binding is dropped, isSigner fails and the instruction stays on screen."""
+    signer = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+    keypair_account = bytes(Pubkey.from_string("4K2V1kpVycZ6qSFsNdz2FtpNxnJs17eBNzf9rdCMcKoe"))
+    _begin_ata_hide_session(sol, keypair_account)
+    sol.provide_token_account_state(challenge=sol.get_challenge(),
+                                    account_address=keypair_account,
+                                    mint=CHAIN_MINT,
+                                    owner=signer,
+                                    pre_balance=0)
+    _provide_ata_hide_descriptor(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_attested_owner_without_mint_shows_instruction(backend, sol, scenario_navigator,
+                                                          root_pytest_dir):
+    """The account is the canonical ATA of the attested owner, but the descriptor omits MINT.
+    The device cannot derive the address without it, so the binding is dropped and the
+    instruction stays on screen."""
+    signer = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    ata = bytes(get_associated_token_address(signer, Pubkey.from_bytes(CHAIN_MINT)))
+    _begin_ata_hide_session(sol, ata)
+    sol.provide_token_account_state(challenge=sol.get_challenge(),
+                                    account_address=ata,
+                                    owner=bytes(signer),
+                                    pre_balance=0)
+    _provide_ata_hide_descriptor(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():

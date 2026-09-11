@@ -1102,8 +1102,7 @@ static int collect_unbounded_fill_accounts(const cs_instruction_result_t *consum
         // of that account's whole balance. Hold it to the same standard as the junction.
         for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
             if (consumed->template->ports[p].direction == CS_PORT_DIRECTION_INPUT &&
-                !consumed->resolved_ports[p].excluded &&
-                consumed->resolved_ports[p].is_symbolic) {
+                !consumed->resolved_ports[p].excluded && consumed->resolved_ports[p].is_symbolic) {
                 PRINTF("collect_unbounded_fill_accounts: far leg %d drains a whole balance\n",
                        (int) p);
                 // The consumed instruction is the one reading that balance, so it is the
@@ -1143,10 +1142,7 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
     for (size_t p = 0; p < survivor->resolved_port_count && rc == 0; p++) {
         if (survivor->template->ports[p].direction == survivor_direction &&
             !survivor->resolved_ports[p].excluded && survivor->resolved_ports[p].is_symbolic) {
-            rc = record_symbolic_leg(guarded,
-                                     out_count,
-                                     survivor->resolved_ports[p].account,
-                                     true);
+            rc = record_symbolic_leg(guarded, out_count, survivor->resolved_ports[p].account, true);
         }
     }
     for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
@@ -2514,8 +2510,8 @@ int cs_merge_engine_run(cs_instruction_result_t *walked_instructions,
         // and reads the count back, so nothing carries over between calls. One entry per
         // port of either instruction is what a single call can list, since each side
         // contributes its junction direction and the consumed side its far one.
-        guarded_accounts.capacity =
-            2 * max_port_count(walked_instructions, walked_instructions_count);
+        guarded_accounts.capacity = 2 *
+                                    max_port_count(walked_instructions, walked_instructions_count);
         if (guarded_accounts.capacity > 0 &&
             !APP_MEM_CALLOC((void **) &guarded_accounts.entries,
                             guarded_accounts.capacity * sizeof(*guarded_accounts.entries))) {

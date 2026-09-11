@@ -261,9 +261,7 @@ static const uint8_t AMT_101[8] = {101, 0, 0, 0, 0, 0, 0, 0};
 
 // Append a resolved port declaring an account coming into existence rather than value
 // moving: a zero amount under no token at all.
-static void item_add_creation_port(test_item_t *item,
-                                   uint8_t direction,
-                                   const uint8_t *account) {
+static void item_add_creation_port(test_item_t *item, uint8_t direction, const uint8_t *account) {
     item_add_port(item, direction, account, AMT_0);
     item->resolved_ports[item->template.port_count - 1].token_kind = CS_TOKEN_KIND_NULL;
 }

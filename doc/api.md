@@ -426,6 +426,18 @@ still be attested: it has neither, and the transaction's own `MINT_ASSOC` / `OWN
 bindings supply them. Such an account holds nothing, so a descriptor omitting either field
 must carry a zero pre-balance and is refused otherwise.
 
+The owner binds the account to its owner for the `IS_SIGNER` and `IS_ANOTHER_SIGNER` hide
+conditions only when the account address is the canonical ATA of that owner:
+
+```
+ACCOUNT_ADDRESS == PDA([OWNER, token program, MINT], AssociatedTokenAccountProgram)
+```
+
+The device derives the address itself and tries both the SPL Token and the Token-2022 program
+id, because this descriptor does not say which one holds the account. An owner sent without a
+mint cannot be checked and never binds. A binding that fails the check is dropped without an
+error: the other fields stay usable, and the account simply never satisfies the two conditions.
+
 ##### Command
 
 | _CLA_ | _INS_ | _P1_ | _P2_ |   _Lc_   |     _Le_ |

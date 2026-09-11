@@ -22,12 +22,9 @@
 #include "idl_kinds.h"
 #include "sol/pubkey.h"
 #include "utils.h"
+#include "ed25519_helpers.h"
 
-// What the transaction fee needs from the ComputeBudget instructions, collected
-// by value so the pointer-based ComputeBudgetFeeInfo can be built at the append
-// site without dangling into a freed frame. ComputeBudget instructions carry no
-// clear-signing template and are excluded from the descriptor walk; this is how
-// their fee effect still reaches the user.
+// Fee-relevant ComputeBudget values, held by value so the append site can point at them.
 typedef struct cs_compute_budget_summary_s {
     bool present;
     bool has_unit_limit;
@@ -37,18 +34,15 @@ typedef struct cs_compute_budget_summary_s {
     size_t signatures_count;
 } cs_compute_budget_summary_t;
 
-// One entry of the transaction-scoped mint-binding map: a token account pubkey
-// bound to the mint pubkey that identifies its token. Seeded from every
-// instruction template's MINT_ASSOC association. Pointers reference the buffered
-// transaction, which outlives the walk.
+// One MINT_ASSOC binding: a token account and the mint of its token. Both pubkeys borrow
+// the buffered transaction.
 typedef struct mint_binding_s {
     const uint8_t *token_account;
     const uint8_t *mint;
 } mint_binding_t;
 
-// Look up the mint that identifies a token reference (a token account) through
-// the MINT_ASSOC bindings first, then the chain-attested TOKEN_ACCOUNT_STATE
-// cache. Returns NULL when neither source covers the reference.
+// Find the mint of a token account, in the MINT_ASSOC bindings then in the attested cache.
+// Returns NULL when neither covers it.
 static const uint8_t *lookup_mint_binding(const mint_binding_t *bindings,
                                           size_t binding_count,
                                           const uint8_t *token_ref) {
@@ -66,10 +60,7 @@ static const uint8_t *lookup_mint_binding(const mint_binding_t *bindings,
     return NULL;
 }
 
-// Resolve a 32-byte token reference (a token account or a mint) to the mint that
-// identifies its token, per spec "Token amount metadata resolution": the
-// MINT_ASSOC bindings take priority, then the chain-attested TOKEN_ACCOUNT_STATE
-// cache, and finally the reference is treated as the mint itself.
+// Resolve a token reference to its mint, per spec "Token amount metadata resolution".
 static const uint8_t *resolve_field_mint(const mint_binding_t *bindings,
                                          size_t binding_count,
                                          const uint8_t *token_ref) {
@@ -80,12 +71,8 @@ static const uint8_t *resolve_field_mint(const mint_binding_t *bindings,
     return token_ref;
 }
 
-// Resolve an instruction accounts-array index to its pubkey. A static index
-// reads directly from the message's key list. An ALT-loaded index (beyond the
-// static keys, only possible in versioned transactions) is mapped back to its
-// (alt_address, entry_index) origin and looked up in the ALT resolution cache;
-// without a matching attested resolution it returns NULL so finalize refuses to
-// sign. Returns NULL when the index is out of range or unresolved.
+// Resolve an instruction accounts-array index to its pubkey. Returns NULL when the index is
+// out of range, or when an ALT-loaded key has no attested resolution.
 static const uint8_t *pubkey_from_account_index(const cs_transaction_t *cs_tx,
                                                 const MessageHeader *header,
                                                 const Instruction *instruction,
@@ -169,9 +156,8 @@ static int collect_writable_accounts(const cs_transaction_t *cs_tx,
     return 0;
 }
 
-// Resolve every account of an instruction's raw account list that can be named, so the
-// condition vocabulary can prove an address appears outside its own instruction even when
-// no port declares it. Returns 0, -1 on allocation failure.
+// Resolve every nameable account of an instruction's raw account list, which lets the
+// conditions see an address no port declares. Returns 0, -1 on allocation failure.
 static int collect_all_accounts(const cs_transaction_t *cs_tx,
                                 const MessageHeader *header,
                                 const Instruction *instruction,
@@ -236,11 +222,8 @@ static int match_set_register(idl_match_path_t *paths,
     return 0;
 }
 
-// Resolve the port's ACCOUNT_INDEX candidate list to one concrete account, per
-// spec "Account resolution": scan in order, skipping a non-final candidate that
-// is out of range or (PROGRAM_ID strategy) whose slot holds the program id; the
-// final candidate always resolves. On success writes the winning slot to
-// `*out_index` and returns its pubkey; returns NULL when no candidate resolves.
+// Resolve the port's ACCOUNT_INDEX candidate list to one account, per spec "Account
+// resolution". Writes the winning slot to `*out_index`. Returns NULL when none resolves.
 static const uint8_t *resolve_port_account(const cs_transaction_t *cs_tx,
                                            const MessageHeader *header,
                                            const Instruction *instruction,
@@ -255,9 +238,8 @@ static const uint8_t *resolve_port_account(const cs_transaction_t *cs_tx,
             }
             continue;
         }
-        // In range but unresolved means an ALT-loaded account with no attested
-        // resolution: a provided candidate we cannot resolve, so refuse rather
-        // than skip to a later/default candidate.
+        // In range but unresolved is an ALT-loaded account with no attestation: refuse
+        // instead of falling through to a later candidate.
         const uint8_t *pubkey = pubkey_from_account_index(cs_tx,
                                                           header,
                                                           instruction,
@@ -303,15 +285,10 @@ static const uint8_t *resolve_pubkey_value_direct(const cs_transaction_t *cs_tx,
     return NULL;
 }
 
-// Work out how wide a literal amount embedded in a descriptor is. Returns 0, -1.
-//
-// An ARGUMENT_PATH amount carries its width in the IDL type pool, but a CONSTANT one has
-// no kind of its own, leaving its byte count as the only thing that says. The bytes are
-// then read little-endian like every other number embedded in a descriptor; the format
-// does not state the byte order, so anything wider than one byte rests on that convention.
+// Width of a CONSTANT amount embedded in a descriptor. Returns 0, -1.
 static int constant_amount_leaf_kind(size_t payload_size, uint8_t *out_kind) {
-    // The substructure parser turns away any other length, so a stored template only ever
-    // holds a usable one and this guards data already checked.
+    // A CONSTANT carries no IDL kind, so its byte count is its width, read little-endian like
+    // every other embedded number. The parser already refused any other length.
     if (idl_unsigned_kind_for_width(payload_size, out_kind) != 0) {
         PRINTF("finalize cs: constant amount size %d is not an integer width\n",
                (int) payload_size);
@@ -342,9 +319,7 @@ static int resolve_amount_value_direct(const cs_stored_value_t *value,
 
 // Whether a leaf reached through the instruction data can serve as an amount.
 static bool amount_leaf_kind_is_readable(uint8_t kind) {
-    // A path landing on a pubkey, a string, or a width past the decoders yields bytes no
-    // comparison can use. Refusing here beats carrying a port whose amount is beyond
-    // checking, and matches what the renderer already does with such a leaf.
+    // A pubkey, a string, or a width past the decoders gives bytes no comparison can use.
     size_t width = 0;
     if (idl_unsigned_kind_width(kind, &width) != 0) {
         PRINTF("finalize cs: amount leaf kind %d is not a readable integer\n", kind);
@@ -433,9 +408,7 @@ static int resolve_reset_local(const cs_transaction_t *cs_tx,
     return 0;
 }
 
-// Fill one result slot from one parsed instruction, using the caller-allocated
-// scratch (all sized to the template's field count) and the result's own
-// resolved / field_mint arrays. Returns 0, -1 on error.
+// Fill one result slot from one parsed instruction. Returns 0, -1 on error.
 static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   const MessageHeader *header,
                                   const Instruction *instruction,
@@ -456,9 +429,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         return -1;
     }
 
-    // Build the ARGUMENT_PATH match set from every ARGUMENT_PATH VALUE across the
-    // display fields and the merge-engine substructures, recording each result's
-    // scatter destination so a single walk resolves them all.
+    // One walk resolves every ARGUMENT_PATH VALUE, so each match records where its result
+    // goes.
     size_t match_count = 0;
     int register_status = 0;
     for (size_t f = 0; f < template->display_field_count && register_status == 0; f++) {
@@ -739,10 +711,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         result->owner_assoc_owner = owner;
     }
 
-    // Resolve each TOKEN_AMOUNT field's mint reference to a token_ref pubkey.
-    // The mint it maps to is resolved in a second pass, once every MINT_ASSOC
-    // binding has been collected. NATIVE and NONE carry no reference and leave
-    // field_mint NULL; the invalid ARGUMENT_PATH source is refused at ingest.
+    // Only the token_ref pubkey resolves here. Its mint waits for the second pass, once
+    // every MINT_ASSOC binding is collected.
     for (size_t f = 0; f < template->display_field_count; f++) {
         const cs_display_field_t *field = &template->display_fields[f];
         if (field->source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
@@ -780,9 +750,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
     return 0;
 }
 
-// Match one instruction to its template, allocate the result's field-count-sized
-// arrays (freed by the outer handler) plus the per-instruction walker scratch
-// (freed here on every exit), and fill the result. Returns 0, -1 on error.
+// Match one instruction to its template, allocate its result arrays and fill the result.
+// Returns 0, -1 on error.
 static int walk_instruction(const cs_transaction_t *cs_tx,
                             const MessageHeader *header,
                             const Instruction *instruction,
@@ -850,9 +819,7 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
         return -1;
     }
 
-    // Scratch sized to the total possible ARGUMENT_PATH match count: display
-    // fields, one per port amount and per port DIRECT mint, one per reset amount,
-    // one per hide-rule target, and one owner-assoc owner.
+    // Scratch sized to the largest possible ARGUMENT_PATH match count.
     size_t max_paths = field_count + template->port_count * 2 + template->account_reset_count +
                        template->hide_rule_count + 1;
     idl_match_path_t *argument_paths = NULL;
@@ -894,9 +861,8 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
     return rc;
 }
 
-// Resolve one instruction's RESOLVE-kind port token mints through the completed
-// binding map: the map first, then the fallback account address, then the token
-// reference treated as the mint itself. Returns 0, -1 on error.
+// Resolve one instruction's RESOLVE-kind port token mints through the completed binding
+// map. Returns 0, -1 on error.
 static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
                                               const MessageHeader *header,
                                               const Instruction *instruction,
@@ -941,9 +907,8 @@ static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
     return 0;
 }
 
-// Second pass over ports: resolve every RESOLVE-kind token mint now that the
-// whole transaction's binding map is complete. Re-parses the buffered
-// transaction for each instruction's account context. Returns 0, -1 on error.
+// Second pass over ports, once the transaction's binding map is complete. Returns 0, -1 on
+// error.
 static int resolve_port_mints(const cs_transaction_t *cs_tx,
                               cs_instruction_result_t *walked_instructions,
                               size_t count,
@@ -955,10 +920,8 @@ static int resolve_port_mints(const cs_transaction_t *cs_tx,
         PRINTF("finalize cs: port mint pass header parse failed\n");
         return -1;
     }
-    // walked_instructions[] is compacted: walk_transaction skips ComputeBudget
-    // instructions. Re-parse the raw stream the same way, skipping ComputeBudget
-    // and advancing walked_index only for kept instructions, so raw and walked
-    // stay paired regardless of where ComputeBudget sits in the transaction.
+    // walked_instructions[] is compacted, so the raw stream is skipped the same way to keep
+    // the two paired.
     size_t walked_index = 0;
     for (size_t i = 0; i < header.instructions_length; i++) {
         Instruction instruction;
@@ -994,10 +957,8 @@ static int resolve_port_mints(const cs_transaction_t *cs_tx,
     return 0;
 }
 
-// Parse one ComputeBudget instruction and fold the fee-relevant kinds into the
-// running summary. Heap-frame and data-size kinds parse but contribute nothing
-// to the fee. Returns 0, -1 on a malformed instruction (refuse rather than
-// sign an unparseable ComputeBudget).
+// Parse one ComputeBudget instruction into the running fee summary. Returns 0, -1 on a
+// malformed instruction.
 static int accumulate_compute_budget(const Instruction *instruction,
                                      const MessageHeader *header,
                                      cs_compute_budget_summary_t *summary) {
@@ -1020,11 +981,29 @@ static int accumulate_compute_budget(const Instruction *instruction,
     return 0;
 }
 
-// Extend the owner-binding map with the chain-attested TOKEN_ACCOUNT_STATE bindings, which
-// cover token accounts that already existed and that the transaction therefore never binds
-// itself. Appending after the walk gives the transaction-derived bindings precedence: the
-// Solana runtime enforces those, so an account both sources name keeps the enforced answer
-// and the attested one is dropped rather than left to match alongside it.
+// Whether the attested account is the canonical ATA of its attested owner.
+static bool attested_account_is_canonical_ata(const cs_token_account_t *entry) {
+    // The descriptor never says which token program holds the account, so the SPL Token and
+    // the Token-2022 derivations are both tried. Matching the wrong one would be a PDA
+    // collision.
+    bool is_canonical = validate_associated_token_address(entry->owner,
+                                                          entry->mint,
+                                                          entry->account_address,
+                                                          false) ||
+                        validate_associated_token_address(entry->owner,
+                                                          entry->mint,
+                                                          entry->account_address,
+                                                          true);
+    if (!is_canonical) {
+        PRINTF("finalize cs: account %.*H is not the canonical ATA of its attested owner\n",
+               PUBKEY_SIZE,
+               entry->account_address);
+    }
+    return is_canonical;
+}
+
+// Extend the owner-binding map with the attested TOKEN_ACCOUNT_STATE bindings. Appending last
+// leaves the runtime-enforced transaction bindings in charge of any account both name.
 static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
                                            size_t *owner_binding_count) {
     for (size_t i = 0; i < cs_token_account_cache_count(); i++) {
@@ -1035,6 +1014,11 @@ static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
         // A state attesting only an empty account names no owner to bind.
         if (!entry->has_owner) {
             PRINTF("finalize cs: attested state %d carries no owner\n", (int) i);
+            continue;
+        }
+        // The canonical ATA check below cannot derive the address without the mint.
+        if (!entry->has_mint) {
+            PRINTF("finalize cs: attested state %d carries an owner but no mint\n", (int) i);
             continue;
         }
         bool already_bound = false;
@@ -1048,6 +1032,11 @@ static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
                    (int) i);
             continue;
         }
+        // An attested owner says who owns the account, not who may close it. Only a canonical
+        // ATA starts with no close authority and needs its owner to sign for one.
+        if (!attested_account_is_canonical_ata(entry)) {
+            continue;
+        }
         // The cache outlives the merge run, so its storage backs the borrowed pointers.
         owner_bindings[*owner_binding_count].token_account = entry->account_address;
         owner_bindings[*owner_binding_count].owner = entry->owner;
@@ -1058,12 +1047,8 @@ static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
     }
 }
 
-// Walk every transaction instruction against the IDL type pool of its matching
-// template, collecting the display-field leaf values and resolved merge-engine
-// substructures into per-instruction results. Seeds the caller-owned mint- and
-// owner-binding maps. Every instruction must resolve to a template, except
-// ComputeBudget instructions, which are excluded from the walk and folded into
-// cb_summary for a later fee field.
+// Walk every transaction instruction against its template into per-instruction results, and
+// seed the caller-owned binding maps. Returns 0, -1 on error.
 static int walk_transaction(const cs_transaction_t *cs_tx,
                             cs_instruction_result_t *walked_instructions,
                             size_t *walked_instructions_count,
@@ -1108,10 +1093,8 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
         }
         const uint8_t *program_id = header.pubkeys[instruction.program_id_index].data;
 
-        // ComputeBudget instructions carry no clear-signing template. Rather than
-        // refuse (no template) or silence them, collect their fee effect and skip
-        // them so the mint passes, merge engine and renderer keep their
-        // non-NULL-template, 1:1-index invariants over the walked slots.
+        // ComputeBudget carries no template. Its fee effect is collected and the slot is
+        // skipped, so every walked slot keeps a template.
         if (memcmp(program_id, &compute_budget_program_id, PUBKEY_SIZE) == 0) {
             if (accumulate_compute_budget(&instruction, &header, cb_summary) != 0) {
                 return -1;
@@ -1136,9 +1119,8 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
         (*walked_instructions_count)++;
     }
 
-    // Second pass: with every MINT_ASSOC binding collected, resolve each token
-    // reference to the mint that identifies its token (binding map, then the
-    // TOKEN_ACCOUNT_STATE cache, then the reference itself).
+    // Second pass: every MINT_ASSOC binding is collected, so each token reference can reach
+    // its mint.
     for (size_t i = 0; i < *walked_instructions_count; i++) {
         for (size_t f = 0; f < walked_instructions[i].resolved_count; f++) {
             if (walked_instructions[i].field_mint[f] != NULL) {
@@ -1194,10 +1176,7 @@ static void free_walked_instructions(cs_instruction_result_t *walked_instruction
     }
 }
 
-// Append the aggregate "Max fees" field when a ComputeBudget unit price or limit
-// was seen. Builds the pointer-based fee info from the by-value summary, reuses
-// calculate_max_fee, and formats lamports as a SOL amount. Returns the APDU
-// status word: success, or a refusal on fee overflow / format / append failure.
+// Append the aggregate "Max fees" field. Returns the APDU status word to send.
 static uint16_t append_compute_budget_fee(cs_compute_budget_summary_t *summary,
                                           size_t instruction_count) {
     ComputeBudgetFeeInfo fee_info = {0};
@@ -1224,9 +1203,8 @@ static uint16_t append_compute_budget_fee(cs_compute_budget_summary_t *summary,
     return ApduReplySuccess;
 }
 
-// Walk, merge and render the transaction into the display buffer. The three walk
-// buffers are caller-owned (allocated and freed by the outer handler). Returns
-// the APDU status word to send.
+// Walk, merge and render the transaction into the display buffer. Returns the APDU status
+// word to send.
 static uint16_t finalize_cs_run(const cs_transaction_t *cs_tx,
                                 cs_instruction_result_t *walked_instructions,
                                 bool *survivors,
@@ -1276,10 +1254,8 @@ static uint16_t finalize_cs_run(const cs_transaction_t *cs_tx,
         return ApduReplySolanaInvalidGenericPreview;
     }
 
-    // A ComputeBudget unit price/limit contributes a transaction-level fee shown
-    // as a last field, but only alongside at least one rendered instruction: a
-    // fee-only transaction has no signable intent and stays refused (zero
-    // instructions -> PROMPT UI DISPLAY reports incomplete).
+    // A fee-only transaction has no signable intent, so the fee field needs a rendered
+    // instruction beside it.
     if ((cb_summary.has_unit_limit || cb_summary.has_unit_price) &&
         cs_display_renderer_instruction_count() > 0) {
         uint16_t fee_sw = append_compute_budget_fee(&cb_summary, header.instructions_length);
