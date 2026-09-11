@@ -140,6 +140,27 @@ RESET_SCOPE_TAG_PROGRAM_ID = 0x01
 RESET_SCOPE_TAG_DISCRIMINATOR = 0x02
 
 
+def _substructures_hash(substructures: list) -> bytes:
+    """SUBSTRUCTURES_HASH over `substructures`, given as (type, tlv) pairs in streamed order.
+
+    Each substructure is folded in framed, as SUBSTRUCT_TYPE (uint8) then its TLV length
+    (uint32, big-endian) then its TLV, so the digest commits to where each substructure
+    begins and ends and to its type. The CAL tooling and the device use this framing byte
+    for byte: see spec/device/tlv_structs.md#substructure-framing.
+    """
+    digest = hashlib.sha256()
+    for substructure_type, tlv in substructures:
+        digest.update(bytes([substructure_type]))
+        digest.update(len(tlv).to_bytes(4, "big"))
+        digest.update(tlv)
+    return digest.digest()
+
+
+def _display_fields_hash(*display_fields: bytes) -> bytes:
+    """SUBSTRUCTURES_HASH for a template whose substructures are all DISPLAY_FIELDs."""
+    return _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, tlv) for tlv in display_fields])
+
+
 def _begin_session(sol: SolanaClient, message: bytes) -> None:
     """Open a clear-signing context by sending START GENERIC CLEAR SIGNING SESSION (0x0A)."""
     sol.start_generic_clear_signing_session(SOL.SOL_PACKED_DERIVATION_PATH, message)
@@ -1118,7 +1139,7 @@ def test_bridge_walks_instruction(backend, sol, scenario_navigator, root_pytest_
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1157,7 +1178,7 @@ def _finalize_bridge_with_account_schema(sol: SolanaClient, message: bytes,
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
         account_schema=account_schema,
@@ -1302,7 +1323,7 @@ def test_bridge_amount_max_label_accepted(backend, sol):
 
     display_field = _build_amount_display_field(BRIDGE_PATH_U64, 9, "Amount",
                                                 max_label="Unlimited")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1329,7 +1350,7 @@ def test_bridge_token_amount_max_label_accepted(backend, sol):
 
     display_field = _build_token_amount_display_field(BRIDGE_PATH_U64, True, "Amount",
                                                       max_label="Unlimited")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1477,7 +1498,8 @@ def test_cs_value_flow_port_forwarded(backend, sol):
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
     port = _build_value_flow_port(account_index=0, amount_path=BRIDGE_PATH_U64)
-    substructures_hash = hashlib.sha256(display_field + port).digest()
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)])
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1496,6 +1518,67 @@ def test_cs_value_flow_port_forwarded(backend, sol):
     _wipe_session(sol)
 
 
+# ── SUBSTRUCTURE FRAMING ─────────────────────────────────────────────────────
+
+ACTIVE_WHEN_IS_SIGNER = bytes([0x01])
+
+
+def _stream_two_ports(sol, first_port: bytes, second_port: bytes, substructures_hash: bytes):
+    """Announce `substructures_hash`, then stream two VALUE_FLOW_PORTs and finalize."""
+    message = _craft_single_instruction_message(sol,
+                                                BRIDGE_PROGRAM_ID,
+                                                _bridge_instruction_data(1000, 5_000_000))
+    _begin_session(sol, message)
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    assert sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT,
+                                                first_port).status == 0x9000
+    assert sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT,
+                                                second_port).status == 0x9000
+    return sol.finalize_generic_clear_signing()
+
+
+def test_cs_authored_port_cut_accepted(backend, sol):
+    """The two ports as their author cut them: the first carries the ACTIVE_WHEN guard,
+    the second does not. This cut reaches the committed digest and finalize succeeds."""
+    guarded = _build_value_flow_port(account_index=0, amount_path=BRIDGE_PATH_U64,
+                                     direction=PORT_DIRECTION_INPUT)
+    guard = format_tlv(VFP_TAG_ACTIVE_WHEN, ACTIVE_WHEN_IS_SIGNER)
+    unguarded = _build_value_flow_port(account_index=0, amount_path=BRIDGE_PATH_U64,
+                                       direction=PORT_DIRECTION_OUTPUT)
+    authored_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, guarded + guard),
+                                         (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, unguarded)])
+
+    assert _stream_two_ports(sol, guarded + guard, unguarded, authored_hash).status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_recut_port_boundary_never_completes(backend, sol):
+    """The host moves the trailing ACTIVE_WHEN guard off the first port and onto the
+    front of the second one. Not one byte of the stream changes, and both APDUs parse,
+    but the digest commits to each substructure's length: the template never commits
+    and finalize refuses as incomplete."""
+    guarded = _build_value_flow_port(account_index=0, amount_path=BRIDGE_PATH_U64,
+                                     direction=PORT_DIRECTION_INPUT)
+    guard = format_tlv(VFP_TAG_ACTIVE_WHEN, ACTIVE_WHEN_IS_SIGNER)
+    unguarded = _build_value_flow_port(account_index=0, amount_path=BRIDGE_PATH_U64,
+                                       direction=PORT_DIRECTION_OUTPUT)
+    authored_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, guarded + guard),
+                                         (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, unguarded)])
+    # The stream sent below is guarded ‖ guard ‖ unguarded either way: only the
+    # boundary between the two APDUs moves, three bytes to the left.
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        _stream_two_ports(sol, guarded, guard + unguarded, authored_hash)
+    assert exc_info.value.status == ErrorType.CLEAR_SIGNING_INCOMPLETE
+
+
 def test_cs_hide_rule_hides_instruction(backend, sol):
     """A HIDE_RULE whose isSigner condition holds for its target hides the instruction
     post-merge. Account 0 is the device signer, so the rule fires; with the sole
@@ -1508,7 +1591,8 @@ def test_cs_hide_rule_hides_instruction(backend, sol):
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
     hide_rule = _build_hide_rule(target_account_index=0)
-    substructures_hash = hashlib.sha256(display_field + hide_rule).digest()
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)])
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1544,7 +1628,8 @@ def test_cs_hide_rule_not_triggered_shows_instruction(backend, sol, scenario_nav
     display_field = _build_display_field(BRIDGE_PATH_U32)
     # Account 1 is the extra non-signer, so isSigner fails and the instruction stays visible.
     hide_rule = _build_hide_rule(target_account_index=1)
-    substructures_hash = hashlib.sha256(display_field + hide_rule).digest()
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)])
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1579,7 +1664,8 @@ def _provide_ata_hide_descriptor(sol: SolanaClient) -> None:
     which the messages below fill with the token account under test."""
     display_field = _build_display_field(BRIDGE_PATH_U32)
     hide_rule = _build_hide_rule(target_account_index=1)
-    substructures_hash = hashlib.sha256(display_field + hide_rule).digest()
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)])
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1700,7 +1786,8 @@ def test_cs_account_reset_forwarded(backend, sol):
                                          reset_constant=struct.pack("<Q", 0),
                                          scope_program_id=BRIDGE_PROGRAM_ID,
                                          scope_discriminators=[BRIDGE_DISCRIMINATOR])
-    substructures_hash = hashlib.sha256(display_field + account_reset).digest()
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_ACCOUNT_RESET, account_reset)])
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -1762,7 +1849,7 @@ def _provide_bridge_visible(sol: SolanaClient) -> None:
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -1773,13 +1860,12 @@ def _provide_no_intent(sol: SolanaClient, substructures: list = None) -> None:
     """The intent-less instruction, streaming `substructures` as (type, tlv) pairs. An empty
     list announces the digest of an empty stream and sends nothing."""
     substructures = substructures or []
-    payload = b"".join(tlv for _, tlv in substructures)
     sol.provide_instruction_info(
         program_id=NO_INTENT_PROGRAM_ID,
         discriminator=NO_INTENT_DISCRIMINATOR,
         operation_type="",
         program_name="Tracker",
-        substructures_hash=hashlib.sha256(payload).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=NO_INTENT_POOL,
         idl_root_type=0,
     )
@@ -1856,7 +1942,7 @@ def test_cs_no_intent_accepts_hide_rule(backend, sol):
 #         discriminator=NO_INTENT_DISCRIMINATOR,
 #         operation_type="",
 #         program_name="Tracker",
-#         substructures_hash=hashlib.sha256(port).digest(),
+#         substructures_hash=_substructures_hash([(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]),
 #         idl_type_pool=NO_INTENT_POOL,
 #         idl_root_type=0,
 #     )
@@ -1959,16 +2045,17 @@ def _provide_chain_create(sol: SolanaClient, *, reset: bytes = None) -> None:
     port = _build_constant_amount_port(account_index=CHAIN_SLOT_JUNCTION, amount=0,
                                        direction=PORT_DIRECTION_OUTPUT)
     account_field = _build_account_display_field(CHAIN_SLOT_JUNCTION, "Account")
-    substructures = account_field + port
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]
     if reset is not None:
-        substructures += reset
+        substructures.append((SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset))
 
     sol.provide_instruction_info(
         program_id=CHAIN_CREATE_PROGRAM_ID,
         discriminator=CHAIN_CREATE_DISCRIMINATOR,
         operation_type="Create account",
         program_name="Chain",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=CHAIN_DISCRIMINATOR_ONLY_POOL,
         idl_root_type=0,
     )
@@ -1989,14 +2076,17 @@ def _provide_chain_transfer(sol: SolanaClient) -> None:
     output_port = _build_value_flow_port(account_index=CHAIN_SLOT_JUNCTION,
                                         amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
                                         direction=PORT_DIRECTION_OUTPUT)
-    substructures = amount_field + destination_field + input_port + output_port
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field),
+                     (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, destination_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)]
 
     sol.provide_instruction_info(
         program_id=CHAIN_TRANSFER_PROGRAM_ID,
         discriminator=CHAIN_TRANSFER_DISCRIMINATOR,
         operation_type="Send",
         program_name="Chain",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=CHAIN_TRANSFER_POOL,
         idl_root_type=0,
     )
@@ -2017,14 +2107,16 @@ def _provide_chain_wrap(sol: SolanaClient) -> None:
                                       value_kind=PORT_VALUE_KIND_SPL_TOKEN,
                                       direction=PORT_DIRECTION_OUTPUT,
                                       token_account_index=CHAIN_SLOT_MINT)
-    substructures = account_field + input_port + output_port
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)]
 
     sol.provide_instruction_info(
         program_id=CHAIN_WRAP_PROGRAM_ID,
         discriminator=CHAIN_WRAP_DISCRIMINATOR,
         operation_type="Wrap",
         program_name="Chain",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=CHAIN_DISCRIMINATOR_ONLY_POOL,
         idl_root_type=0,
     )
@@ -2087,14 +2179,15 @@ def _provide_chain_create_no_intent(sol: SolanaClient, reset: bytes) -> None:
     """The create with no intent and no port, keeping only the account it names and the
     ACCOUNT_RESET vouching for it."""
     account_field = _build_account_display_field(CHAIN_SLOT_JUNCTION, "Account")
-    substructures = account_field + reset
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field),
+                     (SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset)]
 
     sol.provide_instruction_info(
         program_id=CHAIN_CREATE_PROGRAM_ID,
         discriminator=CHAIN_CREATE_DISCRIMINATOR,
         operation_type="",
         program_name="Chain",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=CHAIN_DISCRIMINATOR_ONLY_POOL,
         idl_root_type=0,
     )
@@ -2147,14 +2240,16 @@ def _provide_chain_wrap_foreign_token(sol: SolanaClient) -> None:
                                       value_kind=PORT_VALUE_KIND_SPL_TOKEN,
                                       direction=PORT_DIRECTION_OUTPUT,
                                       token_account_index=CHAIN_SLOT_MINT)
-    substructures = account_field + input_port + output_port
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)]
 
     sol.provide_instruction_info(
         program_id=CHAIN_WRAP_PROGRAM_ID,
         discriminator=CHAIN_WRAP_DISCRIMINATOR,
         operation_type="Wrap",
         program_name="Chain",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=CHAIN_DISCRIMINATOR_ONLY_POOL,
         idl_root_type=0,
     )
@@ -2398,7 +2493,8 @@ def test_cs_amount_constant_odd_width_rejected(backend, sol, constant_width):
     account_reset = _build_account_reset(account_index=0,
                                          require_zero=False,
                                          reset_constant=bytes(constant_width))
-    substructures_hash = hashlib.sha256(display_field + account_reset).digest()
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_ACCOUNT_RESET, account_reset)])
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2428,7 +2524,8 @@ def test_cs_amount_constant_integer_widths_accepted(backend, sol):
         account_reset = _build_account_reset(account_index=0,
                                              require_zero=False,
                                              reset_constant=bytes(constant_width))
-        substructures_hash = hashlib.sha256(display_field + account_reset).digest()
+        substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                                  (SUBSTRUCTURE_TYPE_ACCOUNT_RESET, account_reset)])
 
         sol.provide_instruction_info(
             program_id=BRIDGE_PROGRAM_ID,
@@ -2461,7 +2558,7 @@ def test_cs_twenty_instructions_finalize(backend, sol):
         discriminator=ALT_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="AltProg",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=ALT_POOL,
         idl_root_type=0,
     )
@@ -2484,7 +2581,7 @@ def test_cs_owner_assoc_forwarded(backend, sol):
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     # OWNER_ASSOC_ACCOUNT = token account index 0, OWNER = ACCOUNT_PATH index 1.
     owner_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
@@ -2516,7 +2613,7 @@ def test_cs_unknown_substructure_type_rejected(backend, sol):
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2542,7 +2639,7 @@ def test_cs_more_instructions_than_old_template_cap(backend, sol):
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2573,7 +2670,7 @@ def test_cs_more_display_fields_than_old_cap(backend, sol):
     fields = [_build_display_field(BRIDGE_PATH_U32)]
     for i in range(11):
         fields.append(_build_constant_display_field(struct.pack("<I", i), IDL_KIND_U32, f"Const{i}"))
-    substructures_hash = hashlib.sha256(b"".join(fields)).digest()
+    substructures_hash = _display_fields_hash(*fields)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2609,7 +2706,7 @@ def test_bridge_with_account_path_field(backend, sol, scenario_navigator, root_p
     # then an ARGUMENT_PATH (the u32 value from instruction data).
     account_field = _build_account_display_field(1, "Destination")
     argument_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(account_field + argument_field).digest()
+    substructures_hash = _display_fields_hash(account_field, argument_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2648,7 +2745,7 @@ def test_bridge_with_constant_field(backend, sol, scenario_navigator, root_pytes
     # then a CONSTANT (u32 value 99 embedded in the descriptor).
     argument_field = _build_display_field(BRIDGE_PATH_U32)
     constant_field = _build_constant_display_field(struct.pack("<I", 99), IDL_KIND_U32, "Fee")
-    substructures_hash = hashlib.sha256(argument_field + constant_field).digest()
+    substructures_hash = _display_fields_hash(argument_field, constant_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2694,7 +2791,7 @@ def test_bridge_raw_scalar_kinds(backend, sol, scenario_navigator, root_pytest_d
         _build_constant_display_field(b'\x00\x01', IDL_KIND_BOOL_U16, "BoolU16"),
         _build_constant_display_field(b'\xde\xad\xbe\xef', IDL_KIND_BYTES_FIXED, "Bytes"),
     ]
-    substructures_hash = hashlib.sha256(b"".join(fields)).digest()
+    substructures_hash = _display_fields_hash(*fields)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2730,7 +2827,7 @@ def test_bridge_prompt_without_complete_substructures_rejected(backend):
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2773,7 +2870,7 @@ def test_prompt_without_finalize_rejected(backend):
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()  # noqa: F841
+    substructures_hash = _display_fields_hash(display_field)  # noqa: F841
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2837,7 +2934,7 @@ def test_bridge_amount_with_decimals(backend, sol, scenario_navigator, root_pyte
 
     # Path to the u64 field (index 2 in the struct)
     display_field = _build_amount_display_field(BRIDGE_PATH_U64, 9, "Amount")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2869,7 +2966,7 @@ def test_bridge_token_amount_native(backend, sol, scenario_navigator, root_pytes
     _begin_session(sol, message)
 
     display_field = _build_token_amount_display_field(BRIDGE_PATH_U64, True, "Amount")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2902,7 +2999,7 @@ def test_bridge_token_amount_unknown(backend, sol, scenario_navigator, root_pyte
     _begin_session(sol, message)
 
     display_field = _build_token_amount_display_field(BRIDGE_PATH_U64, False, "Amount")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2958,7 +3055,7 @@ def test_token_amount_resolved_via_token_account_state(backend, sol, scenario_na
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_ACCOUNT_PATH, token_payload=bytes([1]))
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -2997,7 +3094,7 @@ def test_token_amount_constant_mint(backend, sol, scenario_navigator, root_pytes
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_CONSTANT, token_payload=SOL.GORK_MINT_PUBLIC_KEY)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3036,7 +3133,7 @@ def test_token_amount_decimals_override(backend, sol, scenario_navigator, root_p
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_CONSTANT, token_payload=SOL.GORK_MINT_PUBLIC_KEY,
         decimals=2)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3090,7 +3187,7 @@ def test_token_amount_mint_assoc_priority_over_tas(backend, sol, scenario_naviga
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_ACCOUNT_PATH, token_payload=bytes([1]))
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3144,7 +3241,7 @@ def test_token_amount_mint_assoc_covers_attested_state_without_mint(backend, sol
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_ACCOUNT_PATH, token_payload=bytes([1]))
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3182,7 +3279,7 @@ def test_token_amount_argument_path_token_rejected(backend):
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_ARGUMENT_PATH, token_payload=BRIDGE_PATH_DISC)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3211,7 +3308,7 @@ def test_bridge_account_param_type(backend, sol, scenario_navigator, root_pytest
     _begin_session(sol, message)
 
     display_field = _build_account_display_field(1, "Destination")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3264,7 +3361,7 @@ def test_bridge_amount_param_with_account_path(backend, sol):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -3318,7 +3415,7 @@ def _provide_bridge_info(sol: SolanaClient, display_field: bytes) -> None:
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -3405,13 +3502,14 @@ def test_compute_budget_position_with_resolve_port(backend, sol, cb_first):
     # MINT_ASSOC binding, the mint resolves to that account itself.
     port = _build_resolve_token_port(account_index=0, amount_path=BRIDGE_PATH_U64,
                                      token_account_index=0)
-    substructures = display_field + port
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -3457,7 +3555,7 @@ def test_enum_empty_variant_displays_name(backend, sol, scenario_navigator, root
     _begin_session(sol, message)
 
     display_field = _build_enum_display_field(ENUM_PATH, "Route")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=ENUM_PROGRAM_ID,
@@ -3496,7 +3594,7 @@ def test_enum_missing_variant_refused(backend, sol):
     _begin_session(sol, message)
 
     display_field = _build_enum_display_field(ENUM_PATH, "Route")
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=ENUM_PROGRAM_ID,
@@ -3539,7 +3637,7 @@ def test_enum_raw_size_variant_skips_payload(backend, sol, scenario_navigator, r
 
     enum_field = _build_enum_display_field(ENUM_PATH, "Route")
     tail_field = _build_display_field_named(tail_path, "Tail")
-    substructures_hash = hashlib.sha256(enum_field + tail_field).digest()
+    substructures_hash = _display_fields_hash(enum_field, tail_field)
 
     sol.provide_instruction_info(
         program_id=ENUM_PROGRAM_ID,
@@ -3588,7 +3686,7 @@ def test_enum_inline_variant_inner_field(backend, sol, scenario_navigator, root_
     # variant index 1, inline STRUCT child 0.
     inner_path = bytes([3, 1, 1, 0])
     inner_field = _build_display_field_named(inner_path, "Inner")
-    substructures_hash = hashlib.sha256(enum_field + inner_field).digest()
+    substructures_hash = _display_fields_hash(enum_field, inner_field)
 
     sol.provide_instruction_info(
         program_id=ENUM_PROGRAM_ID,
@@ -3631,7 +3729,7 @@ def test_enum_skip_inner_true_accepted(backend, sol):
     _begin_session(sol, message)
 
     enum_field = _build_enum_display_field(ENUM_PATH, "Route", skip_inner=b'\x01')
-    substructures_hash = hashlib.sha256(enum_field).digest()
+    substructures_hash = _display_fields_hash(enum_field)
 
     sol.provide_instruction_info(
         program_id=ENUM_PROGRAM_ID,
@@ -3664,7 +3762,7 @@ def test_enum_skip_inner_false_accepted(backend, sol):
     _begin_session(sol, message)
 
     enum_field = _build_enum_display_field(ENUM_PATH, "Route", skip_inner=b'\x00')
-    substructures_hash = hashlib.sha256(enum_field).digest()
+    substructures_hash = _display_fields_hash(enum_field)
 
     sol.provide_instruction_info(
         program_id=ENUM_PROGRAM_ID,
@@ -3701,7 +3799,7 @@ def test_enum_skip_inner_invalid_value_rejected(backend, sol):
         discriminator=ENUM_DISCRIMINATOR,
         operation_type="Swap",
         program_name="SwapDex",
-        substructures_hash=hashlib.sha256(enum_field).digest(),
+        substructures_hash=_display_fields_hash(enum_field),
         idl_type_pool=_enum_pool_empty(),
         idl_root_type=0,
     )
@@ -3722,7 +3820,7 @@ def test_enum_skip_inner_invalid_size_rejected(backend, sol):
         discriminator=ENUM_DISCRIMINATOR,
         operation_type="Swap",
         program_name="SwapDex",
-        substructures_hash=hashlib.sha256(enum_field).digest(),
+        substructures_hash=_display_fields_hash(enum_field),
         idl_type_pool=_enum_pool_empty(),
         idl_root_type=0,
     )
@@ -3766,7 +3864,7 @@ def test_clear_signing_delayed_sign_valid(backend, sol, navigator,
 
     # Phase B: Provide instruction template
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3831,7 +3929,7 @@ def test_clear_signing_delayed_sign_rejected(backend, sol, navigator,
     _begin_session(sol, preview_message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = hashlib.sha256(display_field).digest()
+    substructures_hash = _display_fields_hash(display_field)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -3922,7 +4020,7 @@ def test_cs_start_session_restarts_a_live_session(backend, sol):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -4033,7 +4131,7 @@ def test_typed_datetime(backend, sol, scenario_navigator, root_pytest_dir):
     _begin_session(sol, message)
 
     display_field = _build_datetime_display_field(TYPED_PATH_U64, "When")
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4051,7 +4149,7 @@ def test_typed_datetime_millisecond_ticks(backend, sol, scenario_navigator, root
     _begin_session(sol, message)
 
     display_field = _build_datetime_display_field(TYPED_PATH_U64, "When", ticks_per_second=1000)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4080,7 +4178,7 @@ def test_typed_datetime_signed_i64(backend, sol, scenario_navigator, root_pytest
         discriminator=discriminator,
         operation_type="Transfer",
         program_name="Typed",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=pool,
         idl_root_type=0,
     )
@@ -4101,7 +4199,7 @@ def test_typed_duration(backend, sol, scenario_navigator, root_pytest_dir):
     _begin_session(sol, message)
 
     display_field = _build_duration_display_field(TYPED_PATH_U32, "Lockup")
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4119,7 +4217,7 @@ def test_typed_unit_suffix(backend, sol, scenario_navigator, root_pytest_dir):
     _begin_session(sol, message)
 
     display_field = _build_unit_display_field(TYPED_PATH_U32, "Rate", symbol="%", decimals=2)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4147,7 +4245,7 @@ def test_typed_unit_signed_negative(backend, sol, scenario_navigator, root_pytes
         discriminator=discriminator,
         operation_type="Transfer",
         program_name="Typed",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=pool,
         idl_root_type=0,
     )
@@ -4178,7 +4276,7 @@ def test_typed_unit_signed_negative_prefix(backend, sol, scenario_navigator, roo
         discriminator=discriminator,
         operation_type="Transfer",
         program_name="Typed",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=pool,
         idl_root_type=0,
     )
@@ -4200,7 +4298,7 @@ def test_typed_account_short_form(backend, sol, scenario_navigator, root_pytest_
     _begin_session(sol, message)
 
     display_field = _build_account_argument_display_field(TYPED_PATH_PUBKEY, "Owner")
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4224,7 +4322,7 @@ def test_typed_string_ascii(backend, sol, scenario_navigator, root_pytest_dir):
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Memo",
                                                 encoding=STRING_ENCODING_ASCII)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4243,7 +4341,7 @@ def test_typed_string_hex(backend, sol, scenario_navigator, root_pytest_dir):
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Data",
                                                 encoding=STRING_ENCODING_HEX)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4265,7 +4363,7 @@ def test_typed_string_slice_source_bounded(backend, sol, scenario_navigator, roo
         encoding=STRING_ENCODING_ASCII,
         slice_kind=SLICE_KIND_BOUNDED, slice_start=1, slice_end=4,
         slice_applies_to=SLICE_APPLIES_TO_SOURCE)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4285,7 +4383,7 @@ def test_typed_string_utf8_valid(backend, sol):
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Memo",
                                                 encoding=STRING_ENCODING_UTF8)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4305,7 +4403,7 @@ def test_typed_string_utf8_invalid_rejected(backend, sol, bad_bytes):
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Memo",
                                                 encoding=STRING_ENCODING_UTF8)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     with pytest.raises(ExceptionRAPDU) as exc_info:
@@ -4328,7 +4426,7 @@ def test_typed_string_utf8_control_char_accepted(backend, sol, control_bytes):
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Memo",
                                                 encoding=STRING_ENCODING_UTF8)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4345,7 +4443,7 @@ def test_typed_datetime_zero_ticks_rejected(backend, sol):
     _begin_session(sol, message)
 
     display_field = _build_datetime_display_field(TYPED_PATH_U64, "When", ticks_per_second=0)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
 
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
@@ -4360,7 +4458,7 @@ def test_typed_string_unknown_encoding_rejected(backend, sol):
     _begin_session(sol, message)
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Memo", encoding=0x7F)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
 
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
@@ -4378,7 +4476,7 @@ def test_typed_string_bounded_with_size_rejected(backend, sol):
         TYPED_PATH_STRING, "Slice",
         encoding=STRING_ENCODING_ASCII,
         slice_kind=SLICE_KIND_BOUNDED, slice_start=1, slice_size=3)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
 
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
@@ -4394,7 +4492,7 @@ def test_typed_string_base64(backend, sol, scenario_navigator, root_pytest_dir):
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Data",
                                                 encoding=STRING_ENCODING_BASE64)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4418,7 +4516,7 @@ def test_typed_string_slice_formatted_sized_reversed(backend, sol, scenario_navi
         encoding=STRING_ENCODING_ASCII,
         slice_kind=SLICE_KIND_SIZED, slice_size=3, slice_reversed=True,
         slice_applies_to=SLICE_APPLIES_TO_FORMATTED)
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4445,7 +4543,7 @@ def test_trusted_name_resolves_and_displays(backend, sol, scenario_navigator, ro
 
     display_field = _build_trusted_name_display_field(
         TYPED_PATH_PUBKEY, "Token", allowed_types=[TRUSTED_NAME_TYPE_TOKEN])
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4471,7 +4569,7 @@ def test_trusted_name_type_not_allowed_shows_address(backend, sol, scenario_navi
 
     display_field = _build_trusted_name_display_field(
         TYPED_PATH_PUBKEY, "Token", allowed_types=[TRUSTED_NAME_TYPE_SMART_CONTRACT])
-    _provide_typed_info(sol, hashlib.sha256(display_field).digest())
+    _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
@@ -4521,7 +4619,7 @@ def test_finalize_descriptor_program_mismatch_rejected(backend, sol):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Wrong",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -4547,7 +4645,7 @@ def test_finalize_array_count_wider_than_addressable_rejected(backend, sol):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_ARRAY_POOL,
         idl_root_type=0,
     )
@@ -4570,7 +4668,7 @@ def test_finalize_array_count_beyond_data_rejected(backend, sol):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_ARRAY_POOL,
         idl_root_type=0,
     )
@@ -4594,7 +4692,7 @@ def test_finalize_descriptor_discriminator_mismatch_rejected(backend, sol):
         discriminator=b'\xff',  # transaction data starts with 0x07, not 0xff
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -4681,7 +4779,7 @@ def test_alt_loaded_account_resolved_and_displayed(backend, sol, scenario_naviga
         discriminator=ALT_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="AltProg",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=ALT_POOL,
         idl_root_type=0,
     )
@@ -4713,7 +4811,7 @@ def test_alt_loaded_account_without_resolution_refused(backend, sol):
         discriminator=ALT_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="AltProg",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=ALT_POOL,
         idl_root_type=0,
     )
@@ -4748,7 +4846,7 @@ def test_alt_truncated_section_refused(backend, sol):
         discriminator=ALT_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="AltProg",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=ALT_POOL,
         idl_root_type=0,
     )
@@ -4785,7 +4883,8 @@ def test_cs_amount_account_path_source_rejected(backend, sol):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field + port).digest(),
+        substructures_hash=_substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                                (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -4807,7 +4906,8 @@ def test_cs_amount_path_to_pubkey_leaf_refused(backend, sol):
 
     display_field = _build_display_field(TYPED_PATH_U32)
     port = _build_value_flow_port(account_index=0, amount_path=TYPED_PATH_PUBKEY)
-    _provide_typed_info(sol, hashlib.sha256(display_field + port).digest())
+    _provide_typed_info(sol, _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                                  (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
 
@@ -4827,7 +4927,7 @@ def test_cs_two_fields_same_argument_path(backend, sol, scenario_navigator, root
 
     first = _build_display_field_named(BRIDGE_PATH_U32, "Count")
     second = _build_display_field_named(BRIDGE_PATH_U32, "Same count")
-    substructures_hash = hashlib.sha256(first + second).digest()
+    substructures_hash = _display_fields_hash(first, second)
 
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
@@ -4893,14 +4993,16 @@ def _provide_cover_hidden(sol: SolanaClient) -> None:
     hide_rule = _build_hide_rule(
         target_account_index=COVER_SLOT_TARGET,
         condition=HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE)
-    substructures = account_field + port + hide_rule
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port),
+                     (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)]
 
     sol.provide_instruction_info(
         program_id=COVER_HIDDEN_PROGRAM_ID,
         discriminator=COVER_HIDDEN_DISCRIMINATOR,
         operation_type="Setup",
         program_name="Cover",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=CHAIN_TRANSFER_POOL,
         idl_root_type=0,
     )
@@ -4917,14 +5019,16 @@ def _provide_cover_survivor(sol: SolanaClient) -> None:
     port = _build_value_flow_port(account_index=COVER_SLOT_TARGET,
                                   amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
                                   direction=PORT_DIRECTION_INPUT)
-    substructures = account_field + amount_field + port
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field),
+                     (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]
 
     sol.provide_instruction_info(
         program_id=COVER_SURVIVOR_PROGRAM_ID,
         discriminator=COVER_SURVIVOR_DISCRIMINATOR,
         operation_type="Send",
         program_name="Cover",
-        substructures_hash=hashlib.sha256(substructures).digest(),
+        substructures_hash=_substructures_hash(substructures),
         idl_type_pool=CHAIN_TRANSFER_POOL,
         idl_root_type=0,
     )
@@ -5003,7 +5107,7 @@ def test_cs_token_2022_metadata_resolves(backend, sol, scenario_navigator, root_
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -5052,7 +5156,7 @@ def test_cs_account_path_refused_by_non_address_formatters(backend, sol, param_t
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -5076,7 +5180,7 @@ def test_cs_account_path_accepted_by_param_account(backend, sol, scenario_naviga
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -5115,7 +5219,7 @@ def test_cs_display_field_mandatory_tags_enforced(backend, sol, missing_tag):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -5159,7 +5263,7 @@ def test_cs_discriminator_at_spec_maximum_accepted(backend, sol):
         discriminator=eight_byte_discriminator,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=pool,
         idl_root_type=0,
     )
@@ -5200,7 +5304,7 @@ def test_cs_trusted_name_at_sdk_maximum_renders(backend, sol, scenario_navigator
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
@@ -5228,7 +5332,7 @@ def test_cs_unresolved_display_field_omitted(backend, sol):
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=hashlib.sha256(display_field).digest(),
+        substructures_hash=_display_fields_hash(display_field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )

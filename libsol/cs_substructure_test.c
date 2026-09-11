@@ -1,4 +1,5 @@
 #include "cs_substructure.h"
+#include "os_utils.h"
 #include "test_utils.h"
 
 #include <assert.h>
@@ -11,6 +12,31 @@ static void sha256_of(const uint8_t *data, size_t len, uint8_t out[CX_SHA256_SIZ
     cx_sha256_t ctx;
     cx_sha256_init(&ctx);
     CX_ASSERT(cx_hash_update((cx_hash_t *) &ctx, data, len));
+    CX_ASSERT(cx_hash_final((cx_hash_t *) &ctx, out));
+}
+
+// One substructure as the device receives it, before framing.
+typedef struct substructure_s {
+    uint8_t type;
+    const uint8_t *tlv;
+    size_t tlv_size;
+} substructure_t;
+
+// Build the expected target digest the CAL announces: every substructure folded
+// as type || uint32be length || TLV. Built here rather than reusing the module,
+// so the test pins the wire framing and not just self-agreement.
+static void expected_digest(const substructure_t *substructures,
+                            size_t count,
+                            uint8_t out[CX_SHA256_SIZE]) {
+    cx_sha256_t ctx;
+    cx_sha256_init(&ctx);
+    for (size_t i = 0; i < count; i++) {
+        uint8_t frame[1 + sizeof(uint32_t)];
+        frame[0] = substructures[i].type;
+        U4BE_ENCODE(frame, 1, (uint32_t) substructures[i].tlv_size);
+        CX_ASSERT(cx_hash_update((cx_hash_t *) &ctx, frame, sizeof(frame)));
+        CX_ASSERT(cx_hash_update((cx_hash_t *) &ctx, substructures[i].tlv, substructures[i].tlv_size));
+    }
     CX_ASSERT(cx_hash_final((cx_hash_t *) &ctx, out));
 }
 
@@ -51,80 +77,159 @@ void test_sha256_known_vector() {
 void test_inactive_state() {
     setup();
 
-    // No accumulation begun: update and completeness check must both refuse (-1)
+    // No accumulation begun: add and completeness check must both refuse (-1)
     // rather than silently absorb data or report a verdict.
     bool complete = true;
     assert(cs_substructure_check_complete(&complete) == -1);
     assert(complete == true);  // left untouched by the refused call
-    assert(cs_substructure_update((const uint8_t *) "refused", 7) == -1);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, (const uint8_t *) "refused", 7) == -1);
 }
 
 void test_reset_returns_to_inactive() {
     setup();
 
     const uint8_t payload[] = {0x10, 0x20, 0x30};
+    const substructure_t one[] = {{SUBSTRUCTURE_TYPE_DISPLAY_FIELD, payload, sizeof(payload)}};
     uint8_t target[CX_SHA256_SIZE];
-    sha256_of(payload, sizeof(payload), target);
+    expected_digest(one, 1, target);
 
     cs_substructure_begin(target);
-    assert(cs_substructure_update(payload, sizeof(payload)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, payload, sizeof(payload)) == 0);
     assert(query_complete() == true);
 
     // After reset the module is inactive again: both entry points refuse.
     cs_substructure_reset();
     bool complete = false;
     assert(cs_substructure_check_complete(&complete) == -1);
-    assert(cs_substructure_update(payload, sizeof(payload)) == -1);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, payload, sizeof(payload)) == -1);
+}
+
+// =============================================================================
+// Framing
+// =============================================================================
+
+// The digest is taken over type || uint32be length || TLV, not over the bare TLV.
+void test_single_add_matches_framed_digest() {
+    setup();
+
+    const uint8_t payload[] = {0xaa, 0xbb, 0xcc, 0xdd};
+    const substructure_t one[] = {{SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, payload, sizeof(payload)}};
+    uint8_t target[CX_SHA256_SIZE];
+    expected_digest(one, 1, target);
+
+    cs_substructure_begin(target);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, payload, sizeof(payload)) == 0);
+    assert(query_complete() == true);
+}
+
+// A digest over the bare TLV, as an unframed accumulator would produce, is never
+// reached by the framed one.
+void test_unframed_digest_never_completes() {
+    setup();
+
+    const uint8_t payload[] = {0xaa, 0xbb, 0xcc, 0xdd};
+    uint8_t bare_target[CX_SHA256_SIZE];
+    sha256_of(payload, sizeof(payload), bare_target);
+
+    cs_substructure_begin(bare_target);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, payload, sizeof(payload)) == 0);
+    assert(query_complete() == false);
+}
+
+// The type enters the digest, so the same TLV announced under one type does not
+// match when it arrives under another.
+void test_type_change_never_completes() {
+    setup();
+
+    const uint8_t payload[] = {0x01, 0x02, 0x03};
+    const substructure_t authored[] = {{SUBSTRUCTURE_TYPE_DISPLAY_FIELD, payload, sizeof(payload)}};
+    uint8_t target[CX_SHA256_SIZE];
+    expected_digest(authored, 1, target);
+
+    cs_substructure_begin(target);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, payload, sizeof(payload)) == 0);
+    assert(query_complete() == false);
+}
+
+// The finding this framing closes: one byte stream cut at two different places.
+// The cut the author signed matches; the recut stream, identical byte for byte,
+// never does. Here the last record of the first substructure is moved to the
+// front of the second one.
+void test_recut_of_same_byte_stream_never_completes() {
+    setup();
+
+    // Authored cut: a 5-byte port ending on a 3-byte guard record, then a 2-byte port.
+    const uint8_t authored_first[] = {0xa0, 0xa1, 0x07, 0x01, 0x01};
+    const uint8_t authored_second[] = {0xb0, 0xb1};
+    // Recut: the guard record moved onto the second port. Same bytes, same order.
+    const uint8_t recut_first[] = {0xa0, 0xa1};
+    const uint8_t recut_second[] = {0x07, 0x01, 0x01, 0xb0, 0xb1};
+
+    const substructure_t authored[] = {
+        {SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, authored_first, sizeof(authored_first)},
+        {SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, authored_second, sizeof(authored_second)},
+    };
+    uint8_t target[CX_SHA256_SIZE];
+    expected_digest(authored, 2, target);
+
+    // The authored cut reaches the target.
+    cs_substructure_begin(target);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, authored_first, sizeof(authored_first)) == 0);
+    assert(query_complete() == false);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, authored_second, sizeof(authored_second)) == 0);
+    assert(query_complete() == true);
+
+    // The recut cut of the very same byte stream does not.
+    cs_substructure_begin(target);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, recut_first, sizeof(recut_first)) == 0);
+    assert(query_complete() == false);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, recut_second, sizeof(recut_second)) == 0);
+    assert(query_complete() == false);
 }
 
 // =============================================================================
 // Completion
 // =============================================================================
 
-void test_single_update_matches() {
+// Several substructures of mixed types reach the target in arrival order.
+void test_multiple_substructures_match() {
     setup();
 
-    const uint8_t payload[] = {0xaa, 0xbb, 0xcc, 0xdd};
+    const uint8_t field[] = {0x01, 0x02, 0x03};
+    const uint8_t port[] = {0x04, 0x05};
+    const uint8_t other_port[] = {0x06, 0x07, 0x08, 0x09};
+    const substructure_t authored[] = {
+        {SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)},
+        {SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)},
+        {SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, other_port, sizeof(other_port)},
+    };
     uint8_t target[CX_SHA256_SIZE];
-    sha256_of(payload, sizeof(payload), target);
+    expected_digest(authored, 3, target);
 
     cs_substructure_begin(target);
-    assert(cs_substructure_update(payload, sizeof(payload)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, other_port, sizeof(other_port)) == 0);
     assert(query_complete() == true);
 }
 
-// Streaming N chunks must equal the one-shot hash of their concatenation.
-void test_multi_chunk_equals_one_shot() {
-    setup();
-
-    const uint8_t chunk_a[] = {0x01, 0x02, 0x03};
-    const uint8_t chunk_b[] = {0x04, 0x05};
-    const uint8_t chunk_c[] = {0x06, 0x07, 0x08, 0x09};
-    const uint8_t whole[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09};
-    uint8_t target[CX_SHA256_SIZE];
-    sha256_of(whole, sizeof(whole), target);
-
-    cs_substructure_begin(target);
-    assert(cs_substructure_update(chunk_a, sizeof(chunk_a)) == 0);
-    assert(cs_substructure_update(chunk_b, sizeof(chunk_b)) == 0);
-    assert(cs_substructure_update(chunk_c, sizeof(chunk_c)) == 0);
-    assert(query_complete() == true);
-}
-
-// The target is only reached once the final byte has been folded in.
+// The target is only reached once the last substructure has been folded in.
 void test_incomplete_until_target_reached() {
     setup();
 
-    const uint8_t chunk_a[] = {0x11, 0x22};
-    const uint8_t chunk_b[] = {0x33, 0x44};
-    const uint8_t whole[] = {0x11, 0x22, 0x33, 0x44};
+    const uint8_t field[] = {0x11, 0x22};
+    const uint8_t port[] = {0x33, 0x44};
+    const substructure_t authored[] = {
+        {SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)},
+        {SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)},
+    };
     uint8_t target[CX_SHA256_SIZE];
-    sha256_of(whole, sizeof(whole), target);
+    expected_digest(authored, 2, target);
 
     cs_substructure_begin(target);
-    assert(cs_substructure_update(chunk_a, sizeof(chunk_a)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)) == 0);
     assert(query_complete() == false);
-    assert(cs_substructure_update(chunk_b, sizeof(chunk_b)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)) == 0);
     assert(query_complete() == true);
 }
 
@@ -133,37 +238,42 @@ void test_wrong_data_never_completes() {
 
     const uint8_t expected[] = {0xde, 0xad, 0xbe, 0xef};
     const uint8_t actual[] = {0xfe, 0xed, 0xfa, 0xce};
+    const substructure_t authored[] = {{SUBSTRUCTURE_TYPE_DISPLAY_FIELD, expected, sizeof(expected)}};
     uint8_t target[CX_SHA256_SIZE];
-    sha256_of(expected, sizeof(expected), target);
+    expected_digest(authored, 1, target);
 
     cs_substructure_begin(target);
-    assert(cs_substructure_update(actual, sizeof(actual)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, actual, sizeof(actual)) == 0);
     assert(query_complete() == false);
 }
 
 // check_complete() clones and finalizes a copy, so the live context survives and
-// further updates keep accumulating.
+// further substructures keep accumulating.
 void test_check_complete_is_non_destructive() {
     setup();
 
-    const uint8_t chunk_a[] = {0x71, 0x72};
-    const uint8_t chunk_b[] = {0x73, 0x74};
-    const uint8_t whole[] = {0x71, 0x72, 0x73, 0x74};
-    uint8_t target_a[CX_SHA256_SIZE];
-    uint8_t target_whole[CX_SHA256_SIZE];
-    sha256_of(chunk_a, sizeof(chunk_a), target_a);
-    sha256_of(whole, sizeof(whole), target_whole);
+    const uint8_t field[] = {0x71, 0x72};
+    const uint8_t port[] = {0x73, 0x74};
+    const substructure_t first_only[] = {{SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)}};
+    const substructure_t both[] = {
+        {SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)},
+        {SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)},
+    };
+    uint8_t target_first[CX_SHA256_SIZE];
+    uint8_t target_both[CX_SHA256_SIZE];
+    expected_digest(first_only, 1, target_first);
+    expected_digest(both, 2, target_both);
 
-    cs_substructure_begin(target_a);
-    assert(cs_substructure_update(chunk_a, sizeof(chunk_a)) == 0);
+    cs_substructure_begin(target_first);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)) == 0);
     // Polling twice must not consume the running context.
     assert(query_complete() == true);
     assert(query_complete() == true);
 
     // The accumulation can still progress past the first match.
-    cs_substructure_begin(target_whole);
-    assert(cs_substructure_update(chunk_a, sizeof(chunk_a)) == 0);
-    assert(cs_substructure_update(chunk_b, sizeof(chunk_b)) == 0);
+    cs_substructure_begin(target_both);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)) == 0);
     assert(query_complete() == true);
 }
 
@@ -173,15 +283,16 @@ void test_begin_discards_previous() {
 
     const uint8_t stale[] = {0x90, 0x91, 0x92};
     const uint8_t payload[] = {0xa0, 0xa1};
+    const substructure_t authored[] = {{SUBSTRUCTURE_TYPE_DISPLAY_FIELD, payload, sizeof(payload)}};
     uint8_t target[CX_SHA256_SIZE];
-    sha256_of(payload, sizeof(payload), target);
+    expected_digest(authored, 1, target);
 
     cs_substructure_begin(target);
-    assert(cs_substructure_update(stale, sizeof(stale)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, stale, sizeof(stale)) == 0);
     assert(query_complete() == false);
 
     cs_substructure_begin(target);
-    assert(cs_substructure_update(payload, sizeof(payload)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, payload, sizeof(payload)) == 0);
     assert(query_complete() == true);
 }
 
@@ -193,9 +304,14 @@ int main() {
     RUN_TEST(test_inactive_state);
     RUN_TEST(test_reset_returns_to_inactive);
 
+    // Framing
+    RUN_TEST(test_single_add_matches_framed_digest);
+    RUN_TEST(test_unframed_digest_never_completes);
+    RUN_TEST(test_type_change_never_completes);
+    RUN_TEST(test_recut_of_same_byte_stream_never_completes);
+
     // Completion
-    RUN_TEST(test_single_update_matches);
-    RUN_TEST(test_multi_chunk_equals_one_shot);
+    RUN_TEST(test_multiple_substructures_match);
     RUN_TEST(test_incomplete_until_target_reached);
     RUN_TEST(test_wrong_data_never_completes);
     RUN_TEST(test_check_complete_is_non_destructive);

@@ -1,12 +1,13 @@
 // Clear-signing substructure hash accumulator. See cs_substructure.h.
 //
-// Owns the running SHA-256 over the substructure TLVs streamed for the current
+// Owns the running SHA-256 over the substructures streamed for the current
 // instruction template, and compares it against the target digest committed by
 // the signed INSTRUCTION_INFO descriptor.
 
 #include <string.h>
 
 #include "cs_substructure.h"
+#include "os_utils.h"
 #include "util.h"
 
 // =============================================================================
@@ -26,13 +27,25 @@ void cs_substructure_begin(const uint8_t target_hash[CX_SHA256_SIZE]) {
     PRINTF("cs_substructure: begin, target=%.*H\n", CX_SHA256_SIZE, G_substructure_target);
 }
 
-int cs_substructure_update(const uint8_t *data, size_t size) {
+int cs_substructure_add(uint8_t substructure_type, const uint8_t *tlv, size_t tlv_size) {
     if (!G_substructure_active) {
-        PRINTF("cs_substructure: update called with no accumulation in progress\n");
+        PRINTF("cs_substructure: add called with no accumulation in progress\n");
         return -1;
     }
-    CX_ASSERT(cx_hash_update((cx_hash_t *) &G_substructure_ctx, data, size));
-    PRINTF("cs_substructure: folded %u bytes into running hash\n", (unsigned int) size);
+
+    // The type and a fixed-width length go in ahead of the payload, so that every
+    // distinct cut of the same byte stream yields a distinct digest: the host picks
+    // the APDU sizes, and without the length it could move a trailing optional
+    // record from one substructure onto the next and still match the target.
+    uint8_t frame[1 + sizeof(uint32_t)];
+    frame[0] = substructure_type;
+    U4BE_ENCODE(frame, 1, (uint32_t) tlv_size);
+    CX_ASSERT(cx_hash_update((cx_hash_t *) &G_substructure_ctx, frame, sizeof(frame)));
+    CX_ASSERT(cx_hash_update((cx_hash_t *) &G_substructure_ctx, tlv, tlv_size));
+
+    PRINTF("cs_substructure: folded framed substructure type=%d tlv_size=%u\n",
+           substructure_type,
+           (unsigned int) tlv_size);
     return 0;
 }
 

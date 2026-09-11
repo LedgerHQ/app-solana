@@ -14,13 +14,6 @@
 #include "reply.h"
 #include "sol/pubkey.h"
 
-enum substructure_type {
-    SUBSTRUCTURE_TYPE_DISPLAY_FIELD = 0x00,
-    SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT = 0x01,
-    SUBSTRUCTURE_TYPE_HIDE_RULE = 0x02,
-    SUBSTRUCTURE_TYPE_ACCOUNT_RESET = 0x03,
-};
-
 // ---- PARAM_RAW parser -------------------------------------------------------
 // Used for ARGUMENT_PATH with CS_PARAM_TYPE_RAW, ACCOUNT_PATH, and CONSTANT.
 // CONSTANT source uses tag 0x02 to carry the IDL kind for format_leaf.
@@ -1880,8 +1873,9 @@ int handle_provide_instruction_substructure(void) {
     //     return reply_sw(ApduReplySolanaInvalidInstructionSubstructure);
     // }
 
-    // Accumulate the substructure TLV (type byte excluded) into the running hash.
-    if (cs_substructure_update(tlv, tlv_size) != 0) {
+    // Accumulate the substructure framed with its type and its length, so the
+    // committed digest covers the substructure boundaries the host chose.
+    if (cs_substructure_add(type, tlv, tlv_size) != 0) {
         PRINTF("substructure: hash accumulation refused\n");
         return reply_sw(ApduReplySolanaInvalidInstructionSubstructure);
     }

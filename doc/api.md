@@ -327,6 +327,10 @@ _This command opens one instruction template, keyed by `(PROGRAM_ID, DISCRIMINAT
 commits to the SHA-256 of the substructures that must follow it. `DISCRIMINATOR` is at most
 8 bytes. Requires `STREAMING`._
 
+The digest covers each substructure framed as `SUBSTRUCT_TYPE` (uint8) then its TLV length
+(uint32, big-endian) then its TLV, in arrival order. See
+[PROVIDE INSTRUCTION SUBSTRUCTURE](#provide-instruction-substructure).
+
 An empty `OPERATION_TYPE` declares an instruction carrying no user-facing meaning, such as a
 bridge tracker or an oracle refresh. It is still walked and still feeds the merge guards with
 its writable accounts and its `ACCOUNT_RESET`s, but it is dropped from the review, together
@@ -364,6 +368,23 @@ _This command adds one substructure to the currently open instruction template. 
 payload byte selects its type. The template is committed once the running SHA-256 over the
 received substructures reaches the digest `PROVIDE INSTRUCTION INFO` announced, so a
 template that never completes is never used. Requires `STREAMING`._
+
+One exchange carries exactly one whole substructure. Each substructure enters the running
+SHA-256 framed as
+
+```
+SUBSTRUCT_TYPE (uint8) || length of the substructure TLV (uint32, big-endian) || substructure TLV
+```
+
+so the digest commits to the type and to where each substructure begins and ends, and not
+only to the bytes they concatenate to. The host picks the substructure boundaries with the
+APDU sizes it sends, so without the length prefix it could move a trailing optional record
+from one substructure onto the next and still reach the announced digest. Chunking one
+oversized substructure with `P2_MORE` and `P2_EXTEND` is unaffected, because the payload is
+reassembled before it is folded in.
+
+Each substructure TLV also carries its type as a constant `SUBSTRUCT_TYPE` field. The device
+refuses the substructure when that field and the payload's first byte disagree.
 
 | _Substructure type_ | _Value_ |
 | ------------------- | :-----: |
