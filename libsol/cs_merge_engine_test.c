@@ -3113,8 +3113,8 @@ static void test_hide_account_effects_no_effect_represented_hides(void) {
     assert(survivors[1] == true);
 }
 
-// A candidate coverer already hidden earlier in the pass no longer stands in for the account, so
-// an instruction relying on it stays visible.
+// A candidate coverer the forward pass already hid no longer stands in for the account, so an
+// instruction relying on it stays visible.
 static void test_hide_account_effects_coverer_hidden_earlier(void) {
     printf("  test_hide_account_effects_coverer_hidden_earlier\n");
     mock_mem_reset();
@@ -3140,6 +3140,139 @@ static void test_hide_account_effects_coverer_hidden_earlier(void) {
     assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
     assert(survivors[0] == false);
     assert(survivors[1] == true);
+}
+
+// A hide resting on a witness the forward pass then hides is retracted, so the effect reaches
+// a screen. The mirror of the test above: here the witness sits at the higher index, so the
+// forward pass reads it as visible and only the backward pass can settle the question.
+static void test_hide_retracted_when_its_witness_is_hidden_later(void) {
+    printf("  test_hide_retracted_when_its_witness_is_hidden_later\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+
+    test_item_t candidate;
+    test_item_t witness;
+    item_init(&candidate);
+    item_init(&witness);
+    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&candidate,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    // Covers the candidate's effect, and its own rule owes nothing to anybody.
+    item_add_port(&witness, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&witness, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
+
+    cs_instruction_result_t items[2] = {candidate.result, witness.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == false);
+}
+
+// A chain of hides keeps hiding while one witness still shows: the backward pass retracts only
+// the hides that lost their coverage, never every hide it re-checks.
+static void test_hide_chain_keeps_hiding_while_a_witness_shows(void) {
+    printf("  test_hide_chain_keeps_hiding_while_a_witness_shows\n");
+    mock_mem_reset();
+    test_item_t first;
+    test_item_t second;
+    test_item_t witness;
+    item_init(&first);
+    item_init(&second);
+    item_init(&witness);
+    item_add_port(&first, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&first,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_add_port(&second, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&second,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    // Carries the same effect and no rule of its own, so it stays on screen for both.
+    item_add_port(&witness, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+
+    cs_instruction_result_t items[3] = {first.result, second.result, witness.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+}
+
+// A hide retracted by the backward pass becomes a witness for the hides below it, which is
+// what the reverse order buys: every potential witness settles before the hides leaning on it.
+static void test_retracted_hide_covers_the_instructions_below_it(void) {
+    printf("  test_retracted_hide_covers_the_instructions_below_it\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+
+    // Four instructions carrying the same effect. The first three owe their hide to a witness,
+    // the last owes nothing, so the backward pass meets one hide it cannot retract.
+    test_item_t items_under_test[4];
+    for (size_t i = 0; i < 4; i++) {
+        item_init(&items_under_test[i]);
+        item_add_port(&items_under_test[i], CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    }
+    item_add_hide_rule(&items_under_test[0],
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_add_hide_rule(&items_under_test[1],
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_add_hide_rule(&items_under_test[2],
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_add_hide_rule(&items_under_test[3], 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
+
+    cs_instruction_result_t items[4] = {items_under_test[0].result,
+                                        items_under_test[1].result,
+                                        items_under_test[2].result,
+                                        items_under_test[3].result};
+    bool survivors[4] = {false, false, false, false};
+    assert(cs_merge_engine_run(items, 4, &ctx.context, survivors) == 0);
+    // Instruction 3 keeps its own hide, so instruction 2 loses its witness and comes back.
+    // Instructions 1 and 0 then re-check against a visible instruction 2 and keep their hides.
+    assert(survivors[0] == false);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    assert(survivors[3] == false);
+}
+
+// A hide whose coverage rule set loses its witness stays hidden when a second rule set still
+// passes: the backward pass re-runs the rule sets rather than reading back the witness the
+// forward pass settled on.
+static void test_hide_second_rule_set_survives_the_retract_pass(void) {
+    printf("  test_hide_second_rule_set_survives_the_retract_pass\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+
+    test_item_t candidate;
+    test_item_t witness;
+    item_init(&candidate);
+    item_init(&witness);
+    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&candidate,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_add_hide_rule(&candidate, 1, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
+    item_add_port(&witness, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&witness, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
+
+    cs_instruction_result_t items[2] = {candidate.result, witness.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == false);
 }
 
 // isSigner hides a survivor whose target is a token account the device signer owns.
@@ -3679,6 +3812,10 @@ int main(void) {
     test_hide_account_effects_represented_not_covered();
     test_hide_account_effects_no_effect_represented_hides();
     test_hide_account_effects_coverer_hidden_earlier();
+    test_hide_retracted_when_its_witness_is_hidden_later();
+    test_hide_chain_keeps_hiding_while_a_witness_shows();
+    test_hide_second_rule_set_survives_the_retract_pass();
+    test_retracted_hide_covers_the_instructions_below_it();
     test_hide_is_signer_via_owner_binding();
     test_hide_is_another_signer();
 

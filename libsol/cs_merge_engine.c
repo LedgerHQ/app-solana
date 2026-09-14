@@ -78,6 +78,9 @@ typedef struct known_balance_s {
 // What the merge run tracks about one instruction.
 typedef struct merge_state_s {
     bool consumed;
+    // Set by the hide stage's forward pass. The backward pass acts on these and on nothing
+    // else, so an instruction the merge consumed or one carrying no intent never comes back.
+    bool hidden_by_rules;
     // Every instruction whose value flow this one now accounts for, itself included.
     // The guard reads it to tell a chain member from an unaccounted depositor.
     bool *merged_from;  // slice of the shared history block, indexed by instruction
@@ -2114,8 +2117,8 @@ static bool condition_account_used_elsewhere(const cs_instruction_result_t *walk
 }
 
 // Whether an instruction is a candidate to stand in for a hidden one: not the hidden
-// instruction itself, still a survivor (not merged away, not already hidden earlier in the
-// pass), and carrying a template so it renders a descriptor.
+// instruction itself, still a survivor (not merged away, not hidden), and carrying a
+// template so it renders a descriptor.
 static bool is_covering_survivor(const bool *survivors,
                                  const cs_instruction_result_t *walked_instructions,
                                  size_t index,
@@ -2819,22 +2822,22 @@ static bool instruction_is_hidden(const cs_instruction_result_t *walked_instruct
     return false;
 }
 
-// Drop from the output every merge survivor whose HIDE_RULEs hide it, so its plumbing never
-// reaches the screen. Runs after the scan, over survivors, so a merged-away instruction is
-// never reconsidered. A rule set is judged against the survivors still standing, so an
-// accountEffectsDisplayedElsewhere rule reasons about who is left on screen.
-static void apply_hide_rules(const cs_instruction_result_t *walked_instructions,
-                             size_t count,
-                             const cs_merge_context_t *context,
-                             const merge_scratch_t *scratch,
-                             bool *survivors) {
+// Hide every survivor whose HIDE_RULEs pass against the survivors still standing, walking in
+// transaction order, and record each hide in the scratch.
+static void hide_rules_forward_pass(const cs_instruction_result_t *walked_instructions,
+                                    size_t count,
+                                    const cs_merge_context_t *context,
+                                    merge_scratch_t *scratch,
+                                    bool *survivors) {
+    PRINTF("hide_rules_forward_pass: entered\n");
     for (size_t i = 0; i < count; i++) {
         if (instruction_is_pinned(&walked_instructions[i])) {
             // A HIDE_RULE reasons about accounts and never about the movement that went
             // unread, so passing one says nothing about whether that movement reaches a
             // screen. ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE in particular passes on an
             // instruction whose effects were all excluded, with nothing left to cover.
-            PRINTF("apply_hide_rules: instruction %d is pinned, it keeps its screen\n", (int) i);
+            PRINTF("hide_rules_forward_pass: instruction %d is pinned, it keeps its screen\n",
+                   (int) i);
         } else if (survivors[i] && walked_instructions[i].template != NULL &&
                    walked_instructions[i].template->hide_rule_count > 0 &&
                    instruction_is_hidden(walked_instructions,
@@ -2844,10 +2847,69 @@ static void apply_hide_rules(const cs_instruction_result_t *walked_instructions,
                                          survivors,
                                          scratch)) {
             // A survivor with no template carries no HIDE_RULEs, so nothing can hide it.
-            PRINTF("apply_hide_rules: instruction %d hidden\n", (int) i);
+            PRINTF("hide_rules_forward_pass: instruction %d hidden\n", (int) i);
             survivors[i] = false;
+            scratch->states[i].hidden_by_rules = true;
         }
     }
+}
+
+// Bring back every instruction the forward pass hid whose rule sets no longer pass, walking in
+// reverse transaction order. Retracts and never hides: an instruction the forward pass left on
+// screen stays there.
+static void retract_uncovered_hides(const cs_instruction_result_t *walked_instructions,
+                                    size_t count,
+                                    const cs_merge_context_t *context,
+                                    merge_scratch_t *scratch,
+                                    bool *survivors) {
+    PRINTF("retract_uncovered_hides: entered\n");
+    // Back to front, because a hide is only ever fragile forwards. The forward pass judged
+    // each instruction against everything before it already settled, so walking backwards
+    // settles every potential witness before the hides that lean on it. What the walk has
+    // not reached can only become visible later, which makes coverage easier, so a hide that
+    // passes here still holds once the walk ends.
+    for (size_t i = count; i > 0; i--) {
+        size_t index = i - 1;
+        if (!scratch->states[index].hidden_by_rules) {
+            continue;
+        }
+        // The rule sets run again rather than the forward pass naming the survivor that
+        // justified the hide: a hide is owed a witness and not a named one, so another
+        // survivor still covering it, or a second rule set still passing, keeps it hidden.
+        if (instruction_is_hidden(walked_instructions,
+                                  count,
+                                  index,
+                                  context,
+                                  survivors,
+                                  scratch)) {
+            PRINTF("retract_uncovered_hides: instruction %d keeps its hide\n", (int) index);
+        } else {
+            PRINTF("retract_uncovered_hides: instruction %d has no surviving witness left\n",
+                   (int) index);
+            survivors[index] = true;
+            scratch->states[index].hidden_by_rules = false;
+        }
+    }
+}
+
+// Drop from the output every merge survivor whose HIDE_RULEs hide it, so its plumbing never
+// reaches the screen. Runs after the scan, over survivors, so a merged-away instruction is
+// never reconsidered.
+static void apply_hide_rules(const cs_instruction_result_t *walked_instructions,
+                             size_t count,
+                             const cs_merge_context_t *context,
+                             merge_scratch_t *scratch,
+                             bool *survivors) {
+    PRINTF("apply_hide_rules: %d instructions\n", (int) count);
+    // Two passes, and exactly two. ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE claims another
+    // instruction shows the effect, and that instruction's own rules run later, so one
+    // forward pass can hide a witness the earlier hide rested on and leave the effect on no
+    // screen at all. The backward pass takes those hides back.
+    hide_rules_forward_pass(walked_instructions, count, context, scratch, survivors);
+    // A third pass would hide more rather than less: an instruction the retract pass brought
+    // back is a witness the forward pass never got to use. Walking to stability would land
+    // somewhere else than two passes do, and the device and the host preview would disagree.
+    retract_uncovered_hides(walked_instructions, count, context, scratch, survivors);
 }
 
 // ============================================================================
