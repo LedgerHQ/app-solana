@@ -2257,6 +2257,125 @@ static void test_absent_reset_value_reads_as_zero(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// ---- Creation-marker survivor guard ----------------------------------------
+
+// The shape of an idempotent create followed by a close of the account it created:
+//
+//   create   out (junction, 0, no token) + reset(junction)
+//   close    in (junction, all) -> out (destination, all)
+//
+// The create declares nothing but the account coming into existence, so the leg it faces
+// the junction with carries neither a figure nor a token. The close is the only side that
+// names where the balance goes; the tests below add its rule on that destination where
+// they need it.
+static void build_create_then_close(test_item_t *create,
+                                    test_item_t *close,
+                                    const uint8_t *destination) {
+    item_init(create);
+    item_init(close);
+
+    item_add_creation_port(create, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_add_reset(create, ACCT_JUNCTION, NULL);
+    item_add_writable(create, ACCT_JUNCTION);
+
+    item_add_balance_port(close, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(close, CS_PORT_DIRECTION_OUTPUT, destination);
+    item_set_identity(close, PROGRAM_TOKEN, DRAIN_DATA, sizeof(DRAIN_DATA));
+}
+
+// The reset states the created account is empty, so both sides of the junction name zero
+// and the pair classifies as an exact relay. It still must not collapse: the create would
+// survive on a leg whose only field means the account created, and the collapse would
+// point that field at the close's destination.
+static void test_creation_marker_does_not_survive_an_exact_relay(void) {
+    printf("  test_creation_marker_does_not_survive_an_exact_relay\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t close;
+    build_create_then_close(&create, &close, ACCT_DEST);
+
+    cs_instruction_result_t items[2] = {create.result, close.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+
+    // Nothing was propagated: the create's leg still names the account it created.
+    assert(items[0].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The same pair over a symbolic junction. A scoped reset vouches for the account without
+// establishing a balance, so the close's leg stays a whole balance and the symbolic-junction
+// guard is satisfied. The creation marker is the only thing left to refuse the collapse.
+static void test_creation_marker_does_not_survive_a_symbolic_junction(void) {
+    printf("  test_creation_marker_does_not_survive_a_symbolic_junction\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t close;
+    build_create_then_close(&create, &close, ACCT_DEST);
+    item_set_last_reset_scope(&create, PROGRAM_TOKEN, NULL, 0);
+
+    cs_instruction_result_t items[2] = {create.result, close.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+
+    assert(items[1].resolved_ports[0].is_symbolic == true);
+    assert(items[0].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The attack the refusal stops. The close sends the whole balance to a third party, and its
+// own rule hides it only when the destination is the device user. Folding it into the create
+// is what stopped that rule from ever being asked.
+static void test_close_to_a_third_party_keeps_its_screen(void) {
+    printf("  test_close_to_a_third_party_keeps_its_screen\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t close;
+    build_create_then_close(&create, &close, ACCT_DEST);
+    item_add_hide_rule(&close, 0, CS_HIDE_CONDITION_IS_SIGNER, ACCT_DEST);
+
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+
+    cs_instruction_result_t items[2] = {create.result, close.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[1].account == ACCT_DEST);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The legitimate twin of the case above: refusing the junction costs no display quality. An
+// unwrap back to the device user's own address stays off the review, hidden by the close's
+// own destination rule rather than by the collapse.
+static void test_close_to_the_device_signer_still_hides(void) {
+    printf("  test_close_to_the_device_signer_still_hides\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t close;
+    build_create_then_close(&create, &close, SIGNER_DEVICE);
+    item_add_hide_rule(&close, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
+
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+
+    cs_instruction_result_t items[2] = {create.result, close.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+
+    assert(survivors[1] == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // An output port filling an account cannot be predicted from a reset: what lands
 // there is decided by the instruction, not by the balance before it.
 static void test_output_balance_port_stays_symbolic(void) {
@@ -3768,6 +3887,10 @@ int main(void) {
     test_reset_makes_a_drain_concrete();
     test_intervening_write_invalidates_a_known_balance();
     test_absent_reset_value_reads_as_zero();
+    test_creation_marker_does_not_survive_an_exact_relay();
+    test_creation_marker_does_not_survive_a_symbolic_junction();
+    test_close_to_a_third_party_keeps_its_screen();
+    test_close_to_the_device_signer_still_hides();
     test_output_balance_port_stays_symbolic();
 
     test_active_when_mint_predicate_match();

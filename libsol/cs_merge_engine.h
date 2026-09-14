@@ -24,6 +24,9 @@
 //     instruction's far-side ports, so the review shows the real endpoints and amount
 //     instead of the intermediate account. That rewrite is why the walked instructions are
 //     passed mutable: the display renderer reads the merged ports.
+//     Under either rule the collapse is also refused when every leg the survivor faces the
+//     junction with is a creation marker, a zero amount under no token identity. The rewrite
+//     would stamp a recipient onto a leg whose only field means the account created.
 //   - Hide: each merge survivor is tested against its HIDE_RULEs, grouped by rule set
 //     (AND within a set, OR across sets); a survivor whose rules pass is dropped from the
 //     output so its plumbing does not reach the screen.

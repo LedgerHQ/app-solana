@@ -692,6 +692,40 @@ static bool consumed_is_symmetric(const cs_instruction_result_t *consumed) {
     return symmetric;
 }
 
+// Whether every leg the survivor faces the junction with does nothing but mark an account
+// coming into existence.
+static bool survivor_is_a_creation_marker(const cs_instruction_result_t *survivor,
+                                          bool consumed_is_downstream) {
+    // The survivor faces a downstream instruction with its outputs and an upstream one with
+    // its inputs, which is the side apply_merge rewrites.
+    uint8_t junction_direction = CS_PORT_DIRECTION_INPUT;
+    if (consumed_is_downstream) {
+        junction_direction = CS_PORT_DIRECTION_OUTPUT;
+    }
+
+    size_t leg_count = 0;
+    bool every_leg_is_a_marker = true;
+    for (size_t p = 0; p < survivor->resolved_port_count; p++) {
+        if (survivor->template->ports[p].direction != junction_direction ||
+            !cs_port_is_active(&survivor->resolved_ports[p])) {
+            continue;
+        }
+        leg_count++;
+        const uint8_t *leg_mint = NULL;
+        if (port_token_identity(&survivor->resolved_ports[p], &leg_mint) !=
+            CS_TOKEN_IDENTITY_ABSENT) {
+            PRINTF("survivor_is_a_creation_marker: leg %d names a token\n", (int) p);
+            every_leg_is_a_marker = false;
+        }
+    }
+
+    // A side with no leg at all states nothing about what the survivor shows, so it is not
+    // what this answers. The rule classification leaves both sides non-empty anyway.
+    bool is_marker = (leg_count > 0 && every_leg_is_a_marker);
+    PRINTF("survivor_is_a_creation_marker: legs=%d marker=%d\n", (int) leg_count, is_marker);
+    return is_marker;
+}
+
 // ============================================================================
 // Known balances and the safe-account set
 // ============================================================================
@@ -1761,6 +1795,17 @@ static bool try_merge_pair(cs_instruction_result_t *walked_instructions,
         survivor_index = upstream_index;
     }
     if (!consumed_is_symmetric(&walked_instructions[consumed_index])) {
+        return false;
+    }
+    // Both rules stamp the consumed far-side account onto the survivor's junction leg. Where
+    // that leg only marks an account coming into existence, the one field it has means the
+    // account created, so the review would name a recipient under a label for something else.
+    // The instruction carrying the rules about that recipient is the one folded away, so
+    // refusing the collapse is what returns the decision to it.
+    if (survivor_is_a_creation_marker(&walked_instructions[survivor_index],
+                                      *consumed_is_downstream)) {
+        PRINTF("try_merge_pair: instruction %d survives as a creation marker, refusing\n",
+               (int) survivor_index);
         return false;
     }
     if (!symbolic_junction_guard(walked_instructions,
