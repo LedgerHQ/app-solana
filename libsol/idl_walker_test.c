@@ -9,6 +9,9 @@
 #include <string.h>
 
 #define MAX_TEST_PATHS 8
+// Values one path may resolve to in these tests: one for a plain path, several when it
+// iterates over an array.
+#define MAX_TEST_VALUES 8
 
 // A fixed 32-byte program id used as the enum-variant cache key. Enum-free
 // walks ignore it; enum tests store variants under this same id.
@@ -19,18 +22,37 @@ static const uint8_t TEST_PROGRAM_ID[32] = {0xC0, 0xFF, 0xEE};
 typedef struct {
     idl_match_path_t paths[MAX_TEST_PATHS];
     uint8_t path_count;
-    idl_resolved_leaf_t resolved[MAX_TEST_PATHS];
+    idl_resolved_slot_t slots[MAX_TEST_PATHS];
+    // Snapshot of what each slot held, taken before its heap lists are released so the
+    // assertions can read it. The values themselves borrow the data buffer, which outlives
+    // the walk.
+    idl_resolved_leaf_t resolved[MAX_TEST_PATHS][MAX_TEST_VALUES];
+    uint16_t keys[MAX_TEST_PATHS][MAX_TEST_VALUES];
+    size_t value_count[MAX_TEST_PATHS];
+    uint8_t key_width[MAX_TEST_PATHS];
+    bool parent_visited[MAX_TEST_PATHS];
     size_t resolved_count;
 } test_walk_t;
 
-// Count the slots the walk actually filled.
+// Copy out what every slot holds, then release the heap the walk allocated for them.
 static void tw_count_resolved(test_walk_t *tw) {
     tw->resolved_count = 0;
     for (uint8_t i = 0; i < tw->path_count; i++) {
-        if (tw->resolved[i].value != NULL) {
+        tw->value_count[i] = tw->slots[i].value_count;
+        tw->key_width[i] = tw->slots[i].key_width;
+        tw->parent_visited[i] = tw->slots[i].parent_visited;
+        assert(tw->slots[i].value_count <= MAX_TEST_VALUES);
+        for (size_t v = 0; v < tw->slots[i].value_count; v++) {
+            memcpy(&tw->resolved[i][v], &tw->slots[i].values[v], sizeof(idl_resolved_leaf_t));
+            if (tw->slots[i].key_width > 0) {
+                tw->keys[i][v] = tw->slots[i].instance_keys[v * tw->slots[i].key_width];
+            }
+        }
+        if (tw->slots[i].value_count > 0) {
             tw->resolved_count++;
         }
     }
+    idl_walker_free_slots(tw->slots, tw->path_count);
 }
 
 // Run a complete walk against an in-memory pool + data.
@@ -53,20 +75,44 @@ static int run_walk(const uint8_t *pool,
                             TEST_PROGRAM_ID,
                             tw->paths,
                             tw->path_count,
-                            tw->resolved);
+                            tw->slots);
     tw_count_resolved(tw);
     idl_pool_reset();
     assert(mock_mem_outstanding() == 0);
     return rc;
 }
 
-// Add a path to match at slot `index`.
+// Add a path to match at slot `index`, on behalf of a use site that can show every element
+// of an array, as a display field does.
 static void tw_add_path(test_walk_t *tw, uint8_t index, const uint8_t *path, size_t path_size) {
     assert(index < MAX_TEST_PATHS);
     tw->paths[index].path = path;
     tw->paths[index].path_size = (uint8_t) path_size;
+    tw->paths[index].allow_iteration = true;
     if (index >= tw->path_count) {
         tw->path_count = index + 1;
+    }
+}
+
+// Add a path on behalf of a use site that reads exactly one value, as a port amount does.
+static void tw_add_single_value_path(test_walk_t *tw,
+                                     uint8_t index,
+                                     const uint8_t *path,
+                                     size_t path_size) {
+    tw_add_path(tw, index, path, path_size);
+    tw->paths[index].allow_iteration = false;
+}
+
+// Assert that slot `index` resolved `count` values, each taken from the element index the
+// same position of `keys` names.
+static void expect_instances(const test_walk_t *tw,
+                             uint8_t index,
+                             size_t count,
+                             const uint16_t *keys) {
+    assert(tw->value_count[index] == count);
+    assert(tw->key_width[index] == 1);
+    for (size_t v = 0; v < count; v++) {
+        assert(tw->keys[index][v] == keys[v]);
     }
 }
 
@@ -77,10 +123,11 @@ static void expect_resolved(const test_walk_t *tw,
                             const uint8_t *value,
                             size_t value_size) {
     assert(index < tw->path_count);
-    assert(tw->resolved[index].kind == kind);
-    assert(tw->resolved[index].value_size == value_size);
+    assert(tw->value_count[index] == 1);
+    assert(tw->resolved[index][0].kind == kind);
+    assert(tw->resolved[index][0].value_size == value_size);
     if (value_size > 0) {
-        assert(memcmp(tw->resolved[index].value, value, value_size) == 0);
+        assert(memcmp(tw->resolved[index][0].value, value, value_size) == 0);
     }
 }
 
@@ -104,7 +151,7 @@ static int run_walk_enum(const uint8_t *pool,
                             TEST_PROGRAM_ID,
                             tw->paths,
                             tw->path_count,
-                            tw->resolved);
+                            tw->slots);
     tw_count_resolved(tw);
     idl_pool_reset();
     return rc;
@@ -429,16 +476,157 @@ void test_array_prefixed() {
     memcpy(pool_buf + 1, pool, sizeof(pool));
 
     const uint8_t data[] = {0x02, 0xaa, 0xbb};
-    const uint8_t path0[] = {0x01, 0x00, 0x00};
-    const uint8_t path1[] = {0x01, 0x00, 0x01};
+    // The transaction states the element count, so iterate-all is the only sound way to
+    // address what it carries.
+    const uint8_t path[] = {0x01, 0xFF, 0xFF};
 
     test_walk_t tw = {0};
-    tw_add_path(&tw, 0, path0, sizeof(path0));
-    tw_add_path(&tw, 1, path1, sizeof(path1));
+    tw_add_path(&tw, 0, path, sizeof(path));
     assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
-    assert(tw.resolved_count == 2);
-    expect_resolved(&tw, 0, IDL_KIND_U8, &data[1], 1);
-    expect_resolved(&tw, 1, IDL_KIND_U8, &data[2], 1);
+    assert(tw.value_count[0] == 2);
+    assert(tw.resolved[0][0].value == &data[1]);
+    assert(tw.resolved[0][1].value == &data[2]);
+    const uint16_t keys[] = {0, 1};
+    expect_instances(&tw, 0, 2, keys);
+}
+
+// A host that appends one more element moves value the review must still mention, so the
+// same signed path covers whatever count the transaction carries.
+void test_array_prefixed_iterate_all_covers_an_appended_element() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_ARRAY_PREFIXED,
+        IDL_KIND_U8,
+        0,  // 1
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 2;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x03, 0xaa, 0xbb, 0xcc};
+    const uint8_t path[] = {0x01, 0xFF, 0xFF};
+
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, path, sizeof(path));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
+    const uint16_t keys[] = {0, 1, 2};
+    expect_instances(&tw, 0, 3, keys);
+}
+
+// An element index the descriptor cannot vouch for names nothing, whatever the data holds.
+void test_error_literal_index_under_host_counted_array() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_ARRAY_PREFIXED,
+        IDL_KIND_U8,
+        0,  // 1
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 2;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x02, 0xaa, 0xbb};
+    const uint8_t path[] = {0x01, 0x00, 0x00};
+
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, path, sizeof(path));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == -1);
+}
+
+// A port amount, a mint or a hide target has nowhere to put a second value.
+void test_error_iterate_all_where_one_value_is_read() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_ARRAY_PREFIXED,
+        IDL_KIND_U8,
+        0,  // 1
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 2;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x02, 0xaa, 0xbb};
+    const uint8_t path[] = {0x01, 0xFF, 0xFF};
+
+    test_walk_t tw = {0};
+    tw_add_single_value_path(&tw, 0, path, sizeof(path));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == -1);
+}
+
+// An array the transaction states is empty answers "nothing here" for its whole subtree.
+void test_array_prefixed_empty_is_absent() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_ARRAY_PREFIXED,
+        IDL_KIND_U8,
+        0,  // 1
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 2;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x00};
+    const uint8_t path[] = {0x01, 0xFF, 0xFF};
+
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, path, sizeof(path));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
+    assert(tw.value_count[0] == 0);
+    assert(tw.parent_visited[0] == true);
+}
+
+// A struct walks every child it declares, so a path below one that matched nothing is a
+// descriptor that disagrees with the instruction data.
+void test_struct_field_out_of_range_is_unreached() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_STRUCT,
+        0x02,
+        0,
+        0,  // 1
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 2;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0xaa, 0xbb};
+    const uint8_t path[] = {0x01, 0x05};
+
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, path, sizeof(path));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
+    assert(tw.value_count[0] == 0);
+    assert(tw.parent_visited[0] == false);
+}
+
+// An array of arrays iterates every combination, the outer index first.
+void test_nested_iterate_all() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_ARRAY_FIXED,
+        0x00,
+        0x02,
+        0,  // 1: [u8; 2]
+        IDL_KIND_ARRAY_FIXED,
+        0x00,
+        0x02,
+        1,  // 2: [[u8; 2]; 2]
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 3;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x10, 0x11, 0x20, 0x21};
+    const uint8_t path[] = {0x02, 0xFF, 0xFF, 0xFF, 0xFF};
+
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, path, sizeof(path));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 2, data, sizeof(data), &tw) == 0);
+    assert(tw.value_count[0] == 4);
+    assert(tw.key_width[0] == 2);
+    for (size_t v = 0; v < 4; v++) {
+        assert(tw.resolved[0][v].value == &data[v]);
+    }
 }
 
 void test_array_remainder() {
@@ -454,17 +642,16 @@ void test_array_remainder() {
     const uint8_t data[] = {0x01, 0x00, 0x02, 0x00, 0x03, 0x00};
 
     test_walk_t tw = {0};
-    const uint8_t p0[] = {0x01, 0x00, 0x00};
-    const uint8_t p1[] = {0x01, 0x00, 0x01};
-    const uint8_t p2[] = {0x01, 0x00, 0x02};
-    tw_add_path(&tw, 0, p0, sizeof(p0));
-    tw_add_path(&tw, 1, p1, sizeof(p1));
-    tw_add_path(&tw, 2, p2, sizeof(p2));
+    const uint8_t path[] = {0x01, 0xFF, 0xFF};
+    tw_add_path(&tw, 0, path, sizeof(path));
     assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
-    assert(tw.resolved_count == 3);
-    for (uint8_t i = 0; i < 3; i++) {
-        expect_resolved(&tw, i, IDL_KIND_U16, &data[i * 2], 2);
+    assert(tw.value_count[0] == 3);
+    for (size_t v = 0; v < 3; v++) {
+        assert(tw.resolved[0][v].kind == IDL_KIND_U16);
+        assert(tw.resolved[0][v].value == &data[v * 2]);
     }
+    const uint16_t keys[] = {0, 1, 2};
+    expect_instances(&tw, 0, 3, keys);
 }
 
 // =============================================================================
@@ -694,7 +881,7 @@ void test_structural_validation() {
                               TEST_PROGRAM_ID,
                               tw.paths,
                               tw.path_count,
-                              tw.resolved) == 0);
+                              tw.slots) == 0);
         idl_pool_reset();
         assert(mock_mem_outstanding() == 0);
     }
@@ -710,7 +897,7 @@ void test_structural_validation() {
                               TEST_PROGRAM_ID,
                               tw.paths,
                               tw.path_count,
-                              tw.resolved) == -1);
+                              tw.slots) == -1);
         idl_pool_reset();
         assert(mock_mem_outstanding() == 0);
     }
@@ -1344,8 +1531,11 @@ void test_oom_at_each_alloc_site() {
     pool_buf[0] = 3;
     memcpy(pool_buf + 1, pool, sizeof(pool));
     const uint8_t data[] = {0xab, 0x11, 0x22, 0x33, 0x44};
+    const uint8_t path[] = {0x01, 0x00};
 
-    for (int fail_at = 0; fail_at < 3; fail_at++) {
+    // The pool entries, the per-slot capacity table, the frame stack, the path scratch, the
+    // instance-key scratch and the slot's own value list: each one failing refuses the walk.
+    for (int fail_at = 0; fail_at < 6; fail_at++) {
         idl_pool_reset();
 
         mock_mem_fail_after(fail_at);
@@ -1354,12 +1544,14 @@ void test_oom_at_each_alloc_site() {
             rc = -1;
         } else {
             test_walk_t tw = {0};
+            tw_add_path(&tw, 0, path, sizeof(path));
             rc = idl_walker_run(data,
                                 sizeof(data),
                                 TEST_PROGRAM_ID,
                                 tw.paths,
                                 tw.path_count,
-                                tw.resolved);
+                                tw.slots);
+            idl_walker_free_slots(tw.slots, tw.path_count);
         }
         assert(rc == -1);
 
@@ -1385,8 +1577,10 @@ void test_oom_fixed_size_table() {
     pool_buf[0] = 4;
     memcpy(pool_buf + 1, pool, sizeof(pool));
     const uint8_t data[] = {0x01, 0xab, 0x11, 0x22, 0x33, 0x44};
+    const uint8_t path[] = {0x02, 0x00, 0x00};
 
-    for (int fail_at = 0; fail_at < 4; fail_at++) {
+    // The fixed-size table joins the sites of the walk above, before any slot is served.
+    for (int fail_at = 0; fail_at < 7; fail_at++) {
         idl_pool_reset();
 
         mock_mem_fail_after(fail_at);
@@ -1395,12 +1589,14 @@ void test_oom_fixed_size_table() {
             rc = -1;
         } else {
             test_walk_t tw = {0};
+            tw_add_path(&tw, 0, path, sizeof(path));
             rc = idl_walker_run(data,
                                 sizeof(data),
                                 TEST_PROGRAM_ID,
                                 tw.paths,
                                 tw.path_count,
-                                tw.resolved);
+                                tw.slots);
+            idl_walker_free_slots(tw.slots, tw.path_count);
         }
         assert(rc == -1);
 
@@ -1721,15 +1917,13 @@ void test_array_prefixed_len_short_u16() {
     memcpy(pool_buf + 1, pool, sizeof(pool));
 
     const uint8_t data[] = {0x02, 0xaa, 0xbb};
-    const uint8_t path0[] = {0x01, 0x00, 0x00};
-    const uint8_t path1[] = {0x01, 0x00, 0x01};
+    const uint8_t path[] = {0x01, 0xFF, 0xFF};
     test_walk_t tw = {0};
-    tw_add_path(&tw, 0, path0, sizeof(path0));
-    tw_add_path(&tw, 1, path1, sizeof(path1));
+    tw_add_path(&tw, 0, path, sizeof(path));
     assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
-    assert(tw.resolved_count == 2);
-    expect_resolved(&tw, 0, IDL_KIND_U8, &data[1], 1);
-    expect_resolved(&tw, 1, IDL_KIND_U8, &data[2], 1);
+    assert(tw.value_count[0] == 2);
+    assert(tw.resolved[0][0].value == &data[1]);
+    assert(tw.resolved[0][1].value == &data[2]);
 }
 
 void test_string_prefixed_len_u16() {
@@ -1842,15 +2036,14 @@ void test_array_prefixed_single_zero_width_element() {
     memcpy(pool_buf + 1, pool, sizeof(pool));
 
     const uint8_t data[] = {0x01};
-    // Element 0 of the array: depth 1, then the two-byte element index.
-    const uint8_t path0[] = {0x01, 0x00, 0x00};
+    const uint8_t path0[] = {0x01, 0xFF, 0xFF};
 
     test_walk_t tw = {0};
     tw_add_path(&tw, 0, path0, sizeof(path0));
     assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
     // The element is walked but has no leaf to offer, so the slot stays empty.
     assert(tw.resolved_count == 0);
-    assert(tw.resolved[0].value == NULL);
+    assert(tw.value_count[0] == 0);
 }
 
 void test_error_array_remainder_zero_progress() {
@@ -1887,6 +2080,12 @@ int main() {
     RUN_TEST(test_tuple);
     RUN_TEST(test_array_fixed);
     RUN_TEST(test_array_prefixed);
+    RUN_TEST(test_array_prefixed_iterate_all_covers_an_appended_element);
+    RUN_TEST(test_error_literal_index_under_host_counted_array);
+    RUN_TEST(test_error_iterate_all_where_one_value_is_read);
+    RUN_TEST(test_array_prefixed_empty_is_absent);
+    RUN_TEST(test_struct_field_out_of_range_is_unreached);
+    RUN_TEST(test_nested_iterate_all);
     RUN_TEST(test_array_remainder);
 
     // Options

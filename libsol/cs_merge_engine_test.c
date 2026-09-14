@@ -34,7 +34,8 @@ typedef struct test_item_s {
     cs_resolved_hide_rule_t resolved_hide_rules[MAX_TEST_HIDE];
     const uint8_t *accounts[MAX_TEST_ACCOUNTS];
     cs_display_field_t display_fields[MAX_TEST_FIELDS];
-    idl_resolved_leaf_t resolved[MAX_TEST_FIELDS];
+    idl_resolved_slot_t resolved[MAX_TEST_FIELDS];
+    idl_resolved_leaf_t resolved_values[MAX_TEST_FIELDS];
 } test_item_t;
 
 static void item_init(test_item_t *item) {
@@ -52,6 +53,9 @@ static void item_init(test_item_t *item) {
     item->result.accounts = item->accounts;
     item->template.display_fields = item->display_fields;
     item->result.resolved = item->resolved;
+    for (size_t f = 0; f < MAX_TEST_FIELDS; f++) {
+        item->resolved[f].values = &item->resolved_values[f];
+    }
     // What the finalize walk reports when every writable account resolved, which is
     // always the case for a legacy transaction and for a completely attested v0 one.
     // Tests that exercise an unresolved writable account clear it explicitly.
@@ -100,9 +104,10 @@ static void item_add_account_field(test_item_t *item, const uint8_t *account) {
     size_t f = item->template.display_field_count;
     assert(f < MAX_TEST_FIELDS);
     item->display_fields[f].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
-    item->resolved[f].kind = IDL_KIND_PUBKEY_32;
-    item->resolved[f].value = account;
-    item->resolved[f].value_size = 32;
+    item->resolved[f].values[0].kind = IDL_KIND_PUBKEY_32;
+    item->resolved[f].values[0].value = account;
+    item->resolved[f].values[0].value_size = 32;
+    item->resolved[f].value_count = 1;
     item->template.display_field_count++;
     item->result.resolved_count = item->template.display_field_count;
 }
@@ -2878,6 +2883,77 @@ static void test_hide_refused_on_a_pinned_instruction(void) {
     assert(survivors[0] == true);
 }
 
+// An amount the device could not read is not an amount of zero: the port states a movement
+// of unknown size, so it carries no leg and keeps its instruction on the review.
+static void test_unread_port_amount_pins_its_instruction(void) {
+    printf("  test_unread_port_amount_pins_its_instruction\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    test_item_t pinned;
+    test_item_t other;
+    item_init(&pinned);
+    item_init(&other);
+    item_add_port(&pinned, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    // The port's own ARGUMENT_PATH came back absent, so no figure and no bound reached it.
+    item_add_port(&pinned, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, NULL);
+    pinned.resolved_ports[1].amount_unread = true;
+    // A rule set that would otherwise pass: the source appears in the other instruction.
+    item_add_hide_rule(&pinned, 0, CS_HIDE_CONDITION_ACCOUNT_USED_ELSEWHERE, ACCT_SOURCE);
+    item_add_account(&other, ACCT_SOURCE);
+
+    cs_instruction_result_t items[2] = {pinned.result, other.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(items[0].resolved_ports[1].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivors[0] == true);
+}
+
+// A predicate the engine evaluated false settles the port on its own: the movement does not
+// happen, so there is no amount to want and nothing is left unread.
+static void test_inactive_port_with_unread_amount_stays_inactive(void) {
+    printf("  test_inactive_port_with_unread_amount_stays_inactive\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    test_item_t item;
+    item_init(&item);
+    item_add_port(&item, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&item, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, NULL);
+    item.resolved_ports[1].amount_unread = true;
+    // A native port is not the mint this predicate names, which the engine can decide.
+    uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    item_set_port_active_when(&item, 1, stream, sizeof(stream));
+
+    cs_instruction_result_t items[1] = {item.result};
+    bool survivors[1] = {false};
+    assert(cs_merge_engine_run(items, 1, &ctx.context, survivors) == 0);
+    assert(items[0].resolved_ports[1].activation == CS_PORT_ACTIVATION_INACTIVE);
+}
+
+// A RESET_VALUE the device could not read establishes nothing. Reading it as the implicit
+// zero of an omitted value would be the strongest claim the substructure can make, made on
+// the one input the device failed to obtain, and the collapse would rest on it.
+static void test_unread_reset_value_vouches_for_no_account(void) {
+    printf("  test_unread_reset_value_vouches_for_no_account\n");
+    mock_mem_reset();
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_wrap_chain(&create, &transfer, &wrap);
+    create.resolved_resets[0].value_unread = true;
+    create.resets[0].has_reset_value = true;
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    // Without a reset it can stand on, the symbolic junction does not collapse and both
+    // legs stay on the review.
+    assert(survivors[1] == true);
+    assert(survivors[2] == true);
+}
+
 // A port the engine evaluated and found inactive pins nothing: the same instruction with the
 // same passing rule set is hidden, which is what the pin above is measured against.
 static void test_hide_applies_when_the_lost_port_was_decided(void) {
@@ -3180,6 +3256,9 @@ int main(void) {
     test_active_when_created_inherits_unread_port();
     test_merge_refused_after_a_port_is_excluded();
     test_hide_refused_on_a_pinned_instruction();
+    test_unread_port_amount_pins_its_instruction();
+    test_inactive_port_with_unread_amount_stays_inactive();
+    test_unread_reset_value_vouches_for_no_account();
     test_hide_applies_when_the_lost_port_was_decided();
     test_intent_less_removal_needs_empty_ports();
     test_intent_less_removal_refused_on_a_pinned_instruction();

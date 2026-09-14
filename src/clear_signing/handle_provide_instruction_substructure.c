@@ -9,6 +9,8 @@
 #include "tlv_parser_cs_value.h"
 #include "cs_instruction_template.h"
 #include "idl_kinds.h"
+#include "idl_path.h"
+#include "idl_pool.h"
 #include "cs_substructure.h"
 #include "app_mem_utils.h"
 #include "reply.h"
@@ -1840,6 +1842,88 @@ static int register_account_reset(uint8_t apdu_type, const uint8_t *tlv, size_t 
     return rc;
 }
 
+// Check one VALUE that may carry an argument path. Returns 0, -1 on a path the pool refuses.
+static int check_stored_value_path(const cs_stored_value_t *value, bool iteration_allowed) {
+    if (value->source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
+        return 0;
+    }
+    if (idl_path_check(value->payload, value->payload_size, iteration_allowed) != 0) {
+        PRINTF("substructure: stored value path %.*H names no value\n",
+               (int) value->payload_size,
+               value->payload);
+        return -1;
+    }
+    return 0;
+}
+
+// Check every argument path of the assembled template against its own type pool. Only a
+// display field may iterate: every other use site reads exactly one value.
+static int check_template_paths_inner(const cs_instruction_template_t *template) {
+    for (size_t f = 0; f < template->display_field_count; f++) {
+        if (template->display_fields[f].source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            continue;
+        }
+        if (idl_path_check(template->display_fields[f].argument.path,
+                           template->display_fields[f].argument.path_size,
+                           true) != 0) {
+            PRINTF("substructure: display field %d path names no value\n", (int) f);
+            return -1;
+        }
+    }
+    for (size_t p = 0; p < template->port_count; p++) {
+        if (template->ports[p].amount.has_value &&
+            check_stored_value_path(&template->ports[p].amount.value, false) != 0) {
+            PRINTF("substructure: port %d amount path refused\n", (int) p);
+            return -1;
+        }
+        if (template->ports[p].has_token && template->ports[p].token.has_value &&
+            check_stored_value_path(&template->ports[p].token.value, false) != 0) {
+            PRINTF("substructure: port %d token path refused\n", (int) p);
+            return -1;
+        }
+    }
+    for (size_t r = 0; r < template->account_reset_count; r++) {
+        if (template->account_resets[r].has_reset_value &&
+            template->account_resets[r].reset_value.has_value &&
+            check_stored_value_path(&template->account_resets[r].reset_value.value, false) != 0) {
+            PRINTF("substructure: reset %d value path refused\n", (int) r);
+            return -1;
+        }
+    }
+    for (size_t h = 0; h < template->hide_rule_count; h++) {
+        if (check_stored_value_path(&template->hide_rules[h].target, false) != 0) {
+            PRINTF("substructure: hide rule %d target path refused\n", (int) h);
+            return -1;
+        }
+    }
+    if (template->has_owner_assoc &&
+        check_stored_value_path(&template->owner_assoc_owner, false) != 0) {
+        PRINTF("substructure: owner assoc path refused\n");
+        return -1;
+    }
+    PRINTF("substructure: every argument path names a value\n");
+    return 0;
+}
+
+// Load the template's own type pool around the path check, so a path is judged against the
+// descriptor that shipped it. Returns 0, -1 on error.
+static int check_template_paths(void) {
+    const cs_instruction_template_t *template = cs_instruction_template_current();
+    if (template == NULL) {
+        PRINTF("substructure: no builder to check\n");
+        return -1;
+    }
+    if (idl_pool_provide(template->idl_type_pool,
+                         template->idl_type_pool_size,
+                         template->idl_root_type) != 0) {
+        PRINTF("substructure: idl pool load failed\n");
+        return -1;
+    }
+    int status = check_template_paths_inner(template);
+    idl_pool_reset();
+    return status;
+}
+
 int handle_provide_instruction_substructure(void) {
     PRINTF("handle_provide_instruction_substructure\n");
 
@@ -1913,6 +1997,12 @@ int handle_provide_instruction_substructure(void) {
         return reply_sw(ApduReplySolanaInvalidInstructionSubstructure);
     }
     if (complete) {
+        // A path that can name no value is discovered here rather than mid-walk, where it is
+        // indistinguishable from a container that stated it holds nothing.
+        if (check_template_paths() != 0) {
+            PRINTF("substructure: template carries a path that names no value\n");
+            return reply_sw(ApduReplySolanaInvalidInstructionSubstructure);
+        }
         if (cs_instruction_template_commit() != 0) {
             PRINTF("substructure: template commit refused\n");
             return reply_sw(ApduReplySolanaInvalidInstructionSubstructure);

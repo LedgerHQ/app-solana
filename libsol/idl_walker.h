@@ -23,6 +23,7 @@
 // A caller must keep BOTH the data buffer and the enum cache alive until it has
 // finished consuming the resolved leaves.
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -30,9 +31,13 @@
 
 // One path to match during the walk (input, read-only). `path` is borrowed for
 // the duration of idl_walker_run() only; the caller owns the bytes.
+// `allow_iteration` is true only for a use site that can show every value of an
+// array; every other one consumes exactly one value, and an iterate-all step
+// reaching it aborts the walk.
 typedef struct {
     const uint8_t *path;
     uint8_t path_size;
+    bool allow_iteration;
 } idl_match_path_t;
 
 // One resolved leaf value produced by the walk (output).
@@ -42,6 +47,33 @@ typedef struct {
                            // variant name from the cache for IDL_KIND_ENUM
     size_t value_size;
 } idl_resolved_leaf_t;
+
+// What one requested path resolved to over one instruction.
+//
+// A plain path matches at most one leaf. A path carrying an iterate-all step
+// matches one leaf per array element, and `instance_keys` then names the
+// element indexes the walk substituted for its wildcards, `key_width` of them
+// per value, outermost first. That is the instance a value belongs to, which is
+// not its position in `values`: an array member only some elements carry
+// resolves to fewer values than the array holds.
+//
+// `group_prefix_size` is the packed byte count of the path up to and including
+// its last iterate-all step, counted from the first step byte, and
+// `group_step_count` the number of steps it spans. Two display fields walk the
+// same array when their paths agree over that prefix, which is what makes them
+// render as one record per element.
+typedef struct {
+    idl_resolved_leaf_t *values;  // heap, value_count entries; NULL when none matched
+    uint16_t *instance_keys;      // heap, value_count * key_width entries; NULL when none
+    size_t value_count;
+    uint8_t key_width;
+    uint8_t group_prefix_size;
+    uint8_t group_step_count;
+    // Whether the walk read a container that decides its own contents above this path. A
+    // slot with no value separates an absence the transaction stated from a descriptor
+    // that disagrees with the instruction data.
+    bool parent_visited;
+} idl_resolved_slot_t;
 
 // Run the walk over `data` (`data_size` bytes) against the pool currently
 // loaded in the idl_pool module.
@@ -53,8 +85,9 @@ typedef struct {
 //
 // OUTPUT:
 //   resolved     — caller-allocated array of at least match_count entries;
-//                  on success, resolved[i] holds the leaf that matched
-//                  match_paths[i] (or kind=0 / value=NULL if not reached)
+//                  on success, resolved[i] holds every leaf that matched
+//                  match_paths[i]. The caller owns the heap arrays inside each
+//                  slot and releases them with idl_walker_free_slots().
 //
 // A pool must have been provided via idl_pool_provide(). `data` may be NULL
 // only when `data_size` is 0. The data buffer is borrowed for the duration of
@@ -66,4 +99,8 @@ int idl_walker_run(const uint8_t *data,
                    const uint8_t program_id[PUBKEY_SIZE],
                    const idl_match_path_t *match_paths,
                    size_t match_count,
-                   idl_resolved_leaf_t *resolved);
+                   idl_resolved_slot_t *resolved);
+
+// Release the heap arrays of `count` slots and zero them. The slot array itself
+// belongs to the caller. Safe over slots the walk never filled.
+void idl_walker_free_slots(idl_resolved_slot_t *slots, size_t count);

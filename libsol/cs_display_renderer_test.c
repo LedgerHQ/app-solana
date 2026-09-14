@@ -29,6 +29,33 @@ static int add_trusted_name(const uint8_t *address, const char *name, uint8_t ty
 // only reads them, so tests back them with fixed local storage sized to the
 // largest fixture any renderer test builds, and bind the struct pointers to it.
 #define TEST_RENDER_MAX_FIELDS 4
+// Values one field may resolve to: one for a plain path, several for a path that iterates.
+#define TEST_RENDER_MAX_VALUES 4
+
+// Give one display field the single value a plain path resolves to.
+static void set_field_value(idl_resolved_slot_t *slot,
+                            uint8_t kind,
+                            const uint8_t *value,
+                            size_t value_size) {
+    slot->values[0].kind = kind;
+    slot->values[0].value = value;
+    slot->values[0].value_size = value_size;
+    slot->value_count = 1;
+}
+
+// Add one more value to a field that walks an array, taken from element `element_index`.
+static void add_field_instance(idl_resolved_slot_t *slot,
+                               uint8_t kind,
+                               const uint8_t *value,
+                               size_t value_size,
+                               uint16_t element_index) {
+    slot->values[slot->value_count].kind = kind;
+    slot->values[slot->value_count].value = value;
+    slot->values[slot->value_count].value_size = value_size;
+    slot->instance_keys[slot->value_count] = element_index;
+    slot->value_count++;
+    slot->key_width = 1;
+}
 
 #define RENDER_TEST_TEMPLATE(tpl)                            \
     cs_instruction_template_t tpl;                           \
@@ -37,14 +64,23 @@ static int add_trusted_name(const uint8_t *address, const char *name, uint8_t ty
     memset(tpl##_fields, 0, sizeof(tpl##_fields));           \
     (tpl).display_fields = tpl##_fields
 
-#define RENDER_TEST_RESULT(res)                                 \
-    cs_instruction_result_t res;                                \
-    idl_resolved_leaf_t res##_resolved[TEST_RENDER_MAX_FIELDS]; \
-    const uint8_t *res##_field_mint[TEST_RENDER_MAX_FIELDS];    \
-    memset(&(res), 0, sizeof(res));                             \
-    memset(res##_resolved, 0, sizeof(res##_resolved));          \
-    memset(res##_field_mint, 0, sizeof(res##_field_mint));      \
-    (res).resolved = res##_resolved;                            \
+#define RENDER_TEST_RESULT(res)                                       \
+    cs_instruction_result_t res;                                      \
+    idl_resolved_slot_t res##_resolved[TEST_RENDER_MAX_FIELDS];       \
+    idl_resolved_leaf_t res##_leaves[TEST_RENDER_MAX_FIELDS]          \
+                                    [TEST_RENDER_MAX_VALUES];         \
+    uint16_t res##_keys[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES]; \
+    const uint8_t *res##_field_mint[TEST_RENDER_MAX_FIELDS];          \
+    memset(&(res), 0, sizeof(res));                                   \
+    memset(res##_resolved, 0, sizeof(res##_resolved));                \
+    memset(res##_leaves, 0, sizeof(res##_leaves));                    \
+    memset(res##_keys, 0, sizeof(res##_keys));                        \
+    memset(res##_field_mint, 0, sizeof(res##_field_mint));            \
+    for (size_t slot_i = 0; slot_i < TEST_RENDER_MAX_FIELDS; slot_i++) {  \
+        res##_resolved[slot_i].values = res##_leaves[slot_i];         \
+        res##_resolved[slot_i].instance_keys = res##_keys[slot_i];    \
+    }                                                                 \
+    (res).resolved = res##_resolved;                                  \
     (res).field_mint = res##_field_mint
 
 // Fetch a flat element by index, asserting that it exists.
@@ -85,9 +121,7 @@ static void test_render_u64_leaf(void) {
     uint8_t value[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &G_dummy_template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -120,9 +154,7 @@ static void test_render_u32_high_bit_leaf(void) {
     uint8_t value[] = {0x00, 0x00, 0x00, 0x80};
     RENDER_TEST_RESULT(instr);
     instr.template = &G_dummy_template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -148,12 +180,8 @@ static void test_render_bool_leaf(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &G_dummy_template;
-    instr.resolved[0].kind = IDL_KIND_BOOL_U8;
-    instr.resolved[0].value = &val_true;
-    instr.resolved[0].value_size = 1;
-    instr.resolved[1].kind = IDL_KIND_BOOL_U8;
-    instr.resolved[1].value = &val_false;
-    instr.resolved[1].value_size = 1;
+    set_field_value(&instr.resolved[0], IDL_KIND_BOOL_U8, &val_true, 1);
+    set_field_value(&instr.resolved[1], IDL_KIND_BOOL_U8, &val_false, 1);
     instr.resolved_count = 2;
 
     bool survivor = true;
@@ -182,9 +210,7 @@ static void test_render_absent_field_is_omitted(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &G_dummy_template;
-    instr.resolved[0].kind = IDL_KIND_U8;
-    instr.resolved[0].value = NULL;
-    instr.resolved[0].value_size = 0;
+
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -220,9 +246,7 @@ static void test_alloc_failure(void) {
     uint8_t value[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &G_dummy_template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     // The very first allocation (instruction array) fails before any instruction
@@ -248,9 +272,7 @@ static void test_partial_alloc_failure(void) {
     uint8_t value[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &G_dummy_template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     // instruction array(1), intent dup(2) succeed; the 3rd allocation (field
@@ -277,9 +299,7 @@ static void test_shrink_failure(void) {
     uint8_t value[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &G_dummy_template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     // instruction array(1) succeeds; the 2nd allocation (intent string) fails.
@@ -382,12 +402,8 @@ static void test_render_mixed_argument_and_account_fields(void) {
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
     instr.resolved_count = 2;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
-    instr.resolved[1].kind = IDL_KIND_U32;
-    instr.resolved[1].value = amount_bytes;
-    instr.resolved[1].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
+    set_field_value(&instr.resolved[1], IDL_KIND_U32, amount_bytes, 4);
 
     bool survivor = true;
     assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
@@ -432,9 +448,7 @@ static void test_render_amount_with_decimals(void) {
     uint8_t value[] = {0x00, 0xCA, 0x9A, 0x3B, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -463,9 +477,7 @@ static void test_render_amount_zero_decimals(void) {
     uint8_t value[] = {0xE8, 0x03, 0x00, 0x00};  // 1000 in u32 LE
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -496,9 +508,7 @@ static void test_render_amount_max_label(void) {
     uint8_t value[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // u64 max
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -528,9 +538,7 @@ static void test_render_amount_max_label_below_max(void) {
     uint8_t value[] = {0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // u64 max - 1
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -561,9 +569,7 @@ static void test_render_amount_max_label_u8_width(void) {
     uint8_t value[] = {0xFF};  // u8 max
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U8;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 1;
+    set_field_value(&instr.resolved[0], IDL_KIND_U8, value, 1);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -594,9 +600,7 @@ static void test_render_token_amount_max_label(void) {
     uint8_t value[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // u64 max
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -631,9 +635,7 @@ static void test_render_amount_long_max_label(void) {
     uint8_t value[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // u64 max
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -664,9 +666,7 @@ static void test_render_token_amount_below_max_with_label(void) {
     uint8_t value[] = {0x00, 0xCA, 0x9A, 0x3B, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -695,9 +695,7 @@ static void test_render_token_amount_native(void) {
     uint8_t value[] = {0x00, 0xCA, 0x9A, 0x3B, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -728,9 +726,7 @@ static void test_render_token_amount_none(void) {
     uint8_t value[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -764,9 +760,7 @@ static void test_render_token_amount_unknown(void) {
     memset(unknown_mint, 0x55, 32);
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
     instr.field_mint[0] = unknown_mint;
 
@@ -795,9 +789,7 @@ static void test_render_account_full_address(void) {
     memset(pubkey, 0x42, 32);
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -830,9 +822,7 @@ static void test_render_enum_variant_name(void) {
     const char *variant_name = "Withdraw";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_ENUM;
-    instr.resolved[0].value = (const uint8_t *) variant_name;
-    instr.resolved[0].value_size = strlen(variant_name);
+    set_field_value(&instr.resolved[0], IDL_KIND_ENUM, (const uint8_t *) variant_name, strlen(variant_name));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -862,9 +852,7 @@ static void test_render_long_enum_variant_name(void) {
     memset(long_name, 'x', sizeof(long_name));
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_ENUM;
-    instr.resolved[0].value = long_name;
-    instr.resolved[0].value_size = sizeof(long_name);
+    set_field_value(&instr.resolved[0], IDL_KIND_ENUM, long_name, sizeof(long_name));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -894,9 +882,7 @@ static void test_render_string_long_now_renders(void) {
     long_value[100] = '\0';
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_ENUM;
-    instr.resolved[0].value = (uint8_t *) long_value;
-    instr.resolved[0].value_size = 100;
+    set_field_value(&instr.resolved[0], IDL_KIND_ENUM, (uint8_t *) long_value, 100);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -923,9 +909,7 @@ static void test_render_unsupported_param_type(void) {
     uint8_t value = 1;
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U8;
-    instr.resolved[0].value = &value;
-    instr.resolved[0].value_size = 1;
+    set_field_value(&instr.resolved[0], IDL_KIND_U8, &value, 1);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -959,9 +943,7 @@ static void test_render_token_amount_resolved_mint(void) {
     uint8_t value[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
     instr.field_mint[0] = usdc_mint;
 
@@ -1006,9 +988,7 @@ static void test_render_datetime(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1039,9 +1019,7 @@ static void test_render_datetime_ticks_scaling(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1067,9 +1045,7 @@ static void test_render_datetime_signed_i64(void) {
     uint8_t value[] = {0x00, 0xF1, 0x53, 0x65, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_I64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1095,9 +1071,7 @@ static void test_render_datetime_negative_i64(void) {
     memset(value, 0xFF, sizeof(value));
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_I64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1120,9 +1094,7 @@ static void test_render_duration(void) {
     uint8_t value[] = {0x4D, 0x0E, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1144,9 +1116,7 @@ static void test_render_duration_zero(void) {
     uint8_t value = 0;
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U8;
-    instr.resolved[0].value = &value;
-    instr.resolved[0].value_size = 1;
+    set_field_value(&instr.resolved[0], IDL_KIND_U8, &value, 1);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1171,9 +1141,7 @@ static void test_render_duration_signed(void) {
     uint8_t value[] = {0x4D, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_I64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1197,9 +1165,7 @@ static void test_render_duration_negative(void) {
     uint8_t value[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_I64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1224,9 +1190,7 @@ static void test_render_unit_suffix(void) {
     uint8_t value[] = {0xE2, 0x04, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1251,9 +1215,7 @@ static void test_render_unit_prefix(void) {
     uint8_t value[] = {0x2A, 0x00, 0x00, 0x00};  // 42
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1279,9 +1241,7 @@ static void test_render_unit_no_symbol(void) {
     uint8_t value[] = {0x2A, 0x00, 0x00, 0x00};  // 42
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1307,9 +1267,7 @@ static void test_render_unit_signed_positive(void) {
     uint8_t value[] = {0x05, 0x00, 0x00, 0x00};  // 5 as a little-endian i32
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_I32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1336,9 +1294,7 @@ static void test_render_unit_signed_negative(void) {
     uint8_t value[] = {0x1E, 0xFB, 0xFF, 0xFF};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_I32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1365,9 +1321,7 @@ static void test_render_unit_signed_negative_prefix(void) {
     uint8_t value[] = {0xD6, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_I64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1394,9 +1348,7 @@ static void test_render_unit_signed_minimum(void) {
     uint8_t value[] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_I64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_I64, value, 8);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1425,9 +1377,7 @@ static void test_display_renderer_append(void) {
     uint8_t value[] = {0x2A, 0x00, 0x00, 0x00};  // 42
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1456,9 +1406,7 @@ static void test_render_account_short_form(void) {
     memset(pubkey, 0x42, 32);
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1492,9 +1440,7 @@ static void test_render_trusted_name_resolved(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1529,9 +1475,7 @@ static void test_render_trusted_name_long(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1559,9 +1503,7 @@ static void test_render_trusted_name_cache_miss(void) {
     memset(pubkey, 0x42, 32);
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1596,9 +1538,7 @@ static void test_render_trusted_name_type_not_allowed(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1629,9 +1569,7 @@ static void test_render_trusted_name_unconstrained_mask(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = pubkey;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1660,9 +1598,7 @@ static void test_render_account_resolves_trusted_name(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = mint;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, mint, 32);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1687,9 +1623,7 @@ static void test_render_string_ascii(void) {
     const char *text = "hello";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_STRING_PREFIXED;
-    instr.resolved[0].value = (const uint8_t *) text;
-    instr.resolved[0].value_size = strlen(text);
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1713,9 +1647,7 @@ static void test_render_string_ascii_rejects_nonprintable(void) {
     uint8_t bytes[] = {'h', 'i', 0x01};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_STRING_PREFIXED;
-    instr.resolved[0].value = bytes;
-    instr.resolved[0].value_size = sizeof(bytes);
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, bytes, sizeof(bytes));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1738,9 +1670,7 @@ static void test_render_string_hex(void) {
     uint8_t bytes[] = {0xDE, 0xAD, 0xBE, 0xEF};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_STRING_PREFIXED;
-    instr.resolved[0].value = bytes;
-    instr.resolved[0].value_size = sizeof(bytes);
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, bytes, sizeof(bytes));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1765,9 +1695,7 @@ static void test_render_string_base64(void) {
     const char *text = "Man";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_STRING_PREFIXED;
-    instr.resolved[0].value = (const uint8_t *) text;
-    instr.resolved[0].value_size = strlen(text);
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1791,9 +1719,7 @@ static void test_render_string_base64_padding(void) {
     const char *text = "Ma";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_STRING_PREFIXED;
-    instr.resolved[0].value = (const uint8_t *) text;
-    instr.resolved[0].value_size = strlen(text);
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1821,9 +1747,7 @@ static void test_render_string_slice_source_bounded(void) {
     const char *text = "abcdef";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_STRING_PREFIXED;
-    instr.resolved[0].value = (const uint8_t *) text;
-    instr.resolved[0].value_size = strlen(text);
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1853,9 +1777,7 @@ static void test_render_string_slice_formatted_sized_reversed(void) {
     uint8_t bytes[] = {0xDE, 0xAD, 0xBE, 0xEF};  // hex "deadbeef", last 4 chars "beef"
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_STRING_PREFIXED;
-    instr.resolved[0].value = bytes;
-    instr.resolved[0].value_size = sizeof(bytes);
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, bytes, sizeof(bytes));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1874,18 +1796,21 @@ static void run_raw_leaf(uint8_t kind,
                          cs_instruction_result_t *instr,
                          cs_instruction_template_t *template) {
     // Backing for the caller's result; one such result is live at a time.
-    static idl_resolved_leaf_t resolved[TEST_RENDER_MAX_FIELDS];
+    static idl_resolved_slot_t resolved[TEST_RENDER_MAX_FIELDS];
+    static idl_resolved_leaf_t leaves[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES];
     static const uint8_t *field_mint[TEST_RENDER_MAX_FIELDS];
     init_argument_template(template, "Raw", CS_PARAM_TYPE_RAW);
     memset(instr, 0, sizeof(*instr));
     memset(resolved, 0, sizeof(resolved));
+    memset(leaves, 0, sizeof(leaves));
     memset(field_mint, 0, sizeof(field_mint));
+    for (size_t slot_i = 0; slot_i < TEST_RENDER_MAX_FIELDS; slot_i++) {
+        resolved[slot_i].values = leaves[slot_i];
+    }
     instr->resolved = resolved;
     instr->field_mint = field_mint;
     instr->template = template;
-    instr->resolved[0].kind = kind;
-    instr->resolved[0].value = value;
-    instr->resolved[0].value_size = value_size;
+    set_field_value(&instr->resolved[0], kind, value, value_size);
     instr->resolved_count = 1;
 }
 
@@ -2122,9 +2047,7 @@ static void test_override_account_address(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = field_account;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, field_account, 32);
     instr.resolved_count = 1;
 
     cs_resolved_port_t resolved_ports[1];
@@ -2173,9 +2096,7 @@ static void test_override_account_no_match(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = field_account;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, field_account, 32);
     instr.resolved_count = 1;
 
     cs_resolved_port_t resolved_ports[1];
@@ -2228,9 +2149,7 @@ static void test_override_amount_argument_path(void) {
     uint8_t port_amount[] = {0xFA, 0x00, 0x00, 0x00};   // 250
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = field_amount;
-    instr.resolved[0].value_size = sizeof(field_amount);
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, field_amount, sizeof(field_amount));
     instr.resolved_count = 1;
 
     cs_resolved_port_t resolved_ports[1];
@@ -2285,9 +2204,7 @@ static void test_override_token_mint(void) {
     uint8_t value[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
     instr.field_mint[0] = field_mint;
 
@@ -2334,9 +2251,7 @@ static void test_override_identity_when_value_matches(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = account;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, account, 32);
     instr.resolved_count = 1;
 
     cs_resolved_port_t resolved_ports[1];
@@ -2391,9 +2306,7 @@ static void test_override_output_port_wins(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = field_account;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, field_account, 32);
     instr.resolved_count = 1;
 
     cs_resolved_port_t resolved_ports[2];
@@ -2447,9 +2360,7 @@ static void test_override_output_port_wins_output_streamed_first(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = input_account;
-    instr.resolved[0].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, input_account, 32);
     instr.resolved_count = 1;
 
     cs_resolved_port_t resolved_ports[2];
@@ -2506,9 +2417,7 @@ static void test_override_token_mint_no_match(void) {
     uint8_t value[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 8;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
     instr.field_mint[0] = field_mint;
 
@@ -2561,9 +2470,7 @@ static void test_override_amount_on_token_amount_field(void) {
     uint8_t port_amount[] = {0x00, 0x94, 0x35, 0x77, 0x00, 0x00, 0x00, 0x00};   // 2 SOL
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U64;
-    instr.resolved[0].value = field_amount;
-    instr.resolved[0].value_size = sizeof(field_amount);
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
     instr.resolved_count = 1;
 
     cs_resolved_port_t resolved_ports[1];
@@ -2622,12 +2529,8 @@ static void test_override_multi_field_isolation(void) {
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[0].value = raw_one;
-    instr.resolved[0].value_size = 32;
-    instr.resolved[1].kind = IDL_KIND_PUBKEY_32;
-    instr.resolved[1].value = raw_two;
-    instr.resolved[1].value_size = 32;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, raw_one, 32);
+    set_field_value(&instr.resolved[1], IDL_KIND_PUBKEY_32, raw_two, 32);
     instr.resolved_count = 2;
 
     cs_resolved_port_t resolved_ports[2];
@@ -2669,9 +2572,7 @@ static void test_multi_instruction_flat_layout(void) {
     uint8_t value_a[] = {0x64, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr_a);
     instr_a.template = &template_a;
-    instr_a.resolved[0].kind = IDL_KIND_U32;
-    instr_a.resolved[0].value = value_a;
-    instr_a.resolved[0].value_size = 4;
+    set_field_value(&instr_a.resolved[0], IDL_KIND_U32, value_a, 4);
     instr_a.resolved_count = 1;
 
     // Instruction B: non-native program with a program name, one field.
@@ -2686,9 +2587,7 @@ static void test_multi_instruction_flat_layout(void) {
     uint8_t value_b[] = {0xE8, 0x03, 0x00, 0x00};
     RENDER_TEST_RESULT(instr_b);
     instr_b.template = &template_b;
-    instr_b.resolved[0].kind = IDL_KIND_U32;
-    instr_b.resolved[0].value = value_b;
-    instr_b.resolved[0].value_size = 4;
+    set_field_value(&instr_b.resolved[0], IDL_KIND_U32, value_b, 4);
     instr_b.resolved_count = 1;
 
     cs_instruction_result_t instructions[2] = {instr_a, instr_b};
@@ -2758,9 +2657,7 @@ static void test_multi_instruction_flat_layout_with_fees(void) {
     uint8_t value_a[] = {0x01, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr_a);
     instr_a.template = &template_a;
-    instr_a.resolved[0].kind = IDL_KIND_U32;
-    instr_a.resolved[0].value = value_a;
-    instr_a.resolved[0].value_size = 4;
+    set_field_value(&instr_a.resolved[0], IDL_KIND_U32, value_a, 4);
     instr_a.resolved_count = 1;
 
     RENDER_TEST_TEMPLATE(template_b);
@@ -2772,9 +2669,7 @@ static void test_multi_instruction_flat_layout_with_fees(void) {
     uint8_t value_b[] = {0x02, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr_b);
     instr_b.template = &template_b;
-    instr_b.resolved[0].kind = IDL_KIND_U32;
-    instr_b.resolved[0].value = value_b;
-    instr_b.resolved[0].value_size = 4;
+    set_field_value(&instr_b.resolved[0], IDL_KIND_U32, value_b, 4);
     instr_b.resolved_count = 1;
 
     cs_instruction_result_t instructions[2] = {instr_a, instr_b};
@@ -2825,9 +2720,7 @@ static void test_single_instruction_with_fees_no_separators(void) {
     uint8_t value[] = {0x01, 0x00, 0x00, 0x00};
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    instr.resolved[0].kind = IDL_KIND_U32;
-    instr.resolved[0].value = value;
-    instr.resolved[0].value_size = 4;
+    set_field_value(&instr.resolved[0], IDL_KIND_U32, value, 4);
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -2849,9 +2742,227 @@ static void test_single_instruction_with_fees_no_separators(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// =============================================================================
+// Iteration groups
+// =============================================================================
+
+// Two display fields over one array of structs: `recipients.*.to` and `recipients.*.amount`,
+// packed as step_count=3 || struct field 0 || 0xFFFF || struct field n.
+static void init_iterating_template(cs_instruction_template_t *template,
+                                    uint8_t *path_first,
+                                    uint8_t *path_second) {
+    static cs_display_field_t fields[TEST_RENDER_MAX_FIELDS];
+    memset(template, 0, sizeof(*template));
+    memset(fields, 0, sizeof(fields));
+    template->display_fields = fields;
+    template->operation_type = "Transfer";
+    template->display_fields[0].name = "Recipient";
+    template->display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template->display_fields[0].argument.param_type = CS_PARAM_TYPE_RAW;
+    template->display_fields[0].argument.path = path_first;
+    template->display_fields[0].argument.path_size = 5;
+    template->display_fields[1].name = "Amount";
+    template->display_fields[1].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template->display_fields[1].argument.param_type = CS_PARAM_TYPE_RAW;
+    template->display_fields[1].argument.path = path_second;
+    template->display_fields[1].argument.path_size = 5;
+    template->display_field_count = 2;
+}
+
+// Mark a slot as one that walked an array, three steps deep with the wildcard second.
+static void mark_iterating_slot(idl_resolved_slot_t *slot) {
+    slot->key_width = 1;
+    slot->group_prefix_size = 3;
+    slot->group_step_count = 2;
+}
+
+static void test_render_array_numbers_each_instance(void) {
+    printf("  test_render_array_numbers_each_instance\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    uint8_t path_first[] = {3, 0x00, 0xFF, 0xFF, 0x00};
+    uint8_t path_second[] = {3, 0x00, 0xFF, 0xFF, 0x01};
+    cs_instruction_template_t template;
+    init_iterating_template(&template, path_first, path_second);
+    template.display_field_count = 1;
+
+    uint8_t first = 7;
+    uint8_t second = 9;
+    uint8_t third = 11;
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &first, 1, 0);
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &second, 1, 1);
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &third, 1, 2);
+    mark_iterating_slot(&instr.resolved[0]);
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    // The intent line plus one line per element.
+    assert(cs_display_renderer_flat_count() == 4);
+    assert_string_equal(get_flat(1)->title, "Recipient (1/3)");
+    assert_string_equal(get_flat(1)->value, "7");
+    assert_string_equal(get_flat(2)->title, "Recipient (2/3)");
+    assert_string_equal(get_flat(2)->value, "9");
+    assert_string_equal(get_flat(3)->title, "Recipient (3/3)");
+    assert_string_equal(get_flat(3)->value, "11");
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+static void test_render_iteration_group_is_element_by_element(void) {
+    printf("  test_render_iteration_group_is_element_by_element\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    uint8_t path_first[] = {3, 0x00, 0xFF, 0xFF, 0x00};
+    uint8_t path_second[] = {3, 0x00, 0xFF, 0xFF, 0x01};
+    cs_instruction_template_t template;
+    init_iterating_template(&template, path_first, path_second);
+
+    uint8_t to_first = 1;
+    uint8_t to_second = 2;
+    uint8_t amount_first = 30;
+    uint8_t amount_second = 40;
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &to_first, 1, 0);
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &to_second, 1, 1);
+    mark_iterating_slot(&instr.resolved[0]);
+    add_field_instance(&instr.resolved[1], IDL_KIND_U8, &amount_first, 1, 0);
+    add_field_instance(&instr.resolved[1], IDL_KIND_U8, &amount_second, 1, 1);
+    mark_iterating_slot(&instr.resolved[1]);
+    instr.resolved_count = 2;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(cs_display_renderer_flat_count() == 5);
+    // Both fields of element 1, then both fields of element 2, so one element reads as one
+    // record instead of as two lists the reviewer has to align.
+    assert_string_equal(get_flat(1)->title, "Recipient (1/2)");
+    assert_string_equal(get_flat(1)->value, "1");
+    assert_string_equal(get_flat(2)->title, "Amount (1/2)");
+    assert_string_equal(get_flat(2)->value, "30");
+    assert_string_equal(get_flat(3)->title, "Recipient (2/2)");
+    assert_string_equal(get_flat(3)->value, "2");
+    assert_string_equal(get_flat(4)->title, "Amount (2/2)");
+    assert_string_equal(get_flat(4)->value, "40");
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+static void test_render_member_absent_from_one_element_keeps_its_ordinal(void) {
+    printf("  test_render_member_absent_from_one_element_keeps_its_ordinal\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    uint8_t path_first[] = {3, 0x00, 0xFF, 0xFF, 0x00};
+    uint8_t path_second[] = {3, 0x00, 0xFF, 0xFF, 0x01};
+    cs_instruction_template_t template;
+    init_iterating_template(&template, path_first, path_second);
+    template.display_fields[1].name = "Tip";
+
+    uint8_t to_first = 1;
+    uint8_t to_second = 2;
+    uint8_t tip = 7;
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &to_first, 1, 0);
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &to_second, 1, 1);
+    mark_iterating_slot(&instr.resolved[0]);
+    // Only the second recipient tips, so its tip must read as the second element's.
+    add_field_instance(&instr.resolved[1], IDL_KIND_U8, &tip, 1, 1);
+    mark_iterating_slot(&instr.resolved[1]);
+    instr.resolved_count = 2;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(cs_display_renderer_flat_count() == 4);
+    assert_string_equal(get_flat(1)->title, "Recipient (1/2)");
+    assert_string_equal(get_flat(2)->title, "Recipient (2/2)");
+    assert_string_equal(get_flat(3)->title, "Tip (2/2)");
+    assert_string_equal(get_flat(3)->value, "7");
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+static void test_render_single_instance_carries_no_ordinal(void) {
+    printf("  test_render_single_instance_carries_no_ordinal\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    uint8_t path_first[] = {3, 0x00, 0xFF, 0xFF, 0x00};
+    uint8_t path_second[] = {3, 0x00, 0xFF, 0xFF, 0x01};
+    cs_instruction_template_t template;
+    init_iterating_template(&template, path_first, path_second);
+    template.display_field_count = 1;
+
+    uint8_t only = 5;
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &only, 1, 0);
+    mark_iterating_slot(&instr.resolved[0]);
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(cs_display_renderer_flat_count() == 2);
+    assert_string_equal(get_flat(1)->title, "Recipient");
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+static void test_render_two_arrays_do_not_group(void) {
+    printf("  test_render_two_arrays_do_not_group\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    // The two paths walk different arrays: their prefixes differ at the first step.
+    uint8_t path_first[] = {3, 0x00, 0xFF, 0xFF, 0x00};
+    uint8_t path_second[] = {3, 0x01, 0xFF, 0xFF, 0x00};
+    cs_instruction_template_t template;
+    init_iterating_template(&template, path_first, path_second);
+    template.display_fields[1].name = "Fee";
+
+    uint8_t first = 1;
+    uint8_t second = 2;
+    uint8_t fee = 3;
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &first, 1, 0);
+    add_field_instance(&instr.resolved[0], IDL_KIND_U8, &second, 1, 1);
+    mark_iterating_slot(&instr.resolved[0]);
+    add_field_instance(&instr.resolved[1], IDL_KIND_U8, &fee, 1, 0);
+    mark_iterating_slot(&instr.resolved[1]);
+    instr.resolved_count = 2;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(cs_display_renderer_flat_count() == 4);
+    // Element 1 of one array says nothing about element 1 of the other, so the two render
+    // as their own groups and the lone fee keeps no ordinal.
+    assert_string_equal(get_flat(1)->title, "Recipient (1/2)");
+    assert_string_equal(get_flat(2)->title, "Recipient (2/2)");
+    assert_string_equal(get_flat(3)->title, "Fee");
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 int main(void) {
     printf("cs_display_renderer_test\n");
     test_initial_state();
+    test_render_array_numbers_each_instance();
+    test_render_iteration_group_is_element_by_element();
+    test_render_member_absent_from_one_element_keeps_its_ordinal();
+    test_render_single_instance_carries_no_ordinal();
+    test_render_two_arrays_do_not_group();
     test_render_u64_leaf();
     test_render_u32_high_bit_leaf();
     test_render_bool_leaf();

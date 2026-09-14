@@ -89,6 +89,7 @@ IDL_KIND_PUBKEY_32 = 0x11
 IDL_KIND_BYTES_FIXED = 0x12
 IDL_KIND_STRING_PREFIXED = 0x14
 IDL_KIND_STRUCT = 0x20
+IDL_KIND_OPTION_DYNAMIC = 0x22
 IDL_KIND_ARRAY_PREFIXED = 0x26
 SUBSTRUCTURE_TYPE_DISPLAY_FIELD = 0x00
 SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT = 0x01
@@ -2734,6 +2735,146 @@ def test_bridge_with_account_path_field(backend, sol, scenario_navigator, root_p
     _wipe_session(sol)
 
 
+# ── ITERATE-ALL OVER A HOST-COUNTED ARRAY ────────────────────────────────────
+
+# Same discriminator and program as the bridge fixtures, with an argument struct of
+# {BYTES_FIXED(1), Vec<{u8 to, u8 amount}>} so the element count comes from the data.
+#   [0] STRUCT(0x20) field_count=2 refs=[1,2]
+#   [1] BYTES_FIXED(0x12) fixed_size=1   (consumes the discriminator)
+#   [2] ARRAY_PREFIXED(0x26) len_kind=U32 ref=3
+#   [3] STRUCT(0x20) field_count=2 refs=[4,4]
+#   [4] U8(0x01)
+BRIDGE_ITER_POOL = bytes([
+    5,
+    IDL_KIND_STRUCT, 2, 1, 2,
+    IDL_KIND_BYTES_FIXED, 0x00, 0x01,
+    IDL_KIND_ARRAY_PREFIXED, IDL_KIND_U32, 3,
+    IDL_KIND_STRUCT, 2, 4, 4,
+    IDL_KIND_U8,
+])
+
+# Struct steps are one byte, array steps two: 0xFFFF addresses every element.
+BRIDGE_PATH_ITER_TO = b'\x03\x01\xff\xff\x00'
+BRIDGE_PATH_ITER_AMOUNT = b'\x03\x01\xff\xff\x01'
+BRIDGE_PATH_ELEMENT_ZERO_TO = b'\x03\x01\x00\x00\x00'
+
+
+def _bridge_iter_instruction_data(recipients) -> bytes:
+    """Discriminator, element count, then one (to, amount) pair per recipient."""
+    data = BRIDGE_DISCRIMINATOR + struct.pack("<I", len(recipients))
+    for to, amount in recipients:
+        data += bytes([to, amount])
+    return data
+
+
+def _stream_iter_session(sol, recipients):
+    """Stream one session whose descriptor displays every element of the array."""
+    message = _craft_single_instruction_message(sol,
+                                                BRIDGE_PROGRAM_ID,
+                                                _bridge_iter_instruction_data(recipients))
+    _begin_session(sol, message)
+
+    to_field = _build_display_field_named(BRIDGE_PATH_ITER_TO, "Recipient")
+    amount_field = _build_display_field_named(BRIDGE_PATH_ITER_AMOUNT, "Amount")
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(to_field, amount_field),
+        idl_type_pool=BRIDGE_ITER_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, to_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field)
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+
+
+def test_bridge_iterates_every_array_element(backend, sol, scenario_navigator, root_pytest_dir):
+    """Two display fields over one array render one record per element, each numbered."""
+    _stream_iter_session(sol, [(1, 30), (2, 40)])
+
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_bridge_iterates_an_appended_array_element(backend, sol, scenario_navigator,
+                                                   root_pytest_dir):
+    """The same signed descriptor covers a third recipient the host appended: the review
+    shows it instead of signing it unseen."""
+    _stream_iter_session(sol, [(1, 30), (2, 40), (3, 50)])
+
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_bridge_empty_array_displays_no_element(backend, sol, scenario_navigator,
+                                                root_pytest_dir):
+    """An array the transaction states is empty is an absence, not a disagreement: the
+    fields are left out and the rest of the review still signs."""
+    _stream_iter_session(sol, [])
+
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_substructure_element_index_under_host_counted_array_rejected(backend, sol):
+    """The transaction picks the element count, so a path authored against element 0 says
+    nothing about how many elements the host sends. The descriptor is refused at ingest."""
+    message = _craft_single_instruction_message(
+        sol, BRIDGE_PROGRAM_ID, _bridge_iter_instruction_data([(1, 30), (2, 40)]))
+    _begin_session(sol, message)
+
+    field = _build_display_field_named(BRIDGE_PATH_ELEMENT_ZERO_TO, "Recipient")
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(field),
+        idl_type_pool=BRIDGE_ITER_POOL,
+        idl_root_type=0,
+    )
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
+def test_substructure_path_ending_on_a_container_rejected(backend, sol):
+    """A path stopping on the array names no value at all, so the device refuses the
+    descriptor rather than accept a field it could only drop."""
+    message = _craft_single_instruction_message(
+        sol, BRIDGE_PROGRAM_ID, _bridge_iter_instruction_data([(1, 30)]))
+    _begin_session(sol, message)
+
+    field = _build_display_field_named(b'\x01\x01', "Recipients")
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(field),
+        idl_type_pool=BRIDGE_ITER_POOL,
+        idl_root_type=0,
+    )
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
 def test_bridge_with_constant_field(backend, sol, scenario_navigator, root_pytest_dir):
     """An instruction with an ARGUMENT_PATH and a CONSTANT display field.
     The CONSTANT field carries a u32 value (99) embedded in the descriptor,
@@ -4898,10 +5039,11 @@ def test_cs_amount_account_path_source_rejected(backend, sol):
     _wipe_session(sol)
 
 
-def test_cs_amount_path_to_pubkey_leaf_refused(backend, sol):
+def test_cs_amount_path_to_pubkey_leaf_unresolves_the_port(backend, sol, scenario_navigator,
+                                                           root_pytest_dir):
     """A port amount whose ARGUMENT_PATH reaches a public-key leaf yields bytes no
-    comparison can read. The width only becomes known once the path is resolved against
-    the type pool, so this is caught at finalize rather than at ingest."""
+    comparison can read. The device holds no figure and no bound, so the port carries no
+    leg and pins its instruction to the review instead of being read as a zero."""
     message = _craft_single_instruction_message(
         sol, TYPED_PROGRAM_ID,
         _typed_instruction_data(b'\x11' * 32, 5_000_000, 7, b"hi"))
@@ -4914,9 +5056,12 @@ def test_cs_amount_path_to_pubkey_leaf_refused(backend, sol):
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
 
-    with pytest.raises(ExceptionRAPDU) as exc_info:
-        sol.finalize_generic_clear_signing()
-    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+
+    assert sol.get_async_response().status == 0x9000
     _wipe_session(sol)
 
 
@@ -5437,10 +5582,52 @@ def test_cs_trusted_name_at_sdk_maximum_renders(backend, sol, scenario_navigator
     _wipe_session(sol)
 
 
-def test_cs_unresolved_display_field_omitted(backend, sol):
-    """A declared field whose ARGUMENT_PATH reaches no leaf is left out of the review while
-    the rest of the instruction still renders. Curated IDLs routinely declare fields behind
-    an OPTION, so an instance that omits the option must still be signable."""
+# Same shape as BRIDGE_POOL with the trailing u64 wrapped in an option, so the transaction
+# itself states whether the value is there.
+#   [0] STRUCT(0x20) field_count=3 refs=[1,2,3]
+#   [1] BYTES_FIXED(0x12) fixed_size=1   (consumes the discriminator)
+#   [2] U32(0x03)
+#   [3] OPTION_DYNAMIC(0x22) flag_kind=U8 ref=4
+#   [4] U64(0x04)
+BRIDGE_OPTION_POOL = bytes([
+    5,
+    IDL_KIND_STRUCT, 3, 1, 2, 3,
+    IDL_KIND_BYTES_FIXED, 0x00, 0x01,
+    IDL_KIND_U32,
+    IDL_KIND_OPTION_DYNAMIC, IDL_KIND_U8, 4,
+    IDL_KIND_U64,
+])
+
+# The option's inner value: struct field 2, then the option's only child.
+BRIDGE_PATH_OPTION_INNER = b'\x02\x02\x00'
+
+
+def test_cs_absent_display_field_omitted(backend, sol):
+    """A field behind an option the instance omits is an absence the transaction stated: the
+    field is left out of the review and the rest of the instruction still signs."""
+    message = _craft_single_instruction_message(
+        sol, BRIDGE_PROGRAM_ID, BRIDGE_DISCRIMINATOR + struct.pack("<I", 42) + b'\x00')
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_OPTION_INNER)
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=BRIDGE_OPTION_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_substructure_step_out_of_range_rejected(backend, sol):
+    """A step naming a struct field the root does not have can resolve for no instruction
+    data at all, so the descriptor is refused when it is ingested."""
     message = _craft_single_instruction_message(
         sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000))
     _begin_session(sol, message)
@@ -5456,7 +5643,8 @@ def test_cs_unresolved_display_field_omitted(backend, sol):
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
-    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
-    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
     _wipe_session(sol)

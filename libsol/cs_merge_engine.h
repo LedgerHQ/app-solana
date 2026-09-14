@@ -72,6 +72,10 @@ typedef struct cs_resolved_port_s {
     const uint8_t *amount_le;  // little-endian amount bytes, or NULL
     size_t amount_size;
     uint8_t amount_leaf_kind;  // IDL kind of the amount leaf
+    // The port's own AMOUNT_VALUE yielded no figure the device can read: its ARGUMENT_PATH
+    // came back absent, or the leaf it reached is not an integer the decoders take. The
+    // Annotate stage turns this into an unresolved port unless a predicate said no first.
+    bool amount_unread;
     // A BALANCE amount the engine could not tie to a known balance: the device does
     // not know how much this leg moves. Set by the merge engine's balance pass, for
     // NUMERIC ports always false. A symbolic leg may only be collapsed under the
@@ -95,6 +99,9 @@ typedef struct cs_resolved_reset_s {
     const uint8_t *amount_le;  // little-endian amount bytes, or NULL
     size_t amount_size;
     uint8_t amount_leaf_kind;
+    // The substructure carried a RESET_VALUE and the device could not read it. Such a reset
+    // establishes nothing, which is not the implicit zero of one that carries no value.
+    bool value_unread;
 } cs_resolved_reset_t;
 
 // Per-instruction walk result: the template that matched and the resolved
@@ -119,7 +126,7 @@ typedef struct cs_instruction_result_s {
     // address appears outside the current instruction even when no port declares it.
     const uint8_t **accounts;  // heap, owned by the finalize walk
     size_t account_count;
-    idl_resolved_leaf_t *resolved;  // heap, sized to resolved_count; owned by the finalize walk
+    idl_resolved_slot_t *resolved;  // heap, sized to resolved_count; owned by the finalize walk
     size_t resolved_count;
     // Per display-field resolved mint pubkey, heap array sized to resolved_count,
     // indexed like `resolved`. Non-NULL entry only for TOKEN_AMOUNT fields whose

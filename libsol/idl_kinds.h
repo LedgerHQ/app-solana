@@ -70,6 +70,34 @@ enum idl_encoding {
 // Byte width of an unsigned-integer IDL kind. Returns 0, -1 when the kind is not one.
 int idl_unsigned_kind_width(uint8_t kind, size_t *out_width);
 
+// --- Argument-path step properties -------------------------------------------
+//
+// An argument-path step carries no length tag: its width comes from the kind of the parent
+// it steps through. These lookups are the single place that states the step table of
+// spec/device/idl_descriptor.md, so the walker and the path checker cannot read one path
+// differently.
+
+#include <stdbool.h>
+
+// Byte width of one argument-path step under `parent_kind`. `disc_kind` is read for an
+// ENUM parent only and ignored otherwise. Returns 0 for a parent kind that contributes no
+// step, and for an ENUM whose discriminator kind cannot carry one.
+size_t idl_kind_step_width(uint8_t parent_kind, uint8_t disc_kind);
+
+// Whether the walk emits a value for `kind`, which is what an argument path must end on.
+bool idl_kind_emits_value(uint8_t kind);
+
+// Whether a container of `kind` decides for itself how much it holds, so a path below one
+// that reached no leaf is an absence rather than a descriptor/data disagreement.
+bool idl_kind_decides_own_contents(uint8_t kind);
+
+// Whether the element count of an array of `kind` comes from the transaction rather than
+// from the descriptor.
+bool idl_kind_is_host_counted_array(uint8_t kind);
+
+// Whether `kind` is one of the three array kinds.
+bool idl_kind_is_array(uint8_t kind);
+
 // The unsigned-integer IDL kind occupying a given byte width, for a number carried
 // without a kind of its own. Returns 0, -1 when no kind has that width.
 int idl_unsigned_kind_for_width(size_t width, uint8_t *out_kind);

@@ -1547,28 +1547,54 @@ static size_t field_render_capacity(const cs_display_field_t *field,
 }
 
 // Write the field's label: the descriptor's NAME, or a positional fallback when it carries
-// none. Returns 0 on success, -1 when the label cannot be allocated.
+// none, followed by the instance ordinal when the field walks an array of several elements.
+// Returns 0 on success, -1 when the label cannot be allocated.
 static int render_field_title(cs_rendered_field_t *rendered,
                               const cs_display_field_t *field,
-                              size_t field_index) {
-    if (field->name != NULL && field->name[0] != '\0') {
-        rendered->title = duplicate_string(field->name);
-    } else {
-        char fallback[sizeof("Field ") + CS_UINT64_TEXT_SIZE];
+                              size_t field_index,
+                              size_t ordinal,
+                              size_t instance_count) {
+    char fallback[sizeof("Field ") + CS_UINT64_TEXT_SIZE];
+    const char *label = field->name;
+    if (label == NULL || label[0] == '\0') {
         snprintf(fallback, sizeof(fallback), "Field %u", (unsigned) (field_index + 1));
-        rendered->title = duplicate_string(fallback);
+        label = fallback;
+    }
+    if (instance_count > 1) {
+        // Which element the value came from, so five recipients read as five rather than as
+        // a list the reviewer has to count. A lone instance carries no ordinal, which would
+        // only be noise to read past.
+        size_t capacity = strlen(label) + sizeof(" (/)") + 2 * CS_UINT64_TEXT_SIZE;
+        if (!APP_MEM_CALLOC((void **) &rendered->title, capacity)) {
+            PRINTF("render_field_title: numbered title allocation failed field=%u\n",
+                   (unsigned) field_index);
+            return -1;
+        }
+        snprintf(rendered->title,
+                 capacity,
+                 "%s (%u/%u)",
+                 label,
+                 (unsigned) (ordinal + 1),
+                 (unsigned) instance_count);
+    } else {
+        rendered->title = duplicate_string(label);
     }
     if (rendered->title == NULL) {
         PRINTF("render_field_title: title allocation failed field=%u\n", (unsigned) field_index);
         return -1;
     }
+    PRINTF("render_field_title: field=%u titled\n", (unsigned) field_index);
     return 0;
 }
 
-// Render one resolved field into the instruction's field list.
+// Render one resolved value of one field into the instruction's field list, labelled with
+// the instance it belongs to. Returns 0, -1 on error.
 static int render_field(cs_display_instruction_t *display_instruction,
                         const cs_instruction_result_t *instruction,
-                        size_t field_index) {
+                        size_t field_index,
+                        size_t value_index,
+                        size_t ordinal,
+                        size_t instance_count) {
     cs_rendered_field_t *rendered = append_instruction_field(display_instruction);
     if (rendered == NULL) {
         PRINTF("render_field: field append failed field=%u\n", (unsigned) field_index);
@@ -1577,11 +1603,13 @@ static int render_field(cs_display_instruction_t *display_instruction,
 
     if (render_field_title(rendered,
                            &instruction->template->display_fields[field_index],
-                           field_index) != 0) {
+                           field_index,
+                           ordinal,
+                           instance_count) != 0) {
         return -1;
     }
 
-    const idl_resolved_leaf_t *leaf = &instruction->resolved[field_index];
+    const idl_resolved_leaf_t *leaf = &instruction->resolved[field_index].values[value_index];
     const uint8_t *mint = instruction->field_mint[field_index];
     idl_resolved_leaf_t override_leaf;
     apply_port_overrides(instruction,
@@ -1623,6 +1651,215 @@ static int render_field(cs_display_instruction_t *display_instruction,
     return 0;
 }
 
+// Whether `field` walks an array, which is what makes it render one line per element.
+static bool field_iterates(const cs_instruction_result_t *instruction, size_t field) {
+    if (instruction->resolved[field].value_count == 0) {
+        return false;
+    }
+    if (instruction->resolved[field].key_width == 0) {
+        return false;
+    }
+    PRINTF("field_iterates: field=%u walks an array\n", (unsigned) field);
+    return true;
+}
+
+// Whether two fields walk the same array: their paths agree up to and including their last
+// iterate-all step, so one element of that array is one record.
+static bool fields_share_iteration(const cs_instruction_result_t *instruction,
+                                   size_t first,
+                                   size_t second) {
+    if (instruction->resolved[first].group_step_count !=
+            instruction->resolved[second].group_step_count ||
+        instruction->resolved[first].group_prefix_size !=
+            instruction->resolved[second].group_prefix_size) {
+        PRINTF("fields_share_iteration: fields %u and %u iterate at different depths\n",
+               (unsigned) first,
+               (unsigned) second);
+        return false;
+    }
+    // The packed prefix starts after the leading step count, and both paths carry it at the
+    // same widths because both describe a descent through the same pool.
+    if (memcmp(instruction->template->display_fields[first].argument.path + 1,
+               instruction->template->display_fields[second].argument.path + 1,
+               instruction->resolved[first].group_prefix_size) != 0) {
+        PRINTF("fields_share_iteration: fields %u and %u walk different arrays\n",
+               (unsigned) first,
+               (unsigned) second);
+        return false;
+    }
+    return true;
+}
+
+// Extend the run of consecutive fields that walk one array, starting at `first`. A field
+// that resolved no value renders nothing, so it neither joins a run nor ends one.
+static size_t iteration_run_end(const cs_instruction_result_t *instruction, size_t first) {
+    size_t end = first + 1;
+    for (size_t f = first + 1; f < instruction->resolved_count; f++) {
+        if (instruction->resolved[f].value_count == 0) {
+            continue;
+        }
+        if (!field_iterates(instruction, f) || !fields_share_iteration(instruction, first, f)) {
+            break;
+        }
+        end = f + 1;
+    }
+    PRINTF("iteration_run_end: fields %u..%u walk one array\n",
+           (unsigned) first,
+           (unsigned) (end - 1));
+    return end;
+}
+
+// Compare two instance keys of `width` element indexes. Returns -1, 0 or 1, ordering an
+// outer index before an inner one and ascending within either, which is on-wire order.
+static int compare_instance_keys(const uint16_t *left, const uint16_t *right, uint8_t width) {
+    for (uint8_t k = 0; k < width; k++) {
+        if (left[k] < right[k]) {
+            return -1;
+        }
+        if (left[k] > right[k]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Collect, in on-wire order, every element index any field of the run resolved a value for.
+// The union rather than one field's own keys: a member some elements omit must not renumber
+// the record the rest of the run is labelled with. Returns 0, -1 on allocation failure.
+static int collect_run_instances(const cs_instruction_result_t *instruction,
+                                 size_t first,
+                                 size_t run_end,
+                                 uint16_t **out_keys,
+                                 size_t *out_count) {
+    uint8_t width = instruction->resolved[first].key_width;
+    size_t capacity = 0;
+    *out_keys = NULL;
+    *out_count = 0;
+    for (size_t f = first; f < run_end; f++) {
+        for (size_t v = 0; v < instruction->resolved[f].value_count; v++) {
+            const uint16_t *key = &instruction->resolved[f].instance_keys[v * width];
+            size_t position = 0;
+            bool present = false;
+            while (position < *out_count && !present) {
+                int order = compare_instance_keys(&(*out_keys)[position * width], key, width);
+                if (order == 0) {
+                    present = true;
+                } else if (order > 0) {
+                    break;
+                } else {
+                    position++;
+                }
+            }
+            if (present) {
+                continue;
+            }
+            if (*out_count == capacity) {
+                capacity += CS_FIELD_CAP_STEP;
+                uint16_t *grown = APP_MEM_REALLOC(*out_keys, capacity * width * sizeof(uint16_t));
+                if (grown == NULL) {
+                    PRINTF("collect_run_instances: instance list growth failed\n");
+                    return -1;
+                }
+                *out_keys = grown;
+            }
+            // Insertion keeps the list sorted, so the ordinals come out in on-wire order.
+            memmove(&(*out_keys)[(position + 1) * width],
+                    &(*out_keys)[position * width],
+                    (*out_count - position) * width * sizeof(uint16_t));
+            memcpy(&(*out_keys)[position * width], key, width * sizeof(uint16_t));
+            (*out_count)++;
+        }
+    }
+    PRINTF("collect_run_instances: %u instance(s) over fields %u..%u\n",
+           (unsigned) *out_count,
+           (unsigned) first,
+           (unsigned) (run_end - 1));
+    return 0;
+}
+
+// Render one run element by element: every field of element 1, then every field of element
+// 2. Field by field would ask the reviewer to align two lists by counting, and a
+// mis-aligned read is a wrong recipient for an amount. Returns 0, -1 on error.
+static int render_iteration_run(cs_display_instruction_t *display_instruction,
+                                const cs_instruction_result_t *instruction,
+                                size_t first,
+                                size_t run_end,
+                                const uint16_t *keys,
+                                size_t instance_count) {
+    uint8_t width = instruction->resolved[first].key_width;
+    for (size_t ordinal = 0; ordinal < instance_count; ordinal++) {
+        for (size_t f = first; f < run_end; f++) {
+            for (size_t v = 0; v < instruction->resolved[f].value_count; v++) {
+                if (compare_instance_keys(&instruction->resolved[f].instance_keys[v * width],
+                                          &keys[ordinal * width],
+                                          width) != 0) {
+                    continue;
+                }
+                if (render_field(display_instruction,
+                                 instruction,
+                                 f,
+                                 v,
+                                 ordinal,
+                                 instance_count) != 0) {
+                    PRINTF("render_iteration_run: field=%u value=%u render failed\n",
+                           (unsigned) f,
+                           (unsigned) v);
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// Render the fields of one run, releasing the instance list on every exit. Returns 0, -1.
+static int render_run(cs_display_instruction_t *display_instruction,
+                      const cs_instruction_result_t *instruction,
+                      size_t first,
+                      size_t run_end) {
+    uint16_t *keys = NULL;
+    size_t instance_count = 0;
+    int status = collect_run_instances(instruction, first, run_end, &keys, &instance_count);
+    if (status == 0) {
+        status = render_iteration_run(display_instruction,
+                                      instruction,
+                                      first,
+                                      run_end,
+                                      keys,
+                                      instance_count);
+    }
+    APP_MEM_FREE(keys);
+    return status;
+}
+
+// Render every field of one instruction, in declaration order. Returns 0, -1 on error.
+static int render_instruction_fields(cs_display_instruction_t *display_instruction,
+                                     const cs_instruction_result_t *instruction) {
+    size_t field = 0;
+    int status = 0;
+    while (field < instruction->resolved_count && status == 0) {
+        if (instruction->resolved[field].value_count == 0) {
+            // A path that descends through an absent option, an empty array or a variant the
+            // discriminator did not select reaches no leaf. The transaction says the value is
+            // not there, so the field does not exist here and is left out.
+            PRINTF("render_instruction_fields: field=%u absent, not displayed\n",
+                   (unsigned) field);
+            field++;
+        } else if (field_iterates(instruction, field)) {
+            size_t run_end = iteration_run_end(instruction, field);
+            status = render_run(display_instruction, instruction, field, run_end);
+            field = run_end;
+        } else {
+            status = render_field(display_instruction, instruction, field, 0, 0, 1);
+            field++;
+        }
+    }
+    if (status != 0) {
+        PRINTF("render_instruction_fields: field %u render failed\n", (unsigned) field);
+    }
+    return status;
+}
+
 int cs_display_renderer_run(const cs_instruction_result_t *walked_instructions,
                             size_t walked_instructions_count,
                             const bool *survivors) {
@@ -1659,25 +1896,9 @@ int cs_display_renderer_run(const cs_instruction_result_t *walked_instructions,
             return -1;
         }
 
-        for (size_t field = 0; field < walked_instructions[ix].resolved_count; field++) {
-            // A path that descends through an absent OPTION reaches no leaf, which is the
-            // option being absent from this instance rather than anything wrong: the field
-            // does not exist here and is left out. A path that no instance could reach is a
-            // descriptor inconsistent with its own type pool, and belongs to ingest.
-            if (walked_instructions[ix].resolved[field].value == NULL) {
-                PRINTF("cs_display_renderer_run: field=%u of ix=%u absent, not displayed\n",
-                       (unsigned) field,
-                       (unsigned) ix);
-                continue;
-            }
-            if (render_field(display_instruction, &walked_instructions[ix], field) != 0) {
-                PRINTF(
-                    "cs_display_renderer_run: field render failed "
-                    "ix=%u field=%u\n",
-                    (unsigned) ix,
-                    (unsigned) field);
-                return -1;
-            }
+        if (render_instruction_fields(display_instruction, &walked_instructions[ix]) != 0) {
+            PRINTF("cs_display_renderer_run: field render failed ix=%u\n", (unsigned) ix);
+            return -1;
         }
     }
 

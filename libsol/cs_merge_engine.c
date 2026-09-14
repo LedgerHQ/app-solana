@@ -817,6 +817,16 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
                        (int) r);
                 continue;
             }
+            if (walked_instructions[i].resolved_resets[r].value_unread) {
+                // The one input the device failed to obtain must not be replaced by the
+                // implicit zero, which is the strongest claim the substructure can make.
+                // The instruction still ran and wrote the account, so what was known ends.
+                PRINTF("resolve_balance_amounts: instruction %d reset %d value went unread\n",
+                       (int) i,
+                       (int) r);
+                known_balance_forget(scratch, walked_instructions[i].resolved_resets[r].account);
+                continue;
+            }
             const uint8_t *amount_le;
             size_t amount_size;
             uint8_t amount_leaf_kind;
@@ -887,6 +897,13 @@ static void build_safe_accounts(const cs_instruction_result_t *walked_instructio
             if (!reset_is_applicable(&walked_instructions[i].template->account_resets[r],
                                      &walked_instructions[i].resolved_resets[r])) {
                 PRINTF("build_safe_accounts: instruction %d reset %d vouches for nothing\n",
+                       (int) i,
+                       (int) r);
+                continue;
+            }
+            if (walked_instructions[i].resolved_resets[r].value_unread &&
+                !walked_instructions[i].template->account_resets[r].has_scope) {
+                PRINTF("build_safe_accounts: instruction %d reset %d has no figure to stand on\n",
                        (int) i,
                        (int) r);
                 continue;
@@ -1915,9 +1932,11 @@ static bool instruction_has_active_port_on(const cs_instruction_result_t *item,
 static bool instruction_displays_account(const cs_instruction_result_t *item,
                                          const uint8_t *account) {
     for (size_t f = 0; f < item->resolved_count; f++) {
+        // An ACCOUNT_PATH field names one slot of the accounts array, so it holds one value.
         if (item->template->display_fields[f].source == CS_VALUE_SOURCE_ACCOUNT_PATH &&
-            item->resolved[f].value != NULL && item->resolved[f].value_size == PUBKEY_SIZE &&
-            memcmp(item->resolved[f].value, account, PUBKEY_SIZE) == 0) {
+            item->resolved[f].value_count == 1 &&
+            item->resolved[f].values[0].value_size == PUBKEY_SIZE &&
+            memcmp(item->resolved[f].values[0].value, account, PUBKEY_SIZE) == 0) {
             PRINTF("instruction_displays_account: field %d renders the account\n", (int) f);
             return true;
         }
@@ -2475,6 +2494,13 @@ static int annotate_one_port(cs_resolved_port_t *resolved_port,
         }
     }
     if (activation == CS_PORT_ACTIVATION_ACTIVE && saw_unresolved) {
+        activation = CS_PORT_ACTIVATION_UNRESOLVED;
+    }
+    // A predicate that did not hold settles the port on its own: the movement does not
+    // happen, so there is no amount to want. Anything else with an unread amount leaves the
+    // device holding no figure and no bound, which is what unresolved means.
+    if (activation != CS_PORT_ACTIVATION_INACTIVE && resolved_port->amount_unread) {
+        PRINTF("annotate_one_port: the port's own amount went unread\n");
         activation = CS_PORT_ACTIVATION_UNRESOLVED;
     }
     resolved_port->activation = activation;

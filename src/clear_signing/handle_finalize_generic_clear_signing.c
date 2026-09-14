@@ -216,9 +216,42 @@ static int match_set_register(idl_match_path_t *paths,
     }
     paths[*count].path = path;
     paths[*count].path_size = (uint8_t) path_size;
+    // A display field renders one line per element; every other site reads one value and
+    // has nowhere to put a second, so a path iterating into one aborts the walk.
+    paths[*count].allow_iteration = (kind == WALK_SCATTER_DISPLAY_FIELD);
     targets[*count].kind = kind;
     targets[*count].index = index;
     (*count)++;
+    return 0;
+}
+
+// What one use site that reads a single value got back from the walk.
+enum slot_outcome {
+    SLOT_OUTCOME_RESOLVED,   // the walk matched the leaf the path names
+    SLOT_OUTCOME_ABSENT,     // a container the transaction decides said it holds nothing
+    SLOT_OUTCOME_UNREACHED,  // the walk never visited the parent: descriptor and data disagree
+};
+
+// Read one walked slot on behalf of a use site that consumes exactly one value. Returns 0
+// with *outcome set, -1 when the slot holds several values.
+static int single_value_outcome(const idl_resolved_slot_t *slot,
+                                const idl_resolved_leaf_t **leaf,
+                                enum slot_outcome *outcome) {
+    *leaf = NULL;
+    if (slot->value_count > 1) {
+        PRINTF("finalize cs: %d values where one is read\n", (int) slot->value_count);
+        return -1;
+    }
+    if (slot->value_count == 1) {
+        *leaf = &slot->values[0];
+        *outcome = SLOT_OUTCOME_RESOLVED;
+    } else if (slot->parent_visited) {
+        PRINTF("finalize cs: the transaction states this value is not there\n");
+        *outcome = SLOT_OUTCOME_ABSENT;
+    } else {
+        PRINTF("finalize cs: the walk never visited this path's parent\n");
+        *outcome = SLOT_OUTCOME_UNREACHED;
+    }
     return 0;
 }
 
@@ -408,6 +441,25 @@ static int resolve_reset_local(const cs_transaction_t *cs_tx,
     return 0;
 }
 
+// Give one display field the single value its source holds, for a source the walk does not
+// read. Returns 0, -1 when the value list cannot be allocated.
+static int result_field_set_single(cs_instruction_result_t *result,
+                                   size_t field,
+                                   uint8_t kind,
+                                   const uint8_t *value,
+                                   size_t value_size) {
+    if (!APP_MEM_CALLOC((void **) &result->resolved[field].values, sizeof(idl_resolved_leaf_t))) {
+        PRINTF("finalize cs: display field %d value allocation failed\n", (int) field);
+        return -1;
+    }
+    result->resolved[field].values[0].kind = kind;
+    result->resolved[field].values[0].value = value;
+    result->resolved[field].values[0].value_size = value_size;
+    result->resolved[field].value_count = 1;
+    PRINTF("finalize cs: display field %d holds one value of kind %d\n", (int) field, kind);
+    return 0;
+}
+
 // Fill one result slot from one parsed instruction. Returns 0, -1 on error.
 static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   const MessageHeader *header,
@@ -417,7 +469,7 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   cs_instruction_result_t *result,
                                   idl_match_path_t *argument_paths,
                                   walk_scatter_target_t *scatter_targets,
-                                  idl_resolved_leaf_t *walker_results,
+                                  idl_resolved_slot_t *walker_results,
                                   mint_binding_t *bindings,
                                   size_t *binding_count,
                                   cs_owner_binding_t *owner_bindings,
@@ -521,59 +573,100 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         return -1;
     }
 
-    // Scatter each walker result to its recorded destination. Pubkey-resolving
-    // targets must reach a 32-byte publicKey leaf.
+    // Scatter each walker result to its recorded destination. What an absence licenses is
+    // the use site's own answer; a path whose parent the walk never visited refuses the
+    // transaction wherever it sits.
     const uint8_t *owner_walker_pubkey = NULL;
     for (size_t w = 0; w < match_count; w++) {
         size_t index = scatter_targets[w].index;
+        if (scatter_targets[w].kind == WALK_SCATTER_DISPLAY_FIELD) {
+            if (walker_results[w].value_count == 0 && !walker_results[w].parent_visited) {
+                PRINTF("finalize cs: display field %d path is unreached\n", (int) index);
+                return -1;
+            }
+            // The result owns the slot's lists from here, so the scratch must not free them.
+            memcpy(&result->resolved[index], &walker_results[w], sizeof(idl_resolved_slot_t));
+            memset(&walker_results[w], 0, sizeof(idl_resolved_slot_t));
+            continue;
+        }
+
+        const idl_resolved_leaf_t *leaf = NULL;
+        enum slot_outcome outcome;
+        if (single_value_outcome(&walker_results[w], &leaf, &outcome) != 0) {
+            PRINTF("finalize cs: scatter kind %d index %d reads one value\n",
+                   scatter_targets[w].kind,
+                   (int) index);
+            return -1;
+        }
+        if (outcome == SLOT_OUTCOME_UNREACHED) {
+            PRINTF("finalize cs: scatter kind %d index %d path is unreached\n",
+                   scatter_targets[w].kind,
+                   (int) index);
+            return -1;
+        }
+
         switch (scatter_targets[w].kind) {
-            case WALK_SCATTER_DISPLAY_FIELD:
-                result->resolved[index] = walker_results[w];
-                break;
             case WALK_SCATTER_PORT_AMOUNT:
-                if (!amount_leaf_kind_is_readable(walker_results[w].kind)) {
-                    PRINTF("finalize cs: port %d amount path reaches no readable integer\n",
-                           (int) index);
-                    return -1;
+                // An amount the device could not read is not an amount of zero, and the
+                // program is free to read a missing one as the whole balance. The port
+                // states a movement of unknown size, which pins its instruction.
+                if (outcome == SLOT_OUTCOME_ABSENT || !amount_leaf_kind_is_readable(leaf->kind)) {
+                    PRINTF("finalize cs: port %d amount went unread\n", (int) index);
+                    result->resolved_ports[index].amount_unread = true;
+                } else {
+                    result->resolved_ports[index].amount_le = leaf->value;
+                    result->resolved_ports[index].amount_size = leaf->value_size;
+                    result->resolved_ports[index].amount_leaf_kind = leaf->kind;
                 }
-                result->resolved_ports[index].amount_le = walker_results[w].value;
-                result->resolved_ports[index].amount_size = walker_results[w].value_size;
-                result->resolved_ports[index].amount_leaf_kind = walker_results[w].kind;
                 break;
             case WALK_SCATTER_PORT_MINT:
-                if (walker_results[w].kind != IDL_KIND_PUBKEY_32 ||
-                    walker_results[w].value_size != PUBKEY_SIZE) {
+                // The mint stays NULL, which the engine reads as a token identity that
+                // agrees with nothing rather than as one that matches.
+                if (outcome == SLOT_OUTCOME_ABSENT) {
+                    PRINTF("finalize cs: port %d DIRECT mint is absent, identity unknown\n",
+                           (int) index);
+                } else if (leaf->kind != IDL_KIND_PUBKEY_32 || leaf->value_size != PUBKEY_SIZE) {
                     PRINTF("finalize cs: port %d DIRECT mint path is not a pubkey\n", (int) index);
                     return -1;
+                } else {
+                    result->resolved_ports[index].mint = leaf->value;
                 }
-                result->resolved_ports[index].mint = walker_results[w].value;
                 break;
             case WALK_SCATTER_RESET_AMOUNT:
-                if (!amount_leaf_kind_is_readable(walker_results[w].kind)) {
-                    PRINTF("finalize cs: reset %d amount path reaches no readable integer\n",
-                           (int) index);
-                    return -1;
+                // A figure the device failed to obtain is the one input an implicit zero
+                // must not stand in for: that would be the strongest claim the substructure
+                // can make, made on nothing.
+                if (outcome == SLOT_OUTCOME_ABSENT || !amount_leaf_kind_is_readable(leaf->kind)) {
+                    PRINTF("finalize cs: reset %d value went unread\n", (int) index);
+                    result->resolved_resets[index].value_unread = true;
+                } else {
+                    result->resolved_resets[index].amount_le = leaf->value;
+                    result->resolved_resets[index].amount_size = leaf->value_size;
+                    result->resolved_resets[index].amount_leaf_kind = leaf->kind;
+                    result->resolved_resets[index].has_amount = true;
                 }
-                result->resolved_resets[index].amount_le = walker_results[w].value;
-                result->resolved_resets[index].amount_size = walker_results[w].value_size;
-                result->resolved_resets[index].amount_leaf_kind = walker_results[w].kind;
-                result->resolved_resets[index].has_amount = true;
                 break;
             case WALK_SCATTER_HIDE_TARGET:
-                if (walker_results[w].kind != IDL_KIND_PUBKEY_32 ||
-                    walker_results[w].value_size != PUBKEY_SIZE) {
+                // An absent target leaves the rule with nothing to test, and a condition the
+                // device cannot evaluate does not hide the instruction.
+                if (outcome == SLOT_OUTCOME_ABSENT) {
+                    PRINTF("finalize cs: hide rule %d target is absent\n", (int) index);
+                } else if (leaf->kind != IDL_KIND_PUBKEY_32 || leaf->value_size != PUBKEY_SIZE) {
                     PRINTF("finalize cs: hide rule %d target path is not a pubkey\n", (int) index);
                     return -1;
+                } else {
+                    result->resolved_hide_rules[index].target = leaf->value;
                 }
-                result->resolved_hide_rules[index].target = walker_results[w].value;
                 break;
             case WALK_SCATTER_OWNER:
-                if (walker_results[w].kind != IDL_KIND_PUBKEY_32 ||
-                    walker_results[w].value_size != PUBKEY_SIZE) {
+                if (outcome == SLOT_OUTCOME_ABSENT) {
+                    PRINTF("finalize cs: owner assoc owner is absent, binding dropped\n");
+                } else if (leaf->kind != IDL_KIND_PUBKEY_32 || leaf->value_size != PUBKEY_SIZE) {
                     PRINTF("finalize cs: owner assoc path is not a pubkey\n");
                     return -1;
+                } else {
+                    owner_walker_pubkey = leaf->value;
                 }
-                owner_walker_pubkey = walker_results[w].value;
                 break;
             default:
                 PRINTF("finalize cs: unknown scatter kind %d\n", scatter_targets[w].kind);
@@ -595,9 +688,9 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
             PRINTF("finalize cs: ACCOUNT_PATH field %d index out of range\n", (int) f);
             return -1;
         }
-        result->resolved[f].kind = IDL_KIND_PUBKEY_32;
-        result->resolved[f].value = pubkey;
-        result->resolved[f].value_size = PUBKEY_SIZE;
+        if (result_field_set_single(result, f, IDL_KIND_PUBKEY_32, pubkey, PUBKEY_SIZE) != 0) {
+            return -1;
+        }
     }
 
     // Resolve CONSTANT fields directly from the template
@@ -605,9 +698,13 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         if (template->display_fields[f].source != CS_VALUE_SOURCE_CONSTANT) {
             continue;
         }
-        result->resolved[f].kind = template->display_fields[f].constant.kind;
-        result->resolved[f].value = template->display_fields[f].constant.data;
-        result->resolved[f].value_size = template->display_fields[f].constant.data_size;
+        if (result_field_set_single(result,
+                                    f,
+                                    template->display_fields[f].constant.kind,
+                                    template->display_fields[f].constant.data,
+                                    template->display_fields[f].constant.data_size) != 0) {
+            return -1;
+        }
     }
 
     // Seed the mint-binding map from this instruction's MINT_ASSOC pair.
@@ -674,14 +771,19 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         }
     }
 
-    // Seed the owner-binding map from this instruction's OWNER_ASSOC pair.
-    if (template->has_owner_assoc) {
+    // Seed the owner-binding map from this instruction's OWNER_ASSOC pair. An owner the
+    // transaction states is not there binds nothing, and the pair is dropped rather than
+    // bound to an address the descriptor never named.
+    bool owner_assoc_bound = template->has_owner_assoc;
+    if (template->has_owner_assoc &&
+        template->owner_assoc_owner.source == CS_VALUE_SOURCE_ARGUMENT_PATH &&
+        owner_walker_pubkey == NULL) {
+        PRINTF("finalize cs: owner assoc owner is absent, no binding\n");
+        owner_assoc_bound = false;
+    }
+    if (owner_assoc_bound) {
         const uint8_t *owner;
         if (template->owner_assoc_owner.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            if (owner_walker_pubkey == NULL) {
-                PRINTF("finalize cs: owner assoc argument path not resolved\n");
-                return -1;
-            }
             owner = owner_walker_pubkey;
         } else {
             owner = resolve_pubkey_value_direct(cs_tx,
@@ -824,7 +926,7 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
                        template->hide_rule_count + 1;
     idl_match_path_t *argument_paths = NULL;
     walk_scatter_target_t *scatter_targets = NULL;
-    idl_resolved_leaf_t *walker_results = NULL;
+    idl_resolved_slot_t *walker_results = NULL;
     int rc = 0;
     if (!APP_MEM_CALLOC((void **) &argument_paths, max_paths * sizeof(*argument_paths)) ||
         !APP_MEM_CALLOC((void **) &scatter_targets, max_paths * sizeof(*scatter_targets)) ||
@@ -850,6 +952,9 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
 
     // Free scratch in reverse order of allocation.
     if (walker_results != NULL) {
+        // Every slot a display field took over was zeroed at the handover, so what is left
+        // here is what no use site kept.
+        idl_walker_free_slots(walker_results, max_paths);
         APP_MEM_FREE_AND_NULL((void **) &walker_results);
     }
     if (scatter_targets != NULL) {
@@ -1174,6 +1279,8 @@ static void free_walked_instructions(cs_instruction_result_t *walked_instruction
             APP_MEM_FREE_AND_NULL((void **) &walked_instructions[i].field_mint);
         }
         if (walked_instructions[i].resolved != NULL) {
+            idl_walker_free_slots(walked_instructions[i].resolved,
+                                  walked_instructions[i].resolved_count);
             APP_MEM_FREE_AND_NULL((void **) &walked_instructions[i].resolved);
         }
     }

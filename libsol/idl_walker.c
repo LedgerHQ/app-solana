@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "idl_walker.h"
+#include "idl_path.h"
 #include "idl_pool.h"
 #include "cs_enum_cache.h"
 #include "util.h"
@@ -56,17 +57,6 @@ static size_t fixed_primitive_width(uint8_t kind) {
         default:
             return 0;
     }
-}
-
-// Byte width of the path step an ENUM contributes, which the spec ties to the
-// discriminator's numeric type rather than to its wire encoding. SHORT_U16 encodes a u16
-// in a variable number of data bytes, so it has no fixed data width but still steps as one.
-// Returns 0 for a kind that cannot discriminate an enum.
-static size_t enum_path_step_width(uint8_t kind) {
-    if (kind == IDL_KIND_SHORT_U16) {
-        return 2;
-    }
-    return fixed_primitive_width(kind);
 }
 
 // Try to determine the static serialized size of pool entry `idx` from the
@@ -298,6 +288,11 @@ typedef struct size_frame_s {
 // linear step keeps the reserved capacity close to the real depth.
 #define IDL_WALK_STACK_STEP 8
 
+// Growth step for a slot's value list. A path that iterates resolves to as many values as
+// the transaction carries elements, so the list grows in small steps until the allocator
+// says no, which is the only ceiling the device has.
+#define IDL_WALK_VALUE_STEP 4
+
 typedef struct walk_ctx_s {
     // Instruction argument bytes under decode, and the current read offset.
     const uint8_t *data;
@@ -322,35 +317,17 @@ typedef struct walk_ctx_s {
     uint8_t *path;  // reusable scratch for the current leaf's packed path
     size_t path_cap;
 
+    uint16_t *key_scratch;  // reusable scratch for one comparison's instance key
+    size_t key_cap;
+
     // Collector I/O: paths to match, the slots filled on a match, and the running
     // count of filled slots, which exceeds the number of matched leaves when several
     // slots name one path.
     const idl_match_path_t *match_paths;
     size_t match_count;
-    idl_resolved_leaf_t *resolved;
+    idl_resolved_slot_t *resolved;
+    size_t *slot_capacity;  // allocated entries per slot, parallel to `resolved`
 } walk_ctx_t;
-
-// Byte width of one argument-path step under a parent of `parent_kind`, or 0
-// for a parent kind that contributes no step (only the synthetic root).
-static size_t step_width(uint8_t parent_kind) {
-    switch (parent_kind) {
-        case IDL_KIND_ARRAY_FIXED:
-        case IDL_KIND_ARRAY_PREFIXED:
-        case IDL_KIND_ARRAY_REMAINDER:
-            return 2;
-        case IDL_KIND_STRUCT:
-        case IDL_KIND_TUPLE:
-        case IDL_KIND_OPTION_DYNAMIC:
-        case IDL_KIND_OPTION_FIXED:
-        case IDL_KIND_OPTION_ZEROABLE:
-        case IDL_KIND_OPTION_REMAINDER:
-        case IDL_KIND_HIDDEN_PREFIX:
-        case IDL_KIND_HIDDEN_SUFFIX:
-            return 1;
-        default:
-            return 0;
-    }
-}
 
 // Select the (pool ref, step value) the current frame descends into for its
 // `child_i`-th child, honoring the per-kind ordering rules from the spec.
@@ -928,7 +905,7 @@ static bool read_short_u16(walk_ctx_t *walk, uint64_t *out) {
         }
     }
     *out = value;
-    PRINTF("idl_walker: read SHORT_U16 value=%d cursor=%d\n", value, walk->cursor);
+    PRINTF("idl_walker: read SHORT_U16 value=%llu cursor=%d\n", value, walk->cursor);
     return true;
 }
 // Read a little-endian unsigned integer of the given primitive `kind` (or a
@@ -953,7 +930,7 @@ static bool read_uint_le(walk_ctx_t *walk, uint8_t kind, uint64_t *out) {
     }
     walk->cursor += width;
     *out = value;
-    PRINTF("idl_walker: read uint kind=0x%02x width=%d value=%d cursor=%d\n",
+    PRINTF("idl_walker: read uint kind=0x%02x width=%d value=%llu cursor=%d\n",
            kind,
            width,
            value,
@@ -1009,41 +986,241 @@ static int build_path(walk_ctx_t *walk, size_t *out_len) {
     return 0;
 }
 
+// How a requested path relates to the node the walk is standing on.
+enum path_relation {
+    PATH_RELATION_OTHER = 0,  // the request names something else
+    PATH_RELATION_NODE,       // the request names this node
+    PATH_RELATION_BELOW,      // the request names something under this node
+};
+
+// What comparing a request against the descent produced: the element indexes the walk
+// substituted for the request's iterate-all steps, and the packed extent of the request up
+// to and including the last of them.
+typedef struct path_match_s {
+    uint16_t *keys;  // walk->key_scratch, holding key_count entries
+    uint8_t key_count;
+    uint8_t group_prefix_size;
+    uint8_t group_step_count;
+} path_match_t;
+
+// Make room for one element index per frame below the root.
+static int ensure_key_capacity(walk_ctx_t *walk) {
+    if (walk->key_cap >= walk->stack_len) {
+        return 0;
+    }
+    uint16_t *grown = APP_MEM_REALLOC(walk->key_scratch, walk->stack_len * sizeof(uint16_t));
+    if (grown == NULL) {
+        PRINTF("idl_walker: instance key scratch growth failed\n");
+        return -1;
+    }
+    walk->key_scratch = grown;
+    walk->key_cap = walk->stack_len;
+    PRINTF("idl_walker: instance key scratch now holds %d entries\n", (int) walk->key_cap);
+    return 0;
+}
+
+// Compare the request of `slot` against the frames the walk is standing on, one step at a
+// time at the width each parent kind implies. Returns 0 with *relation set, or -1 on a
+// request the walk must refuse rather than read past.
+static int compare_path(walk_ctx_t *walk,
+                        size_t slot,
+                        path_match_t *match,
+                        enum path_relation *relation) {
+    *relation = PATH_RELATION_OTHER;
+    match->key_count = 0;
+    match->group_prefix_size = 0;
+    match->group_step_count = 0;
+    // An empty path names no leaf, so it matches nothing and its slot stays empty, which
+    // the use site reading it treats as a path whose parent was never visited.
+    if (walk->match_paths[slot].path_size == 0) {
+        PRINTF("idl_walker: slot %d carries an empty path\n", (int) slot);
+        return 0;
+    }
+    size_t depth = walk->stack_len - 1;
+    if (walk->match_paths[slot].path[0] < depth) {
+        return 0;
+    }
+
+    size_t offset = 1;
+    for (size_t i = 1; i < walk->stack_len; i++) {
+        size_t width = walk->stack[i].step_bytes;
+        if (width == 0) {
+            PRINTF("idl_walker: frame at depth %d has no step width\n", (int) i);
+            return -1;
+        }
+        if (offset + width > walk->match_paths[slot].path_size) {
+            PRINTF("idl_walker: slot %d path ends inside step %d\n", (int) slot, (int) i);
+            return -1;
+        }
+        // An ENUM steps at its discriminator's width, up to eight bytes, so the request is
+        // read at full width and compared as such rather than narrowed into the frame's.
+        uint64_t requested = 0;
+        for (size_t byte_i = 0; byte_i < width; byte_i++) {
+            requested = (requested << 8) | walk->match_paths[slot].path[offset + byte_i];
+        }
+        offset += width;
+
+        if (requested == IDL_PATH_ITERATE_ALL && idl_kind_is_array(walk->stack[i].parent_kind)) {
+            // The element index the descent is at is what the wildcard stands for, so the
+            // value and the instance it belongs to come out of the same step.
+            if (!walk->match_paths[slot].allow_iteration) {
+                PRINTF("idl_walker: slot %d iterates where one value is expected\n", (int) slot);
+                return -1;
+            }
+            match->keys[match->key_count] = (uint16_t) walk->stack[i].step_value;
+            match->key_count++;
+            match->group_prefix_size = (uint8_t) (offset - 1);
+            match->group_step_count = (uint8_t) i;
+        } else if (idl_kind_is_host_counted_array(walk->stack[i].parent_kind)) {
+            // The transaction picks how many elements there are, so element k names nothing
+            // the descriptor could vouch for. Only iterate-all survives that choice.
+            PRINTF("idl_walker: slot %d holds element index %llu under a host-counted array\n",
+                   (int) slot,
+                   requested);
+            return -1;
+        } else if (requested != (uint64_t) walk->stack[i].step_value) {
+            return 0;
+        }
+    }
+
+    if (walk->match_paths[slot].path[0] == depth) {
+        *relation = PATH_RELATION_NODE;
+    } else {
+        *relation = PATH_RELATION_BELOW;
+    }
+    return 0;
+}
+
+// Store one matched leaf and the instance it belongs to. Returns 0, -1 on an allocation the
+// device cannot serve, which refuses the transaction rather than truncating the list.
+static int slot_append(walk_ctx_t *walk,
+                       size_t slot,
+                       uint8_t kind,
+                       const uint8_t *value,
+                       size_t value_size,
+                       const path_match_t *match) {
+    if (walk->resolved[slot].value_count > 0 && walk->resolved[slot].key_width != match->key_count) {
+        PRINTF("idl_walker: slot %d matched at %d wildcards, %d before\n",
+               (int) slot,
+               match->key_count,
+               walk->resolved[slot].key_width);
+        return -1;
+    }
+    if (walk->resolved[slot].value_count == walk->slot_capacity[slot]) {
+        size_t grown_count = walk->slot_capacity[slot] + IDL_WALK_VALUE_STEP;
+        idl_resolved_leaf_t *values =
+            APP_MEM_REALLOC(walk->resolved[slot].values, grown_count * sizeof(idl_resolved_leaf_t));
+        if (values == NULL) {
+            PRINTF("idl_walker: slot %d cannot hold value %d\n",
+                   (int) slot,
+                   (int) walk->resolved[slot].value_count);
+            return -1;
+        }
+        walk->resolved[slot].values = values;
+        if (match->key_count > 0) {
+            uint16_t *keys = APP_MEM_REALLOC(walk->resolved[slot].instance_keys,
+                                             grown_count * match->key_count * sizeof(uint16_t));
+            if (keys == NULL) {
+                PRINTF("idl_walker: slot %d cannot hold the instance of value %d\n",
+                       (int) slot,
+                       (int) walk->resolved[slot].value_count);
+                return -1;
+            }
+            walk->resolved[slot].instance_keys = keys;
+        }
+        walk->slot_capacity[slot] = grown_count;
+    }
+    walk->resolved[slot].values[walk->resolved[slot].value_count].kind = kind;
+    walk->resolved[slot].values[walk->resolved[slot].value_count].value = value;
+    walk->resolved[slot].values[walk->resolved[slot].value_count].value_size = value_size;
+    for (uint8_t k = 0; k < match->key_count; k++) {
+        walk->resolved[slot].instance_keys[walk->resolved[slot].value_count * match->key_count + k] =
+            match->keys[k];
+    }
+    walk->resolved[slot].key_width = match->key_count;
+    walk->resolved[slot].group_prefix_size = match->group_prefix_size;
+    walk->resolved[slot].group_step_count = match->group_step_count;
+    walk->resolved[slot].value_count++;
+    PRINTF("idl_walker: slot %d now holds %d value(s), key_width=%d\n",
+           (int) slot,
+           (int) walk->resolved[slot].value_count,
+           match->key_count);
+    return 0;
+}
+
 // Offer one decoded leaf to whoever asked for it. Returns 0, -1 on error.
 static int emit_leaf(walk_ctx_t *walk, uint8_t kind, const uint8_t *value, size_t value_size) {
+    if (walk->match_count == 0) {
+        return 0;
+    }
     // The walk visits every leaf and the collector wants only some, so the leaf's own path
-    // has to be built before anything can be compared. A leaf nobody asked for is dropped.
+    // is built for the trace before anything is compared.
     size_t path_len;
     if (build_path(walk, &path_len) != 0) {
         PRINTF("idl_walker: build_path failed for leaf kind=0x%02x\n", kind);
         return -1;
     }
-
-    PRINTF("idl_walker: emit leaf kind=0x%02x value_size=%d path_size=%d\n",
+    if (ensure_key_capacity(walk) != 0) {
+        return -1;
+    }
+    PRINTF("idl_walker: emit leaf kind=0x%02x value_size=%d path=%.*H\n",
            kind,
            value_size,
-           path_len);
+           path_len,
+           walk->path);
 
     // Every slot naming this path is filled, not merely the first. One argument commonly
     // feeds several requests: a transfer states the same amount on its input and its output
     // port, and a field may be labelled twice. Stopping early left those slots empty, and
     // an empty slot carries no kind, so whatever read it either refused the transaction or
     // quietly treated the value as absent.
+    path_match_t match = {0};
+    match.keys = walk->key_scratch;
     bool matched = false;
     for (size_t i = 0; i < walk->match_count; i++) {
-        if (walk->match_paths[i].path_size != path_len) {
-            continue;
+        enum path_relation relation;
+        if (compare_path(walk, i, &match, &relation) != 0) {
+            return -1;
         }
-        if (memcmp(walk->match_paths[i].path, walk->path, path_len) == 0) {
+        if (relation == PATH_RELATION_NODE) {
             PRINTF("idl_walker: leaf matched slot %d\n", (int) i);
-            walk->resolved[i].kind = kind;
-            walk->resolved[i].value = value;
-            walk->resolved[i].value_size = value_size;
+            if (slot_append(walk, i, kind, value, value_size, &match) != 0) {
+                return -1;
+            }
             matched = true;
         }
     }
     if (!matched) {
         PRINTF("idl_walker: leaf did not match any slot, discarding\n");
+    }
+    return 0;
+}
+
+// Record that the walk read a container that decides for itself how much it holds, which
+// answers "is anything below me there?" for its whole subtree. Returns 0, -1 on a request
+// the walk must refuse.
+static int note_visit(walk_ctx_t *walk) {
+    if (walk->match_count == 0) {
+        return 0;
+    }
+    if (ensure_key_capacity(walk) != 0) {
+        return -1;
+    }
+    path_match_t match = {0};
+    match.keys = walk->key_scratch;
+    for (size_t i = 0; i < walk->match_count; i++) {
+        if (walk->resolved[i].parent_visited) {
+            continue;
+        }
+        enum path_relation relation;
+        if (compare_path(walk, i, &match, &relation) != 0) {
+            return -1;
+        }
+        if (relation == PATH_RELATION_BELOW) {
+            PRINTF("idl_walker: slot %d sits under this container, its absence is stated\n",
+                   (int) i);
+            walk->resolved[i].parent_visited = true;
+        }
     }
     return 0;
 }
@@ -1163,7 +1340,7 @@ static int step_children(walk_ctx_t *walk,
                          const uint8_t *children_base) {
     if (frame->child_i < frame->child_count) {
         uint8_t parent_kind = frame->kind;
-        size_t step_bytes = step_width(parent_kind);
+        size_t step_bytes = idl_kind_step_width(parent_kind, 0);
         // Taken before the descent so an array can compare it against the cursor on its
         // next step and see whether the element consumed anything.
         frame->mark = walk->cursor;
@@ -1226,6 +1403,14 @@ static int walk_top(walk_ctx_t *walk) {
            walk->cursor,
            walk->stack_len,
            frame->is_inline);
+
+    // Reading such a container answers whether anything below it is there, and the answer
+    // holds for its whole subtree whatever it turns out to hold.
+    if (!frame->entered && idl_kind_decides_own_contents(frame->kind)) {
+        if (note_visit(walk) != 0) {
+            return -1;
+        }
+    }
 
     switch (frame->kind) {
         // ---- fixed-width primitive / pubkey leaves --------------------------
@@ -1309,7 +1494,7 @@ static int walk_top(walk_ctx_t *walk) {
                 return -1;
             }
             const uint8_t *value = walk->data + walk->cursor;
-            PRINTF("idl_walker: prefixed string leaf len=%d\n", len);
+            PRINTF("idl_walker: prefixed string leaf len=%llu\n", len);
             if (emit_leaf(walk, frame->kind, value, (size_t) len) != 0) {
                 return -1;
             }
@@ -1359,11 +1544,11 @@ static int walk_top(walk_ctx_t *walk) {
                 if (!read_uint_le(walk, entry->len_kind, &len)) {
                     return -1;
                 }
-                PRINTF("idl_walker: ARRAY_PREFIXED element count=%d\n", len);
+                PRINTF("idl_walker: ARRAY_PREFIXED element count=%llu\n", len);
                 // A count wider than the walker can index would be silently narrowed, and
                 // the walk would then walk a different array than the data states.
                 if (len > (uint64_t) SIZE_MAX) {
-                    PRINTF("idl_walker: ARRAY_PREFIXED count %d exceeds addressable range\n", len);
+                    PRINTF("idl_walker: ARRAY_PREFIXED count %llu exceeds addressable range\n", len);
                     return -1;
                 }
                 frame->child_count = (size_t) len;
@@ -1396,9 +1581,7 @@ static int walk_top(walk_ctx_t *walk) {
                 if (!read_uint_le(walk, entry->flag_kind, &flag)) {
                     return -1;
                 }
-                PRINTF("idl_walker: OPTION_DYNAMIC flag=%d (%s)\n",
-                       flag,
-                       (flag != 0) ? "present" : "absent");
+                PRINTF("idl_walker: OPTION_DYNAMIC flag=%llu\n", flag);
                 frame->child_count = 0;
                 if (flag != 0) {
                     frame->child_count = 1;
@@ -1415,7 +1598,7 @@ static int walk_top(walk_ctx_t *walk) {
                     return -1;
                 }
                 if (flag != 0) {
-                    PRINTF("idl_walker: OPTION_FIXED flag=%d present, descending\n", flag);
+                    PRINTF("idl_walker: OPTION_FIXED flag=%llu present, descending\n", flag);
                     frame->child_count = 1;
                 } else if (frame->is_inline) {
                     // Absent inline OPTION_FIXED: the inner bytes are still
@@ -1516,7 +1699,7 @@ static int walk_top(walk_ctx_t *walk) {
                     return -1;
                 }
                 if (disc >= entry->total_variants) {
-                    PRINTF("idl_walker: ENUM discriminator %d >= total_variants %d\n",
+                    PRINTF("idl_walker: ENUM discriminator %llu >= total_variants %d\n",
                            disc,
                            entry->total_variants);
                     return -1;
@@ -1526,7 +1709,7 @@ static int walk_top(walk_ctx_t *walk) {
                                                                       entry->enum_id_len,
                                                                       (uint16_t) disc);
                 if (variant == NULL) {
-                    PRINTF("idl_walker: no cached variant %d for enum_id=%.*s\n",
+                    PRINTF("idl_walker: no cached variant %llu for enum_id=%.*s\n",
                            disc,
                            entry->enum_id_len,
                            entry->enum_id);
@@ -1566,7 +1749,7 @@ static int walk_top(walk_ctx_t *walk) {
                 // INLINE payload: descend into its self-contained descriptor
                 // root exactly once. The path step under an enum is the variant
                 // index at the discriminator's byte width (big-endian per spec).
-                size_t disc_width = enum_path_step_width(entry->disc_kind);
+                size_t disc_width = idl_kind_step_width(IDL_KIND_ENUM, entry->disc_kind);
                 if (disc_width == 0) {
                     PRINTF("idl_walker: ENUM disc_kind 0x%02x has no step width\n",
                            entry->disc_kind);
@@ -1602,7 +1785,7 @@ int idl_walker_run(const uint8_t *data,
                    const uint8_t program_id[PUBKEY_SIZE],
                    const idl_match_path_t *match_paths,
                    size_t match_count,
-                   idl_resolved_leaf_t *resolved) {
+                   idl_resolved_slot_t *resolved) {
     if (!idl_pool_ready()) {
         PRINTF("idl_walker_run: no pool provided\n");
         return -1;
@@ -1634,8 +1817,14 @@ int idl_walker_run(const uint8_t *data,
         }
     }
 
+    size_t *slot_capacity = NULL;
     if (match_count > 0) {
-        memset(resolved, 0, match_count * sizeof(idl_resolved_leaf_t));
+        memset(resolved, 0, match_count * sizeof(idl_resolved_slot_t));
+        if (!APP_MEM_CALLOC((void **) &slot_capacity, match_count * sizeof(size_t))) {
+            PRINTF("idl_walker_run: slot capacity table allocation failed\n");
+            APP_MEM_FREE(fixed_sizes);
+            return -1;
+        }
     }
 
     walk_ctx_t walk = {0};
@@ -1647,6 +1836,7 @@ int idl_walker_run(const uint8_t *data,
     walk.match_paths = match_paths;
     walk.match_count = match_count;
     walk.resolved = resolved;
+    walk.slot_capacity = slot_capacity;
     walk.stack_cap = 8;
     walk.stack = APP_MEM_ALLOC(walk.stack_cap * sizeof(frame_t));
 
@@ -1667,6 +1857,12 @@ int idl_walker_run(const uint8_t *data,
         }
     }
 
+    if (walk_result != 0) {
+        idl_walker_free_slots(resolved, match_count);
+    }
+
+    APP_MEM_FREE(slot_capacity);
+    APP_MEM_FREE(walk.key_scratch);
     APP_MEM_FREE(walk.path);
     APP_MEM_FREE(walk.stack);
     APP_MEM_FREE(walk.span_stack);
@@ -1677,4 +1873,21 @@ int idl_walker_run(const uint8_t *data,
            walk.cursor,
            walk.data_size);
     return walk_result;
+}
+
+void idl_walker_free_slots(idl_resolved_slot_t *slots, size_t count) {
+    if (slots == NULL) {
+        PRINTF("idl_walker_free_slots: nothing to release\n");
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        APP_MEM_FREE_AND_NULL((void **) &slots[i].values);
+        APP_MEM_FREE_AND_NULL((void **) &slots[i].instance_keys);
+        slots[i].value_count = 0;
+        slots[i].key_width = 0;
+        slots[i].group_prefix_size = 0;
+        slots[i].group_step_count = 0;
+        slots[i].parent_visited = false;
+    }
+    PRINTF("idl_walker_free_slots: released %d slot(s)\n", (int) count);
 }

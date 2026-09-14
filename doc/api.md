@@ -386,6 +386,13 @@ reassembled before it is folded in.
 Each substructure TLV also carries its type as a constant `SUBSTRUCT_TYPE` field. The device
 refuses the substructure when that field and the payload's first byte disagree.
 
+When the digest completes, every argument path the template carries is read against its own
+IDL type pool, and the template is refused when one of them can name no value: a step out of
+range of its parent, a path ending on a container, a literal element index under an array
+whose count comes from the transaction, or an iterate-all step anywhere but on a display
+field. Such a path is a descriptor the device could only drop mid-walk, where it would be
+indistinguishable from a container that stated it holds nothing.
+
 | _Substructure type_ | _Value_ |
 | ------------------- | :-----: |
 | DISPLAY_FIELD       |   00    |
