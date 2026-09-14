@@ -889,6 +889,21 @@ static void select_child_inline(uint8_t kind, size_t child_i, size_t *dci, size_
     }
 }
 
+// Whether `size` bytes are still available at the cursor.
+static bool fits_in_remaining(const walk_ctx_t *walk, uint64_t size) {
+    // Subtract instead of add: `size` can be a 64-bit attacker-controlled length, and
+    // `cursor + size` would be evaluated in 64-bit arithmetic and could wrap past
+    // `data_size`. `cursor <= data_size` holds at every step, so this form cannot wrap.
+    if (size > (uint64_t) (walk->data_size - walk->cursor)) {
+        PRINTF("idl_walker: %llu bytes wanted at cursor %d, only %d left\n",
+               size,
+               walk->cursor,
+               walk->data_size - walk->cursor);
+        return false;
+    }
+    return true;
+}
+
 // Read a Solana ShortU16 varint (1-3 bytes) from the cursor, advancing it.
 // Returns false on a read past the end of the data.
 static bool read_short_u16(walk_ctx_t *walk, uint64_t *out) {
@@ -920,7 +935,7 @@ static bool read_uint_le(walk_ctx_t *walk, uint8_t kind, uint64_t *out) {
         PRINTF("idl_walker: kind 0x%02x is not a readable integer length\n", kind);
         return false;
     }
-    if (walk->cursor + width > walk->data_size) {
+    if (!fits_in_remaining(walk, width)) {
         PRINTF("idl_walker: integer read past end of data\n");
         return false;
     }
@@ -1431,7 +1446,7 @@ static int walk_top(walk_ctx_t *walk) {
         case IDL_KIND_BOOL_U32:
         case IDL_KIND_PUBKEY_32: {
             size_t width = fixed_primitive_width(frame->kind);
-            if (walk->cursor + width > walk->data_size) {
+            if (!fits_in_remaining(walk, width)) {
                 PRINTF("idl_walker: primitive kind 0x%02x read past end of data\n", frame->kind);
                 return -1;
             }
@@ -1467,7 +1482,7 @@ static int walk_top(walk_ctx_t *walk) {
         case IDL_KIND_BYTES_FIXED:
         case IDL_KIND_STRING_FIXED: {
             size_t width = entry->fixed_size;
-            if (walk->cursor + width > walk->data_size) {
+            if (!fits_in_remaining(walk, width)) {
                 PRINTF("idl_walker: fixed bytes/string read past end of data\n");
                 return -1;
             }
@@ -1489,7 +1504,7 @@ static int walk_top(walk_ctx_t *walk) {
             if (!read_uint_le(walk, entry->len_kind, &len)) {
                 return -1;
             }
-            if (walk->cursor + len > walk->data_size) {
+            if (!fits_in_remaining(walk, len)) {
                 PRINTF("idl_walker: prefixed string body read past end of data\n");
                 return -1;
             }
@@ -1616,7 +1631,7 @@ static int walk_top(walk_ctx_t *walk) {
                         PRINTF("idl_walker: inline OPTION_FIXED with variable-size inner\n");
                         return -1;
                     }
-                    if (walk->cursor + inner_size > walk->data_size) {
+                    if (!fits_in_remaining(walk, inner_size)) {
                         PRINTF("idl_walker: inline OPTION_FIXED skip past end of data\n");
                         return -1;
                     }
@@ -1633,7 +1648,7 @@ static int walk_top(walk_ctx_t *walk) {
                         PRINTF("idl_walker: OPTION_FIXED with variable-size inner\n");
                         return -1;
                     }
-                    if (walk->cursor + inner_size > walk->data_size) {
+                    if (!fits_in_remaining(walk, inner_size)) {
                         PRINTF("idl_walker: OPTION_FIXED skip past end of data\n");
                         return -1;
                     }
@@ -1651,7 +1666,7 @@ static int walk_top(walk_ctx_t *walk) {
                 bool match;
                 if (sentinel_len == 0) {
                     match = true;
-                } else if (walk->cursor + sentinel_len > walk->data_size) {
+                } else if (!fits_in_remaining(walk, sentinel_len)) {
                     match = false;
                 } else {
                     match = (memcmp(walk->data + walk->cursor, entry->sentinel, sentinel_len) == 0);
@@ -1727,7 +1742,7 @@ static int walk_top(walk_ctx_t *walk) {
                     frame->child_count = 0;
                 } else if (variant->payload_kind == CS_VARIANT_PAYLOAD_RAW_SIZE) {
                     uint16_t raw_size = variant->payload.raw_size;
-                    if (walk->cursor + raw_size > walk->data_size) {
+                    if (!fits_in_remaining(walk, raw_size)) {
                         PRINTF("idl_walker: ENUM RAW_SIZE payload %d read past end of data\n",
                                raw_size);
                         return -1;

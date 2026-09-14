@@ -1938,6 +1938,34 @@ void test_string_prefixed_len_u16() {
     expect_resolved(&tw, 0, IDL_KIND_STRING_PREFIXED, value, 3);
 }
 
+// A U64 length whose sum with the cursor wraps around 2^64 must not pass the
+// remaining-space check. The trailing remainder field brings the cursor back to
+// the end of the data, so nothing else in the walk refuses the transaction.
+void test_error_string_prefixed_len_u64_wrapping() {
+    const uint8_t pool[] = {
+        IDL_KIND_STRING_PREFIXED,
+        IDL_KIND_U64,
+        IDL_ENCODING_UTF8,         // 0
+        IDL_KIND_BYTES_REMAINDER,  // 1
+        IDL_KIND_STRUCT,
+        0x02,
+        0,
+        1,  // 2
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 3;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    // The cursor is 8 once the length is read, so 2^64 - 8 sums to exactly 0 and
+    // the string leaf would claim 2^64 - 8 bytes from a 10 byte buffer.
+    const uint8_t data[] = {0xF8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 'a', 'b'};
+    const uint8_t path_string[] = {0x01, 0x00};
+
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, path_string, sizeof(path_string));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 2, data, sizeof(data), &tw) == -1);
+}
+
 void test_error_invalid_len_kind() {
     const uint8_t pool[] = {0x01, IDL_KIND_STRING_PREFIXED, IDL_KIND_U128, IDL_ENCODING_UTF8};
     const uint8_t data[] = {0x01, 0x02, 0x03, 0x04};
@@ -2125,6 +2153,7 @@ int main() {
     // Error paths
     RUN_TEST(test_error_data_too_short);
     RUN_TEST(test_error_data_too_long);
+    RUN_TEST(test_error_string_prefixed_len_u64_wrapping);
     RUN_TEST(test_error_invalid_len_kind);
     RUN_TEST(test_error_invalid_flag_kind);
     RUN_TEST(test_error_short_u16_truncated);
