@@ -1284,7 +1284,7 @@ static const cs_resolved_port_t *find_port_by_account_index(
     const cs_resolved_port_t *match = NULL;
     bool match_is_output = false;
     for (size_t p = 0; p < resolved_port_count; p++) {
-        if (resolved_ports[p].excluded || !resolved_ports[p].resolved ||
+        if (!cs_port_is_active(&resolved_ports[p]) || !resolved_ports[p].resolved ||
             resolved_ports[p].account_index != account_index) {
             continue;
         }
@@ -1314,7 +1314,7 @@ static const cs_resolved_port_t *find_port_by_argument_path(
     uint8_t path_size) {
     const cs_resolved_port_t *match = NULL;
     for (size_t p = 0; p < resolved_port_count && match == NULL; p++) {
-        if (resolved_ports[p].excluded || !resolved_ports[p].resolved ||
+        if (!cs_port_is_active(&resolved_ports[p]) || !resolved_ports[p].resolved ||
             resolved_ports[p].amount_kind != CS_AMOUNT_KIND_NUMERIC ||
             resolved_ports[p].amount_le == NULL || !template->ports[p].amount.has_value ||
             template->ports[p].amount.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
@@ -1415,9 +1415,10 @@ static bool is_native_program(const uint8_t program_id[PUBKEY_SIZE]) {
 // Populate an instruction's intent and optional program fields.
 static int render_instruction_header(cs_display_instruction_t *display_instruction,
                                      const cs_instruction_result_t *instruction) {
-    // The merge engine drops hidden instructions, so one arriving here is a sequencing bug.
+    // An instruction with no intent declares no port, or ingest would have refused the
+    // descriptor, and the merge engine drops it. One arriving here is a sequencing bug.
     if (cs_instruction_template_is_hidden(instruction->template)) {
-        PRINTF("render_instruction_header: hidden instruction reached the renderer\n");
+        PRINTF("render_instruction_header: intent-less instruction reached the renderer\n");
         return -1;
     }
     display_instruction->intent = duplicate_string(instruction->template->operation_type);
@@ -1425,6 +1426,7 @@ static int render_instruction_header(cs_display_instruction_t *display_instructi
         PRINTF("render_instruction_header: intent allocation failed\n");
         return -1;
     }
+    PRINTF("render_instruction_header: intent=%s\n", display_instruction->intent);
 
     // Program field: skip for native programs
     if (!is_native_program(instruction->template->program_id)) {
@@ -1448,11 +1450,10 @@ static int render_instruction_header(cs_display_instruction_t *display_instructi
             PRINTF("render_instruction_header: program allocation failed\n");
             return -1;
         }
+        PRINTF("render_instruction_header: program=%s\n", display_instruction->program);
+    } else {
+        PRINTF("render_instruction_header: native program, no program line\n");
     }
-
-    PRINTF("render_instruction_header: intent=%s program=%s\n",
-           display_instruction->intent,
-           display_instruction->program != NULL ? display_instruction->program : "(native)");
     return 0;
 }
 

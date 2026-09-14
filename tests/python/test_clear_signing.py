@@ -129,6 +129,7 @@ HIDE_RULE_TAG_RULE_SET_INDEX = 0x02
 HIDE_RULE_TAG_TARGET = 0x03
 HIDE_RULE_TAG_CONDITION = 0x04
 HIDE_CONDITION_IS_SIGNER = 0x01
+HIDE_CONDITION_ACCOUNT_USED_ELSEWHERE = 0x02
 HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE = 0x04
 ACCOUNT_RESET_TAG_VERSION = 0x00
 ACCOUNT_RESET_TAG_SUBSTRUCT_TYPE = 0x01
@@ -1931,25 +1932,27 @@ def test_cs_no_intent_accepts_hide_rule(backend, sol):
     _wipe_session(sol)
 
 
-# TODO: re-enable with the substructure guard in handle_provide_instruction_substructure.c.
-# def test_cs_no_intent_rejects_value_flow_port(backend, sol):
-#     _begin_session(sol, _craft_no_intent_message(sol, with_visible=False))
-#     port = _build_constant_amount_port(account_index=0, amount=1,
-#                                        direction=PORT_DIRECTION_OUTPUT)
-#
-#     sol.provide_instruction_info(
-#         program_id=NO_INTENT_PROGRAM_ID,
-#         discriminator=NO_INTENT_DISCRIMINATOR,
-#         operation_type="",
-#         program_name="Tracker",
-#         substructures_hash=_substructures_hash([(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]),
-#         idl_type_pool=NO_INTENT_POOL,
-#         idl_root_type=0,
-#     )
-#     with pytest.raises(ExceptionRAPDU) as exc_info:
-#         sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
-#     assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
-#     _wipe_session(sol)
+def test_cs_no_intent_rejects_value_flow_port(backend, sol):
+    """A port says the instruction moves value and an empty OPERATION_TYPE says it carries
+    nothing the user needs. The descriptor states both, so the device refuses it when the
+    substructure stream completes rather than picking a reading at display time."""
+    _begin_session(sol, _craft_no_intent_message(sol, with_visible=False))
+    port = _build_constant_amount_port(account_index=0, amount=1,
+                                       direction=PORT_DIRECTION_OUTPUT)
+
+    sol.provide_instruction_info(
+        program_id=NO_INTENT_PROGRAM_ID,
+        discriminator=NO_INTENT_DISCRIMINATOR,
+        operation_type="",
+        program_name="Tracker",
+        substructures_hash=_substructures_hash([(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]),
+        idl_type_pool=NO_INTENT_POOL,
+        idl_root_type=0,
+    )
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
 
 
 def test_cs_no_intent_substructure_after_empty_digest_rejected(backend, sol):
@@ -5059,6 +5062,123 @@ def test_cs_account_effects_uncovered_shows_both(backend, sol, scenario_navigato
     _begin_session(sol, _craft_cover_message(sol, survivor_amount=COVER_AMOUNT + 1_000_000))
     _provide_cover_hidden(sol)
     _provide_cover_survivor(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+# ── PORT ACTIVATION: a predicate the device could not evaluate ───────────────
+#
+# Two transfers of one program, chained on a token account:
+#
+#   guarded  in (signer token account, 5_000_000) -> out (junction, 5_000_000)
+#   relay    in (junction,             5_000_000) -> out (destination, 5_000_000)
+#
+# Every port reads its mint from the junction's attested state, and both ports carry a
+# MINT_PREDICATE naming that mint. The host withholds that state, so the device reads no
+# mint and the predicate decides nothing. The ports are excluded as unread, and the
+# instruction is pinned to the review rather than emptied of its movements.
+#
+# The template also carries a HIDE_RULE on the account the value reaches, which is what
+# makes the pin visible. The rule passes on the first instruction, whose target is the
+# junction the second one names, and fails on the second, whose target is named nowhere
+# else. An engine reading the unread ports as inactive hides the first instruction and
+# shows one; pinning keeps it and shows two.
+
+GUARD_PROGRAM_ID = b'\x37' * 32
+GUARD_DISCRIMINATOR = b'\x37'
+GUARD_AMOUNT = 5_000_000
+GUARD_JUNCTION = bytes(Pubkey.from_string("9vpsmXhZYMpvhCKiWpXvnJyRhmZgxrKAJYvMRcJJ8Rhw"))
+GUARD_DESTINATION = bytes(Pubkey.from_string("4K2V1kpVycZ6qSFsNdz2FtpNxnJs17eBNzf9rdCMcKoe"))
+GUARD_MINT = bytes(Pubkey.from_string("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"))
+
+# Slot layout both instructions share: what the value leaves, what it reaches, and the
+# token account whose mint the ports resolve through.
+GUARD_SLOT_SOURCE = 0
+GUARD_SLOT_TARGET = 1
+GUARD_SLOT_TOKEN = 2
+
+MINT_PREDICATE_OPCODE = 0x03
+
+
+def _build_mint_guarded_port(*, account_index: int, direction: int, mint: bytes) -> bytes:
+    """A RESOLVE-token port active only while its mint reads as `mint`."""
+    return (_build_resolve_token_port(account_index=account_index,
+                                      amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
+                                      token_account_index=GUARD_SLOT_TOKEN,
+                                      direction=direction)
+            + format_tlv(VFP_TAG_ACTIVE_WHEN, bytes([MINT_PREDICATE_OPCODE]) + mint))
+
+
+def _craft_guard_message(sol: SolanaClient) -> bytes:
+    """Two transfers meeting on the junction, both of the same program."""
+    sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    signer_meta = AccountMeta(pubkey=sender, is_signer=True, is_writable=True)
+    junction_meta = AccountMeta(pubkey=Pubkey.from_bytes(GUARD_JUNCTION),
+                                is_signer=False, is_writable=True)
+    destination_meta = AccountMeta(pubkey=Pubkey.from_bytes(GUARD_DESTINATION),
+                                   is_signer=False, is_writable=True)
+    data = GUARD_DISCRIMINATOR + struct.pack("<Q", GUARD_AMOUNT)
+
+    guarded = Instruction(
+        program_id=Pubkey.from_bytes(GUARD_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta, junction_meta],
+        data=data,
+    )
+    relay = Instruction(
+        program_id=Pubkey.from_bytes(GUARD_PROGRAM_ID),
+        accounts=[junction_meta, destination_meta, junction_meta],
+        data=data,
+    )
+    return sol.craft_tx([guarded, relay], sender)
+
+
+def _provide_guard_template(sol: SolanaClient) -> None:
+    """The template both instructions match: an amount, the account the value reaches, the
+    two guarded ports, and a HIDE_RULE on that same account."""
+    amount_field = _build_amount_display_field(CHAIN_TRANSFER_PATH_AMOUNT, 9, "Amount")
+    target_field = _build_account_display_field(GUARD_SLOT_TARGET, "To")
+    input_port = _build_mint_guarded_port(account_index=GUARD_SLOT_SOURCE,
+                                          direction=PORT_DIRECTION_INPUT,
+                                          mint=GUARD_MINT)
+    output_port = _build_mint_guarded_port(account_index=GUARD_SLOT_TARGET,
+                                           direction=PORT_DIRECTION_OUTPUT,
+                                           mint=GUARD_MINT)
+    hide_rule = _build_hide_rule(target_account_index=GUARD_SLOT_TARGET,
+                                 condition=HIDE_CONDITION_ACCOUNT_USED_ELSEWHERE)
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field),
+                     (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, target_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port),
+                     (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)]
+
+    sol.provide_instruction_info(
+        program_id=GUARD_PROGRAM_ID,
+        discriminator=GUARD_DISCRIMINATOR,
+        operation_type="Send",
+        program_name="Guarded",
+        substructures_hash=_substructures_hash(substructures),
+        idl_type_pool=CHAIN_TRANSFER_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, target_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
+
+
+def test_cs_unread_mint_predicate_pins_the_instruction(backend, sol, scenario_navigator,
+                                                       root_pytest_dir):
+    """The host withholds the junction's state and changes nothing else. The device reads no
+    mint, so the predicate tests nothing: the ports are excluded as unread rather than as
+    inactive, and the instruction is pinned. Its HIDE_RULE passes and does not remove it.
+    The review is two instructions, and the withholding may not buy a shorter one."""
+    _begin_session(sol, _craft_guard_message(sol))
+    _provide_guard_template(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():

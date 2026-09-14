@@ -89,6 +89,37 @@ static const uint8_t G_implicit_zero_reset_le[8] = {0};
 // is what tells a wrap apart from lamports meeting an unrelated token.
 static const uint8_t G_wrapped_sol_mint[PUBKEY_SIZE] = {MINT_WRAPPED_SOL};
 
+bool cs_port_is_active(const cs_resolved_port_t *port) {
+    bool active = (port->activation == CS_PORT_ACTIVATION_ACTIVE);
+    PRINTF("cs_port_is_active: activation=%d active=%d\n", port->activation, active);
+    return active;
+}
+
+// Whether any of an instruction's ports was excluded, whatever the cause. The merge reads
+// ports by position, and a position only means what the descriptor wrote while every
+// declared port is still standing in it.
+static bool instruction_lost_a_port(const cs_instruction_result_t *item) {
+    for (size_t p = 0; p < item->resolved_port_count; p++) {
+        if (!cs_port_is_active(&item->resolved_ports[p])) {
+            PRINTF("instruction_lost_a_port: port %d is excluded\n", (int) p);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether the device failed to decide one of an instruction's declared movements, which is
+// what pins the instruction to the review.
+static bool instruction_is_pinned(const cs_instruction_result_t *item) {
+    for (size_t p = 0; p < item->resolved_port_count; p++) {
+        if (item->resolved_ports[p].activation == CS_PORT_ACTIVATION_UNRESOLVED) {
+            PRINTF("instruction_is_pinned: port %d went unread\n", (int) p);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Find the nth input or output port of an instruction. Returns its index in
 // `resolved_ports`, or SIZE_MAX when the instruction has no such port.
 static size_t nth_directional_port_index(const cs_instruction_result_t *item,
@@ -99,8 +130,9 @@ static size_t nth_directional_port_index(const cs_instruction_result_t *item,
     // lives on the template side; the resolved side is positionally identical.
     size_t seen = 0;
     for (size_t p = 0; p < item->resolved_port_count; p++) {
-        // An ACTIVE_WHEN-excluded port is not a leg: the scan treats it as never declared.
-        if (item->template->ports[p].direction == direction && !item->resolved_ports[p].excluded) {
+        // An excluded port declares no leg, so the scan has nothing to pair it with.
+        if (item->template->ports[p].direction == direction &&
+            cs_port_is_active(&item->resolved_ports[p])) {
             if (seen == n) {
                 return p;
             }
@@ -128,8 +160,9 @@ static const cs_resolved_port_t *nth_directional_port(const cs_instruction_resul
 static size_t count_directional_ports(const cs_instruction_result_t *item, uint8_t direction) {
     size_t count = 0;
     for (size_t p = 0; p < item->resolved_port_count; p++) {
-        // An ACTIVE_WHEN-excluded port is not counted: the scan treats it as never declared.
-        if (item->template->ports[p].direction == direction && !item->resolved_ports[p].excluded) {
+        // An excluded port declares no leg, so it adds nothing to the count.
+        if (item->template->ports[p].direction == direction &&
+            cs_port_is_active(&item->resolved_ports[p])) {
             count++;
         }
     }
@@ -170,22 +203,45 @@ static bool port_has_token(const cs_resolved_port_t *port) {
     return has_token;
 }
 
-// Whether a port declares an account coming into existence rather than value moving.
-// The depositor check uses it to let a creation step past.
-static bool port_moves_no_value(const cs_resolved_port_t *port) {
-    // Descriptors write that shape as a zero amount and no token. Either of those being
-    // absent means value may well be moving, and so does an amount nothing can read.
-    if (port_has_token(port) || port->is_symbolic) {
+// Whether the port's TOKEN_VALUE is a reference the device has to read a mint out of, so
+// that holding no mint is a gap rather than an answer. NULL names no token and NATIVE names
+// the wrapped-SOL mint outright, so neither of those is one.
+static bool port_token_is_a_reference(const cs_resolved_port_t *port) {
+    bool is_reference =
+        (port->token_kind != CS_TOKEN_KIND_NULL && port->token_kind != CS_TOKEN_KIND_NATIVE);
+    PRINTF("port_token_is_a_reference: token_kind=%d is_reference=%d\n",
+           port->token_kind,
+           is_reference);
+    return is_reference;
+}
+
+// Whether a port names a figure and that figure is zero. An amount nothing can read is not
+// a zero, and neither is a whole balance.
+static bool port_amount_is_zero(const cs_resolved_port_t *port) {
+    if (port->is_symbolic) {
+        PRINTF("port_amount_is_zero: a whole balance names no figure\n");
         return false;
     }
     uint64_t amount = 0;
     if (decode_le_amount(port->amount_le, port->amount_size, port->amount_leaf_kind, &amount) !=
         0) {
-        PRINTF("port_moves_no_value: amount undecodable, assuming value moves\n");
+        PRINTF("port_amount_is_zero: amount undecodable\n");
         return false;
     }
-    PRINTF("port_moves_no_value: amount is zero=%d\n", amount == 0);
+    PRINTF("port_amount_is_zero: amount is zero=%d\n", amount == 0);
     return amount == 0;
+}
+
+// Whether a port declares an account coming into existence rather than value moving.
+// The depositor check uses it to let a creation step past.
+static bool port_moves_no_value(const cs_resolved_port_t *port) {
+    // Descriptors write that shape as a zero amount and no token. Either of those being
+    // absent means value may well be moving.
+    if (port_has_token(port)) {
+        PRINTF("port_moves_no_value: the port names a token\n");
+        return false;
+    }
+    return port_amount_is_zero(port);
 }
 
 // What a port states about the token it moves.
@@ -398,7 +454,7 @@ static bool all_ports_symbolic(const cs_instruction_result_t *item) {
     // Both directions count: such an instruction has no number to put on a screen, which
     // is what disqualifies it from surviving a collapse.
     for (size_t p = 0; p < item->resolved_port_count; p++) {
-        if (!item->resolved_ports[p].excluded && !item->resolved_ports[p].is_symbolic) {
+        if (cs_port_is_active(&item->resolved_ports[p]) && !item->resolved_ports[p].is_symbolic) {
             PRINTF("all_ports_symbolic: port %d names an amount\n", (int) p);
             return false;
         }
@@ -479,8 +535,8 @@ static size_t symbolic_junction_port_count(const cs_instruction_result_t *item, 
     // propagate, not what it has to trust.
     size_t count = 0;
     for (size_t p = 0; p < item->resolved_port_count; p++) {
-        if (item->template->ports[p].direction == direction && !item->resolved_ports[p].excluded &&
-            item->resolved_ports[p].is_symbolic) {
+        if (item->template->ports[p].direction == direction &&
+            cs_port_is_active(&item->resolved_ports[p]) && item->resolved_ports[p].is_symbolic) {
             count++;
         }
     }
@@ -710,7 +766,7 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
         // the port stops being symbolic and can be compared as a number.
         for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
             if (walked_instructions[i].template->ports[p].direction != CS_PORT_DIRECTION_INPUT ||
-                walked_instructions[i].resolved_ports[p].excluded ||
+                !cs_port_is_active(&walked_instructions[i].resolved_ports[p]) ||
                 walked_instructions[i].resolved_ports[p].amount_kind != CS_AMOUNT_KIND_BALANCE) {
                 continue;
             }
@@ -739,7 +795,7 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
         // Either way the write ends what the device knew about that account.
         for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
             if (walked_instructions[i].template->ports[p].direction != CS_PORT_DIRECTION_OUTPUT ||
-                walked_instructions[i].resolved_ports[p].excluded) {
+                !cs_port_is_active(&walked_instructions[i].resolved_ports[p])) {
                 continue;
             }
             if (walked_instructions[i].resolved_ports[p].amount_kind == CS_AMOUNT_KIND_BALANCE) {
@@ -1019,7 +1075,8 @@ static bool instruction_may_deposit(const cs_instruction_result_t *item, const u
     // name the account.
     for (size_t p = 0; p < item->resolved_port_count; p++) {
         if (item->template->ports[p].direction != CS_PORT_DIRECTION_OUTPUT ||
-            item->resolved_ports[p].excluded || item->resolved_ports[p].account == NULL) {
+            !cs_port_is_active(&item->resolved_ports[p]) ||
+            item->resolved_ports[p].account == NULL) {
             continue;
         }
         if (memcmp(item->resolved_ports[p].account, account, PUBKEY_SIZE) == 0 &&
@@ -1102,7 +1159,8 @@ static int collect_unbounded_fill_accounts(const cs_instruction_result_t *consum
         // of that account's whole balance. Hold it to the same standard as the junction.
         for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
             if (consumed->template->ports[p].direction == CS_PORT_DIRECTION_INPUT &&
-                !consumed->resolved_ports[p].excluded && consumed->resolved_ports[p].is_symbolic) {
+                cs_port_is_active(&consumed->resolved_ports[p]) &&
+                consumed->resolved_ports[p].is_symbolic) {
                 PRINTF("collect_unbounded_fill_accounts: far leg %d drains a whole balance\n",
                        (int) p);
                 // The consumed instruction is the one reading that balance, so it is the
@@ -1141,13 +1199,15 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
     *out_count = 0;
     for (size_t p = 0; p < survivor->resolved_port_count && rc == 0; p++) {
         if (survivor->template->ports[p].direction == survivor_direction &&
-            !survivor->resolved_ports[p].excluded && survivor->resolved_ports[p].is_symbolic) {
+            cs_port_is_active(&survivor->resolved_ports[p]) &&
+            survivor->resolved_ports[p].is_symbolic) {
             rc = record_symbolic_leg(guarded, out_count, survivor->resolved_ports[p].account, true);
         }
     }
     for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
         if (consumed->template->ports[p].direction == consumed_direction &&
-            !consumed->resolved_ports[p].excluded && consumed->resolved_ports[p].is_symbolic) {
+            cs_port_is_active(&consumed->resolved_ports[p]) &&
+            consumed->resolved_ports[p].is_symbolic) {
             rc = record_symbolic_leg(guarded,
                                      out_count,
                                      consumed->resolved_ports[p].account,
@@ -1391,11 +1451,12 @@ static bool touches_upstream_outputs(const cs_instruction_result_t *upstream,
     // Declared ports first, then the raw writable list, so an undeclared write counts too.
     for (size_t up = 0; up < upstream->resolved_port_count; up++) {
         if (upstream->template->ports[up].direction != CS_PORT_DIRECTION_OUTPUT ||
-            upstream->resolved_ports[up].excluded || upstream->resolved_ports[up].account == NULL) {
+            !cs_port_is_active(&upstream->resolved_ports[up]) ||
+            upstream->resolved_ports[up].account == NULL) {
             continue;
         }
         for (size_t down = 0; down < downstream->resolved_port_count; down++) {
-            if (!downstream->resolved_ports[down].excluded &&
+            if (cs_port_is_active(&downstream->resolved_ports[down]) &&
                 downstream->resolved_ports[down].account != NULL &&
                 memcmp(upstream->resolved_ports[up].account,
                        downstream->resolved_ports[down].account,
@@ -1429,6 +1490,20 @@ static bool try_merge_pair(cs_instruction_result_t *walked_instructions,
                            size_t downstream_index,
                            const guarded_account_list_t *guarded_accounts,
                            bool *consumed_is_downstream) {
+    // Comes before the rule, because it is what makes reading the ports positionally mean
+    // anything at all. Excluding a port at one position in one direction and one at another
+    // position in the other shifts the two directions by different amounts, so the surviving
+    // legs face legs the descriptor never paired. Only the partial case is refused: an
+    // instruction that lost every port has no leg to merge on, and one that kept them all
+    // reaches here unaffected.
+    if (instruction_lost_a_port(&walked_instructions[upstream_index]) ||
+        instruction_lost_a_port(&walked_instructions[downstream_index])) {
+        PRINTF("try_merge_pair: instruction %d or %d lost a declared port, refusing\n",
+               (int) upstream_index,
+               (int) downstream_index);
+        return false;
+    }
+
     // The rule comes first because the roles depend on it.
     enum cs_merge_rule rule = determine_junction_rule(&walked_instructions[upstream_index],
                                                       &walked_instructions[downstream_index]);
@@ -1580,56 +1655,154 @@ static void run_merge_scan(cs_instruction_result_t *walked_instructions,
 // Condition vocabulary (shared by the Annotate and Hide stages)
 // ============================================================================
 
-// Whether the target account is created in the transaction.
-static bool condition_created_in_transaction(const cs_instruction_result_t *walked_instructions,
-                                             size_t count,
-                                             const uint8_t *target) {
-    if (target == NULL) {
-        PRINTF("condition_created_in_transaction: no target\n");
-        return false;
+// What one predicate concluded about the port it guards. A predicate reads something, and
+// what it reads is not always there: the host chooses which attestations it sends. Telling
+// the two negatives apart is what stops that choice from deciding which declared movements
+// the review accounts for.
+enum cs_predicate_result {
+    CS_PREDICATE_HOLDS = 0,
+    // Evaluated, and the answer is no.
+    CS_PREDICATE_FAILS,
+    // An input the predicate needed was unavailable, so it tested nothing.
+    CS_PREDICATE_UNRESOLVED,
+};
+
+// Whether an output port marks an account coming into existence rather than value moving
+// through it. UNRESOLVED when the port means to name a token and the device could not read
+// which, since reading that as the absent token of a marker answers an unknown as a fact.
+static enum cs_predicate_result port_is_creation_marker(const cs_resolved_port_t *port) {
+    enum cs_predicate_result result = CS_PREDICATE_FAILS;
+    // A descriptor writes the marker as a zero amount under no token identity, which is the
+    // shape port_moves_no_value already tests.
+    if (port_moves_no_value(port)) {
+        PRINTF("port_is_creation_marker: zero under no token, a creation\n");
+        result = CS_PREDICATE_HOLDS;
+    } else if (port_amount_is_zero(port) && port->mint == NULL &&
+               port_token_is_a_reference(port)) {
+        // Zero, but the port means to name a token and no attestation resolved it. Reading
+        // that as the absent token of a marker would answer an unknown as a fact.
+        PRINTF("port_is_creation_marker: the token went unread, cannot tell\n");
+        result = CS_PREDICATE_UNRESOLVED;
+    } else {
+        PRINTF("port_is_creation_marker: the port moves value or names a token\n");
     }
-    for (size_t i = 0; i < count; i++) {
-        for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
-            if (walked_instructions[i].template->ports[p].direction != CS_PORT_DIRECTION_OUTPUT ||
-                walked_instructions[i].resolved_ports[p].excluded ||
-                walked_instructions[i].resolved_ports[p].account == NULL) {
+    return result;
+}
+
+// Whether an instruction preceding the port's own creates the target account. Reads only
+// instructions before `before_index`: an account created later does not exist where this one
+// executes, and looking strictly backwards means every port read has already settled.
+// UNRESOLVED when no preceding creation is active but one of them went unread.
+static enum cs_predicate_result condition_created_in_transaction_result(
+    const cs_instruction_result_t *walked_instructions,
+    size_t before_index,
+    const uint8_t *target) {
+    if (target == NULL) {
+        PRINTF("condition_created_in_transaction_result: no target\n");
+        return CS_PREDICATE_UNRESOLVED;
+    }
+    // An unread port on the account is this predicate inheriting another one's unknown: the
+    // device does not know whether that instruction creates the account. One active marker
+    // outranks it and ends the walk, since it settles the question whatever went unread.
+    bool created = false;
+    bool unknown = false;
+    for (size_t i = 0; i < before_index && !created; i++) {
+        for (size_t p = 0; p < walked_instructions[i].resolved_port_count && !created; p++) {
+            if (walked_instructions[i].resolved_ports[p].account == NULL ||
+                memcmp(walked_instructions[i].resolved_ports[p].account, target, PUBKEY_SIZE) !=
+                    0) {
                 continue;
             }
-            // A zero-amount, no-token output is an account brought into existence rather
-            // than value moving through it.
-            if (memcmp(walked_instructions[i].resolved_ports[p].account, target, PUBKEY_SIZE) ==
-                    0 &&
-                port_moves_no_value(&walked_instructions[i].resolved_ports[p])) {
-                PRINTF("condition_created_in_transaction: instruction %d creates the target\n",
+            if (walked_instructions[i].resolved_ports[p].activation ==
+                CS_PORT_ACTIVATION_UNRESOLVED) {
+                PRINTF("condition_created_in_transaction_result: instruction %d lost a port "
+                       "on the target\n",
                        (int) i);
-                return true;
+                unknown = true;
+            } else if (cs_port_is_active(&walked_instructions[i].resolved_ports[p]) &&
+                       walked_instructions[i].template->ports[p].direction ==
+                           CS_PORT_DIRECTION_OUTPUT) {
+                enum cs_predicate_result marker =
+                    port_is_creation_marker(&walked_instructions[i].resolved_ports[p]);
+                if (marker == CS_PREDICATE_HOLDS) {
+                    PRINTF("condition_created_in_transaction_result: instruction %d creates "
+                           "the target\n",
+                           (int) i);
+                    created = true;
+                } else if (marker == CS_PREDICATE_UNRESOLVED) {
+                    unknown = true;
+                }
             }
         }
     }
-    PRINTF("condition_created_in_transaction: target never created\n");
-    return false;
+    enum cs_predicate_result result = CS_PREDICATE_FAILS;
+    if (created) {
+        result = CS_PREDICATE_HOLDS;
+    } else if (unknown) {
+        PRINTF("condition_created_in_transaction_result: no active creation, and one unread\n");
+        result = CS_PREDICATE_UNRESOLVED;
+    } else {
+        PRINTF("condition_created_in_transaction_result: target never created\n");
+    }
+    return result;
+}
+
+// Whether the target account is created by an instruction preceding the asking one.
+static bool condition_created_in_transaction(const cs_instruction_result_t *walked_instructions,
+                                             size_t instruction_index,
+                                             const uint8_t *target) {
+    // The hide stage reads two-valued: an unresolved creation is not one, the rule set does
+    // not pass, and the instruction keeps its screen.
+    bool holds = (condition_created_in_transaction_result(walked_instructions,
+                                                          instruction_index,
+                                                          target) == CS_PREDICATE_HOLDS);
+    PRINTF("condition_created_in_transaction: holds=%d\n", holds);
+    return holds;
 }
 
 // Whether the target is the device user's own signing key, directly or as a token account
 // the device signer owns. Never matches the fee payer or any other transaction signer.
-static bool condition_is_device_signer(const uint8_t *target, const cs_merge_context_t *context) {
+// UNRESOLVED when no binding says who owns the target: an unbound token account is not one
+// known to belong to somebody else, and one of the user's own is what it cannot rule out.
+static enum cs_predicate_result condition_is_device_signer_result(
+    const uint8_t *target,
+    const cs_merge_context_t *context) {
     if (target == NULL || context->device_signer == NULL) {
-        PRINTF("condition_is_device_signer: no target or no device signer\n");
-        return false;
+        PRINTF("condition_is_device_signer_result: no target or no device signer\n");
+        return CS_PREDICATE_UNRESOLVED;
     }
-    if (memcmp(target, context->device_signer, PUBKEY_SIZE) == 0) {
-        PRINTF("condition_is_device_signer: target is the device signer\n");
-        return true;
-    }
-    for (size_t b = 0; b < context->owner_binding_count; b++) {
-        if (memcmp(context->owner_bindings[b].token_account, target, PUBKEY_SIZE) == 0 &&
-            memcmp(context->owner_bindings[b].owner, context->device_signer, PUBKEY_SIZE) == 0) {
-            PRINTF("condition_is_device_signer: target is an ATA the device signer owns\n");
-            return true;
+    bool owned = (memcmp(target, context->device_signer, PUBKEY_SIZE) == 0);
+    // The whole list is walked before answering no: one binding naming another owner does not
+    // rule out a later one naming the device signer.
+    bool bound = owned;
+    for (size_t b = 0; b < context->owner_binding_count && !owned; b++) {
+        if (memcmp(context->owner_bindings[b].token_account, target, PUBKEY_SIZE) != 0) {
+            continue;
         }
+        bound = true;
+        owned = (memcmp(context->owner_bindings[b].owner,
+                        context->device_signer,
+                        PUBKEY_SIZE) == 0);
     }
-    PRINTF("condition_is_device_signer: target is not the device signer\n");
-    return false;
+    enum cs_predicate_result result = CS_PREDICATE_UNRESOLVED;
+    if (owned) {
+        PRINTF("condition_is_device_signer_result: the device signer owns the target\n");
+        result = CS_PREDICATE_HOLDS;
+    } else if (bound) {
+        PRINTF("condition_is_device_signer_result: an attested owner is somebody else\n");
+        result = CS_PREDICATE_FAILS;
+    } else {
+        PRINTF("condition_is_device_signer_result: nothing says who owns the target\n");
+    }
+    return result;
+}
+
+// Whether the target is the device user's own signing key or a token account it owns.
+static bool condition_is_device_signer(const uint8_t *target, const cs_merge_context_t *context) {
+    // Two-valued for the hide stage, as above: an unread owner does not pass the rule.
+    bool holds = (condition_is_device_signer_result(target, context) == CS_PREDICATE_HOLDS);
+    PRINTF("condition_is_device_signer: holds=%d\n", holds);
+    return holds;
 }
 
 // Whether the target is a transaction signer that the header declares. The first
@@ -1672,7 +1845,7 @@ static bool condition_is_another_signer(const uint8_t *target, const cs_merge_co
     return pubkey_is_transaction_signer(context->header, target);
 }
 
-// Whether the target appears outside its own instruction: in any other instruction's active
+// Whether the target appears outside its own instruction: in any other instruction's declared
 // ports or in its raw resolved account list, so a reference no port declares still counts.
 static bool condition_account_used_elsewhere(const cs_instruction_result_t *walked_instructions,
                                              size_t count,
@@ -1687,8 +1860,10 @@ static bool condition_account_used_elsewhere(const cs_instruction_result_t *walk
             continue;
         }
         for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
-            if (!walked_instructions[i].resolved_ports[p].excluded &&
-                walked_instructions[i].resolved_ports[p].account != NULL &&
+            // Activation is not consulted: the claim is that the address is referenced, which
+            // an excluded port makes as well as an active one. Reading declared ports is also
+            // what keeps the answer independent of how far the activation walk has got.
+            if (walked_instructions[i].resolved_ports[p].account != NULL &&
                 memcmp(walked_instructions[i].resolved_ports[p].account, target, PUBKEY_SIZE) ==
                     0) {
                 PRINTF("condition_account_used_elsewhere: a port of instruction %d uses it\n",
@@ -1724,7 +1899,8 @@ static bool is_covering_survivor(const bool *survivors,
 static bool instruction_has_active_port_on(const cs_instruction_result_t *item,
                                            const uint8_t *account) {
     for (size_t p = 0; p < item->resolved_port_count; p++) {
-        if (!item->resolved_ports[p].excluded && item->resolved_ports[p].account != NULL &&
+        if (cs_port_is_active(&item->resolved_ports[p]) &&
+            item->resolved_ports[p].account != NULL &&
             memcmp(item->resolved_ports[p].account, account, PUBKEY_SIZE) == 0) {
             PRINTF("instruction_has_active_port_on: port %d moves value on the account\n", (int) p);
             return true;
@@ -1860,7 +2036,7 @@ static bool port_effect_covered_somewhere(const cs_resolved_port_t *hidden_port,
             continue;
         }
         for (size_t p = 0; p < walked_instructions[j].resolved_port_count; p++) {
-            if (!walked_instructions[j].resolved_ports[p].excluded &&
+            if (cs_port_is_active(&walked_instructions[j].resolved_ports[p]) &&
                 walked_instructions[j].resolved_ports[p].account != NULL &&
                 memcmp(walked_instructions[j].resolved_ports[p].account, target, PUBKEY_SIZE) ==
                     0 &&
@@ -1916,7 +2092,7 @@ static bool mint_effect_covered_somewhere(const uint8_t *target,
             continue;
         }
         for (size_t p = 0; p < walked_instructions[j].resolved_port_count; p++) {
-            if (!walked_instructions[j].resolved_ports[p].excluded &&
+            if (cs_port_is_active(&walked_instructions[j].resolved_ports[p]) &&
                 walked_instructions[j].resolved_ports[p].account != NULL &&
                 memcmp(walked_instructions[j].resolved_ports[p].account, target, PUBKEY_SIZE) ==
                     0 &&
@@ -2011,7 +2187,7 @@ static bool condition_account_effects_displayed_elsewhere(
     // re-displayed, on a survivor.
     bool ports_covered = true;
     for (size_t p = 0; p < walked_instructions[current_index].resolved_port_count; p++) {
-        if (walked_instructions[current_index].resolved_ports[p].excluded ||
+        if (!cs_port_is_active(&walked_instructions[current_index].resolved_ports[p]) ||
             walked_instructions[current_index].resolved_ports[p].account == NULL ||
             memcmp(walked_instructions[current_index].resolved_ports[p].account,
                    target,
@@ -2106,7 +2282,9 @@ static bool hide_condition_holds(uint8_t condition,
     bool holds = false;
     switch (condition) {
         case CS_HIDE_CONDITION_CREATED_IN_TRANSACTION:
-            holds = condition_created_in_transaction(walked_instructions, count, target);
+            holds = condition_created_in_transaction(walked_instructions,
+                                                     instruction_index,
+                                                     target);
             break;
         case CS_HIDE_CONDITION_IS_SIGNER:
             holds = condition_is_device_signer(target, context);
@@ -2137,64 +2315,132 @@ static bool hide_condition_holds(uint8_t condition,
 }
 
 // ============================================================================
+// Intent-less removal
+// ============================================================================
+
+// Whether an instruction carries no value flow and no intent, so nothing about it is the
+// user's business. Account initialisation is the typical case.
+static bool instruction_is_intent_less(const cs_instruction_result_t *item) {
+    if (!cs_instruction_template_is_hidden(item->template)) {
+        PRINTF("instruction_is_intent_less: the descriptor declares an intent\n");
+        return false;
+    }
+    // A predicate the device could not evaluate leaves an empty port list recording what went
+    // unread, not what does not happen, so the reading below is not available.
+    if (instruction_is_pinned(item)) {
+        PRINTF("instruction_is_intent_less: a port went unread, the instruction is pinned\n");
+        return false;
+    }
+    if (count_directional_ports(item, CS_PORT_DIRECTION_INPUT) != 0 ||
+        count_directional_ports(item, CS_PORT_DIRECTION_OUTPUT) != 0) {
+        PRINTF("instruction_is_intent_less: the instruction still moves value\n");
+        return false;
+    }
+    PRINTF("instruction_is_intent_less: no value flow and no intent\n");
+    return true;
+}
+
+// ============================================================================
 // Annotate stage
 // ============================================================================
 
-// Evaluate one ACTIVE_WHEN predicate against the port it guards. `mint` is the 32-byte
-// operand of a MINT_PREDICATE, NULL for the port-account conditions.
-static bool active_when_predicate_holds(uint8_t opcode,
-                                        const uint8_t *mint,
-                                        const cs_resolved_port_t *resolved_port,
-                                        const cs_instruction_result_t *walked_instructions,
-                                        size_t count,
-                                        size_t instruction_index,
-                                        const cs_merge_context_t *context) {
-    PRINTF("active_when_predicate_holds: opcode=%d\n", opcode);
-    bool holds = false;
-    switch (opcode) {
-        case CS_ACTIVE_WHEN_CREATED_IN_TRANSACTION:
-            holds = condition_created_in_transaction(walked_instructions,
-                                                     count,
-                                                     resolved_port->account);
-            break;
-        case CS_ACTIVE_WHEN_IS_SIGNER:
-            holds = condition_is_device_signer(resolved_port->account, context);
-            break;
-        case CS_ACTIVE_WHEN_ACCOUNT_USED_ELSEWHERE:
-            holds = condition_account_used_elsewhere(walked_instructions,
-                                                     count,
-                                                     instruction_index,
-                                                     resolved_port->account);
-            break;
-        case CS_ACTIVE_WHEN_MINT_PREDICATE:
-            // The port must have resolved a mint, and it must be the one the predicate names.
-            holds = (resolved_port->mint != NULL &&
-                     memcmp(resolved_port->mint, mint, PUBKEY_SIZE) == 0);
-            break;
-        case CS_ACTIVE_WHEN_IS_ANOTHER_SIGNER:
-            holds = condition_is_another_signer(resolved_port->account, context);
-            break;
-        default:
-            PRINTF("active_when_predicate_holds: unexpected opcode %d\n", opcode);
-            holds = false;
-            break;
+// Whether the port's token is the mint a MINT_PREDICATE names. UNRESOLVED when the port
+// carries a token reference no attestation covered: it means to name a mint and the device
+// could not read which, so the predicate has no subject.
+static enum cs_predicate_result mint_predicate_result(const cs_resolved_port_t *resolved_port,
+                                                      const uint8_t *mint) {
+    enum cs_predicate_result result = CS_PREDICATE_FAILS;
+    if (resolved_port->mint != NULL) {
+        if (memcmp(resolved_port->mint, mint, PUBKEY_SIZE) == 0) {
+            PRINTF("mint_predicate_result: the port's mint is the one named\n");
+            result = CS_PREDICATE_HOLDS;
+        } else {
+            PRINTF("mint_predicate_result: the port names another mint\n");
+        }
+    } else if (port_token_is_a_reference(resolved_port)) {
+        PRINTF("mint_predicate_result: token reference resolved to no mint\n");
+        result = CS_PREDICATE_UNRESOLVED;
+    } else {
+        // A port naming no token, or naming lamports, is not the mint this predicate names,
+        // and that is an answer rather than a gap.
+        PRINTF("mint_predicate_result: the port names no token this predicate can be\n");
     }
-    return holds;
+    return result;
 }
 
-// Decode and evaluate one port's ACTIVE_WHEN predicate stream, and exclude the port unless
-// every predicate holds. The stream is a sequence of one-byte opcodes; MINT_PREDICATE
-// carries a 32-byte operand, the rest none. Returns 0, -1 on a malformed stream.
+// Evaluate one ACTIVE_WHEN predicate against the port it guards. `mint` is the 32-byte
+// operand of a MINT_PREDICATE, NULL for the port-account conditions.
+static enum cs_predicate_result active_when_predicate_result(
+    uint8_t opcode,
+    const uint8_t *mint,
+    const cs_resolved_port_t *resolved_port,
+    const cs_instruction_result_t *walked_instructions,
+    size_t count,
+    size_t instruction_index,
+    const cs_merge_context_t *context) {
+    PRINTF("active_when_predicate_result: opcode=%d\n", opcode);
+    // Every predicate in the vocabulary is about the port's account, directly or through the
+    // token it holds. A port that resolved none leaves all of them without a subject.
+    if (!resolved_port->resolved || resolved_port->account == NULL) {
+        PRINTF("active_when_predicate_result: the port resolved no account\n");
+        return CS_PREDICATE_UNRESOLVED;
+    }
+    enum cs_predicate_result result = CS_PREDICATE_FAILS;
+    switch (opcode) {
+        case CS_ACTIVE_WHEN_CREATED_IN_TRANSACTION:
+            result = condition_created_in_transaction_result(walked_instructions,
+                                                             instruction_index,
+                                                             resolved_port->account);
+            break;
+        case CS_ACTIVE_WHEN_IS_SIGNER:
+            result = condition_is_device_signer_result(resolved_port->account, context);
+            break;
+        case CS_ACTIVE_WHEN_ACCOUNT_USED_ELSEWHERE:
+            // Decidable from the signed message alone: it reads the instructions' declared
+            // account lists, which no attestation supplies.
+            if (condition_account_used_elsewhere(walked_instructions,
+                                                 count,
+                                                 instruction_index,
+                                                 resolved_port->account)) {
+                result = CS_PREDICATE_HOLDS;
+            }
+            break;
+        case CS_ACTIVE_WHEN_MINT_PREDICATE:
+            result = mint_predicate_result(resolved_port, mint);
+            break;
+        case CS_ACTIVE_WHEN_IS_ANOTHER_SIGNER:
+            // Decidable too: it reads the transaction's signer list. A token account is a
+            // program address and can never sign, so no owner binding changes the answer.
+            if (condition_is_another_signer(resolved_port->account, context)) {
+                result = CS_PREDICATE_HOLDS;
+            }
+            break;
+        default:
+            PRINTF("active_when_predicate_result: unexpected opcode %d\n", opcode);
+            result = CS_PREDICATE_FAILS;
+            break;
+    }
+    return result;
+}
+
+// Decode and evaluate one port's ACTIVE_WHEN predicate stream, and settle the port's
+// activation. The stream is a sequence of one-byte opcodes; MINT_PREDICATE carries a 32-byte
+// operand, the rest none. Returns 0, -1 on a malformed stream.
 static int annotate_one_port(cs_resolved_port_t *resolved_port,
                              const cs_value_flow_port_t *template_port,
                              const cs_instruction_result_t *walked_instructions,
                              size_t count,
                              size_t instruction_index,
                              const cs_merge_context_t *context) {
-    // A port with no ACTIVE_WHEN keeps the loop below unentered, so it stays included.
+    // The predicates are ANDed, and the asymmetry between the two negatives is the whole of
+    // it. One predicate that did not hold settles the port on its own, since under AND
+    // nothing left unread could have brought it back. One that went unread settles nothing,
+    // and only decides the port when every other predicate held.
     size_t offset = 0;
-    bool all_hold = true;
-    while (offset < template_port->active_when_size && all_hold) {
+    // A port with no ACTIVE_WHEN keeps the loop below unentered, so it stays active.
+    enum cs_port_activation activation = CS_PORT_ACTIVATION_ACTIVE;
+    bool saw_unresolved = false;
+    while (offset < template_port->active_when_size && activation != CS_PORT_ACTIVATION_INACTIVE) {
         uint8_t opcode = template_port->active_when[offset];
         offset++;
         const uint8_t *mint = NULL;
@@ -2210,37 +2456,42 @@ static int annotate_one_port(cs_resolved_port_t *resolved_port,
                    opcode != CS_ACTIVE_WHEN_IS_SIGNER &&
                    opcode != CS_ACTIVE_WHEN_ACCOUNT_USED_ELSEWHERE &&
                    opcode != CS_ACTIVE_WHEN_IS_ANOTHER_SIGNER) {
+            // The opcode fixes the operand length, so an unknown one leaves the rest of the
+            // stream unreadable. Refusing beats guessing where the next predicate starts.
             PRINTF("annotate_one_port: unknown ACTIVE_WHEN opcode %d\n", opcode);
             return -1;
         }
-        if (!active_when_predicate_holds(opcode,
-                                         mint,
-                                         resolved_port,
-                                         walked_instructions,
-                                         count,
-                                         instruction_index,
-                                         context)) {
-            all_hold = false;
+        enum cs_predicate_result result = active_when_predicate_result(opcode,
+                                                                       mint,
+                                                                       resolved_port,
+                                                                       walked_instructions,
+                                                                       count,
+                                                                       instruction_index,
+                                                                       context);
+        if (result == CS_PREDICATE_FAILS) {
+            activation = CS_PORT_ACTIVATION_INACTIVE;
+        } else if (result == CS_PREDICATE_UNRESOLVED) {
+            saw_unresolved = true;
         }
     }
-    resolved_port->excluded = !all_hold;
-    PRINTF("annotate_one_port: instruction %d excluded=%d\n", (int) instruction_index, !all_hold);
+    if (activation == CS_PORT_ACTIVATION_ACTIVE && saw_unresolved) {
+        activation = CS_PORT_ACTIVATION_UNRESOLVED;
+    }
+    resolved_port->activation = activation;
+    PRINTF("annotate_one_port: instruction %d activation=%d\n",
+           (int) instruction_index,
+           activation);
     return 0;
 }
 
-// Evaluate every port's ACTIVE_WHEN predicates so an excluded port is invisible to the merge
-// scan and the renderer, as if the descriptor had never declared it. Returns 0, -1 on a
-// malformed predicate stream.
+// Settle every port's activation, so an excluded port declares no leg for the merge scan or
+// the renderer. Returns 0, -1 on a malformed predicate stream.
 static int annotate_ports(cs_instruction_result_t *walked_instructions,
                           size_t count,
                           const cs_merge_context_t *context) {
-    // Every port starts included before any predicate runs, so a condition that reads another
-    // port's exclusion never depends on evaluation order having reached it yet.
-    for (size_t i = 0; i < count; i++) {
-        for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
-            walked_instructions[i].resolved_ports[p].excluded = false;
-        }
-    }
+    // Transaction order, ports in declaration order. CREATED_IN_TRANSACTION is the one
+    // predicate that reads activation, and it looks strictly backwards, so every port it
+    // reads has already settled and no result depends on how far this walk has got.
     for (size_t i = 0; i < count; i++) {
         for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
             if (annotate_one_port(&walked_instructions[i].resolved_ports[p],
@@ -2338,10 +2589,21 @@ static void apply_hide_rules(const cs_instruction_result_t *walked_instructions,
                              const merge_scratch_t *scratch,
                              bool *survivors) {
     for (size_t i = 0; i < count; i++) {
-        // A survivor with no template carries no HIDE_RULEs, so nothing can hide it.
-        if (survivors[i] && walked_instructions[i].template != NULL &&
-            walked_instructions[i].template->hide_rule_count > 0 &&
-            instruction_is_hidden(walked_instructions, count, i, context, survivors, scratch)) {
+        if (instruction_is_pinned(&walked_instructions[i])) {
+            // A HIDE_RULE reasons about accounts and never about the movement that went
+            // unread, so passing one says nothing about whether that movement reaches a
+            // screen. ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE in particular passes on an
+            // instruction whose effects were all excluded, with nothing left to cover.
+            PRINTF("apply_hide_rules: instruction %d is pinned, it keeps its screen\n", (int) i);
+        } else if (survivors[i] && walked_instructions[i].template != NULL &&
+                   walked_instructions[i].template->hide_rule_count > 0 &&
+                   instruction_is_hidden(walked_instructions,
+                                         count,
+                                         i,
+                                         context,
+                                         survivors,
+                                         scratch)) {
+            // A survivor with no template carries no HIDE_RULEs, so nothing can hide it.
             PRINTF("apply_hide_rules: instruction %d hidden\n", (int) i);
             survivors[i] = false;
         }
@@ -2461,11 +2723,11 @@ static int merge_engine_run_inner(cs_instruction_result_t *walked_instructions,
     build_safe_accounts(walked_instructions, count, scratch);
     run_merge_scan(walked_instructions, count, scratch, guarded_accounts);
 
-    // Hidden instructions drop out here and not before the scan, so the passes above still
-    // read their writable accounts and their ACCOUNT_RESETs.
+    // Intent-less instructions drop out here and not before the scan, so the passes above
+    // still read their writable accounts and their ACCOUNT_RESETs.
     for (size_t i = 0; i < count; i++) {
         survivors[i] = !scratch->states[i].consumed &&
-                       !cs_instruction_template_is_hidden(walked_instructions[i].template);
+                       !instruction_is_intent_less(&walked_instructions[i]);
         PRINTF("merge_engine_run_inner: instruction %d survives=%d\n", (int) i, survivors[i]);
     }
 

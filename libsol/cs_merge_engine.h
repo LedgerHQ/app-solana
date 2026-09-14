@@ -5,10 +5,12 @@
 // Receives the per-instruction resolved leaf values and reduces the transaction to the
 // intent the user reviews, over three stages run in order:
 //
-//   - Annotate: each port's ACTIVE_WHEN predicates are evaluated; a port failing any
-//     predicate is excluded, so the rest of the engine and the renderer behave as if that
-//     port were never declared. Runs before the collapse scan, since it changes the port
-//     set the scan sees.
+//   - Annotate: each port's ACTIVE_WHEN predicates are evaluated; a port whose predicates
+//     did not all hold is excluded, so it contributes no leg and the renderer draws nothing
+//     for it. Runs before the collapse scan, since it changes the port set the scan sees.
+//     A port excluded on a predicate the device could not evaluate pins its instruction: the
+//     device cannot say whether the movement happens, so the instruction neither merges nor
+//     hides and reaches a screen on its own display fields.
 //   - Merge (collapse): chains of value-flow legs that describe one movement are fused, so
 //     the review shows the intent rather than the plumbing. Two rules apply at a junction,
 //     the account both a downstream input port and an upstream output port name:
@@ -26,8 +28,11 @@
 //     (AND within a set, OR across sets); a survivor whose rules pass is dropped from the
 //     output so its plumbing does not reach the screen.
 //
-// Instructions hidden by an empty OPERATION_TYPE are dropped too, after the scan rather than
-// before, so their writable accounts and ACCOUNT_RESETs still reach the guards above.
+// Intent-less instructions are dropped too: those declaring no OPERATION_TYPE and left with no
+// port at all, which carry neither value flow nor anything else the user needs. That happens
+// after the scan rather than before, so their writable accounts and ACCOUNT_RESETs still reach
+// the guards above. A pinned instruction is never dropped this way, since its empty port list
+// records what went unread rather than what does not happen.
 //
 // Output is a caller-provided bool array: survivors[i] == true means
 // walked_instructions[i] should be rendered.
@@ -40,15 +45,26 @@
 #include "cs_instruction_template.h"
 #include "sol/parser.h"
 
+// What the Annotate stage concluded about one port's ACTIVE_WHEN predicates. Inactive and
+// unresolved both exclude the port, since neither leaves an amount or a token to draw. They
+// differ in what the rest of the engine may read into the gap: inactive is an answer about
+// this transaction, unresolved is the absence of one.
+enum cs_port_activation {
+    // Every predicate was evaluated and held. Value 0, so a port with no ACTIVE_WHEN and any
+    // port before annotation runs is active.
+    CS_PORT_ACTIVATION_ACTIVE = 0,
+    // Every predicate was evaluated and at least one did not hold.
+    CS_PORT_ACTIVATION_INACTIVE,
+    // At least one predicate could not be evaluated, and none was evaluated false.
+    CS_PORT_ACTIVATION_UNRESOLVED,
+};
+
 // Resolved form of one VALUE_FLOW_PORT, produced by the finalize walk. Concrete
 // values mirror the descriptor port in cs_value_flow_port_t. Borrowed pointers
 // reference the buffered transaction / ALT cache / token-account cache / template.
 typedef struct cs_resolved_port_s {
     bool resolved;  // account candidate resolved to a concrete pubkey
-    // Set by the Annotate stage when an ACTIVE_WHEN predicate excludes the port, so every
-    // later stage and the renderer treat it as never declared. Zero-initialised, so a port
-    // with no ACTIVE_WHEN, and any port before annotation runs, is included.
-    bool excluded;
+    uint8_t activation;  // enum cs_port_activation, written by the Annotate stage
     const uint8_t *account;    // resolved port account, or NULL
     uint8_t account_index;     // accounts-array slot `account` resolved to
     uint8_t value_kind;        // enum cs_port_value_kind
@@ -146,6 +162,9 @@ typedef struct cs_merge_context_s {
     const cs_owner_binding_t *owner_bindings;
     size_t owner_binding_count;
 } cs_merge_context_t;
+
+// Whether a port contributes a leg and a screen line, which only an ACTIVE port does.
+bool cs_port_is_active(const cs_resolved_port_t *port);
 
 // Run the merge engine over the walked instructions. Fills survivors[i] = true for each
 // instruction that should be displayed, and rewrites the junction ports of the survivors

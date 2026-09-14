@@ -453,8 +453,10 @@ int cs_instruction_template_set_owner_assoc(uint8_t account_idx,
 int cs_instruction_template_set_account_schema(const uint8_t *payload, size_t size);
 
 // Promote the in-flight builder into the committed array. Must be called only
-// once the substructure accumulation has matched the committed target. Returns 0
-// on success, -1 when no builder is open or the array cannot be grown.
+// once the substructure accumulation has matched the committed target. Refuses a
+// template declaring a VALUE_FLOW_PORT under an empty OPERATION_TYPE. Returns 0
+// on success, -1 when no builder is open, the template is refused, or the array
+// cannot be grown.
 int cs_instruction_template_commit(void);
 
 // Number of committed (whole, walker-ready) templates.

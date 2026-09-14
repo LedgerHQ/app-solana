@@ -899,8 +899,11 @@ static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
                 return -1;
             }
         }
+        // No binding and no declared fallback leaves the port without a mint. The token
+        // account's own address is not one, and writing it here would answer with a mint the
+        // descriptor never named instead of reporting that none was read.
         if (mint == NULL) {
-            mint = token_ref;
+            PRINTF("finalize cs: port %d RESOLVE token bound to no mint\n", (int) p);
         }
         resolved_ports[p].mint = mint;
     }

@@ -407,6 +407,39 @@ static void test_commit_no_builder(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// A port under an empty OPERATION_TYPE states both that the instruction moves value and
+// that it carries nothing the user needs. The descriptor is refused rather than read one
+// way or the other.
+static void test_commit_port_without_operation_type_refused(void) {
+    printf("  test_commit_port_without_operation_type_refused\n");
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+    memcpy(builder->program_id, PROGRAM_A, 32);
+    assert(cs_instruction_template_set_discriminator(DISC_A, sizeof(DISC_A)) == 0);
+
+    uint8_t candidate = 0;
+    cs_value_flow_port_t port;
+    memset(&port, 0, sizeof(port));
+    port.direction = CS_PORT_DIRECTION_OUTPUT;
+    port.account_candidates = &candidate;
+    port.candidate_count = 1;
+    assert(cs_instruction_template_add_port(&port) == 0);
+
+    assert(cs_instruction_template_commit() == -1);
+    assert(cs_instruction_template_committed_count() == 0);
+
+    // The same template commits once it declares what the instruction does.
+    assert(cs_instruction_template_set_operation_type("Transfer", 8) == 0);
+    assert(cs_instruction_template_commit() == 0);
+    assert(cs_instruction_template_committed_count() == 1);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 static void test_commit_grows_past_old_cap(void) {
     printf("  test_commit_grows_past_old_cap\n");
     mock_mem_reset();
@@ -866,6 +899,7 @@ int main(void) {
     test_add_display_fields_grows_past_old_cap();
     test_add_display_field_growth_alloc_fail();
     test_commit_no_builder();
+    test_commit_port_without_operation_type_refused();
     test_commit_grows_past_old_cap();
     test_commit_pool_exhaustion_refused();
     test_open_discards_previous_builder();

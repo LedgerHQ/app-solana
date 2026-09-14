@@ -854,6 +854,18 @@ int cs_instruction_template_commit(void) {
         return -1;
     }
 
+    // An empty OPERATION_TYPE is the annotation saying the instruction carries nothing the
+    // user needs, and a port is value moving, which is the one thing a review must show.
+    // The two together state both at once, and neither reading of such a descriptor is
+    // safe: drawn, it has no intent to put on the screen; removed, it takes a movement off
+    // it. The contradiction is settled here rather than at display time.
+    if (G_template_table->builder->operation_type == NULL &&
+        G_template_table->builder->port_count > 0) {
+        PRINTF("cs_instruction_template_commit: %d ports declared under no OPERATION_TYPE\n",
+               (int) G_template_table->builder->port_count);
+        return -1;
+    }
+
     // Grow the pointer array by one, then hand the builder block over: a zero-copy
     // transfer, so the builder's idl_type_pool rides along with no aliasing.
     cs_instruction_template_t **grown = APP_MEM_REALLOC(

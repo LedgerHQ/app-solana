@@ -172,6 +172,15 @@ static void item_set_port_unresolved_token(test_item_t *item, size_t port_index)
     item->resolved_ports[port_index].mint = NULL;
 }
 
+// Give one port a DIRECT token whose mint path yielded nothing. It points into the
+// instruction data rather than at an attestation, and is a reference the device could not
+// read all the same.
+static void item_set_port_unresolved_direct_token(test_item_t *item, size_t port_index) {
+    assert(port_index < item->template.port_count);
+    item->resolved_ports[port_index].token_kind = CS_TOKEN_KIND_DIRECT;
+    item->resolved_ports[port_index].mint = NULL;
+}
+
 static void item_set_port_value_kind(test_item_t *item, size_t port_index, uint8_t value_kind) {
     assert(port_index < item->template.port_count);
     item->resolved_ports[port_index].value_kind = value_kind;
@@ -192,6 +201,12 @@ static void item_add_reset(test_item_t *item, const uint8_t *account, const uint
     }
     item->template.account_reset_count++;
     item->result.resolved_reset_count = item->template.account_reset_count;
+}
+
+// Drop every port the item declares, for an instruction that moves no value.
+static void item_clear_ports(test_item_t *item) {
+    item->template.port_count = 0;
+    item->result.resolved_port_count = 0;
 }
 
 // Drop every ACCOUNT_RESET the item declares, for a template that vouches for nothing.
@@ -1888,7 +1903,7 @@ static void test_active_when_mint_predicate_match(void) {
 
     bool survivor = false;
     assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == 0);
-    assert(item.resolved_ports[0].excluded == false);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_ACTIVE);
     assert(survivor == true);
 }
 
@@ -1906,7 +1921,7 @@ static void test_active_when_mint_predicate_mismatch(void) {
 
     bool survivor = false;
     assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == 0);
-    assert(item.resolved_ports[0].excluded == true);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
 }
 
 // A MINT_PREDICATE excludes a port whose token never resolved to a mint.
@@ -1922,7 +1937,7 @@ static void test_active_when_mint_predicate_no_mint(void) {
 
     bool survivor = false;
     assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == 0);
-    assert(item.resolved_ports[0].excluded == true);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
 }
 
 // An excluded junction port is invisible to the scan, so a pair that would collapse over it
@@ -1981,8 +1996,9 @@ static void test_active_when_unknown_opcode(void) {
     assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == -1);
 }
 
-// IS_SIGNER keeps the port active when its account is the device signer, and excludes it for
-// any other account.
+// IS_SIGNER keeps the port active when its account is the device signer. On an account no
+// binding names an owner for, it reports an unknown: such an account is not one known to
+// belong to somebody else, and the instruction is pinned to the review rather than emptied.
 static void test_active_when_is_signer(void) {
     printf("  test_active_when_is_signer\n");
     mock_mem_reset();
@@ -1996,14 +2012,16 @@ static void test_active_when_is_signer(void) {
     item_set_port_active_when(&owned, 0, stream, sizeof(stream));
     bool survivor = false;
     assert(cs_merge_engine_run(&owned.result, 1, &ctx.context, &survivor) == 0);
-    assert(owned.resolved_ports[0].excluded == false);
+    assert(owned.resolved_ports[0].activation == CS_PORT_ACTIVATION_ACTIVE);
 
     test_item_t foreign;
     item_init(&foreign);
     item_add_port(&foreign, CS_PORT_DIRECTION_OUTPUT, ACCT_OTHER, AMT_100);
     item_set_port_active_when(&foreign, 0, stream, sizeof(stream));
+    survivor = false;
     assert(cs_merge_engine_run(&foreign.result, 1, &ctx.context, &survivor) == 0);
-    assert(foreign.resolved_ports[0].excluded == true);
+    assert(foreign.resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivor == true);
 }
 
 // ACCOUNT_USED_ELSEWHERE keeps the port active only when the account appears in another
@@ -2023,13 +2041,262 @@ static void test_active_when_account_used_elsewhere(void) {
     cs_instruction_result_t used[2] = {guarded.result, other.result};
     bool survivors[2] = {false, false};
     assert(cs_merge_engine_run(used, 2, NULL, survivors) == 0);
-    assert(used[0].resolved_ports[0].excluded == false);
+    assert(used[0].resolved_ports[0].activation == CS_PORT_ACTIVATION_ACTIVE);
 
     // With no other instruction referencing it, the same port is excluded.
     item_init(&other);
     cs_instruction_result_t alone[2] = {guarded.result, other.result};
     assert(cs_merge_engine_run(alone, 2, NULL, survivors) == 0);
-    assert(alone[0].resolved_ports[0].excluded == true);
+    assert(alone[0].resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
+}
+
+// A MINT_PREDICATE over a token reference no attestation covered decides nothing: the host
+// chose not to send the state, so the port is unresolved rather than inactive and its
+// instruction keeps its screen.
+static void test_active_when_mint_predicate_unread_token(void) {
+    printf("  test_active_when_mint_predicate_unread_token\n");
+    mock_mem_reset();
+    test_item_t item;
+    item_init(&item);
+    item_add_port(&item, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_unresolved_token(&item, 0);
+    uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    item_set_port_active_when(&item, 0, stream, sizeof(stream));
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == 0);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivor == true);
+}
+
+// The same over a DIRECT token that resolved to no mint. What makes the answer a gap is the
+// port carrying a token reference the device could not read, not where the reference points.
+static void test_active_when_mint_predicate_unread_direct_token(void) {
+    printf("  test_active_when_mint_predicate_unread_direct_token\n");
+    mock_mem_reset();
+    test_item_t item;
+    item_init(&item);
+    item_add_port(&item, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_unresolved_direct_token(&item, 0);
+    uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    item_set_port_active_when(&item, 0, stream, sizeof(stream));
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == 0);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivor == true);
+}
+
+// A NATIVE port names the wrapped-SOL mint outright, so it carries no reference and holding
+// no mint of its own is an answer: it is not the mint the predicate names.
+static void test_active_when_mint_predicate_native_port_decides(void) {
+    printf("  test_active_when_mint_predicate_native_port_decides\n");
+    mock_mem_reset();
+    test_item_t item;
+    item_init(&item);
+    item_add_port(&item, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    item_set_port_active_when(&item, 0, stream, sizeof(stream));
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == 0);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
+}
+
+// Three-valued AND: a predicate that did not hold settles the port even when an earlier one
+// went unread, because under AND nothing unread could have brought it back.
+static void test_active_when_evaluated_false_outranks_unread(void) {
+    printf("  test_active_when_evaluated_false_outranks_unread\n");
+    mock_mem_reset();
+    // Stream: MINT_PREDICATE(MINT_X) over an unread token, then ACCOUNT_USED_ELSEWHERE on an
+    // account no other instruction mentions. The unread one comes first, so the result is the
+    // composition rather than the loop stopping early.
+    uint8_t stream[34] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    stream[33] = CS_ACTIVE_WHEN_ACCOUNT_USED_ELSEWHERE;
+
+    test_item_t item;
+    test_item_t other;
+    item_init(&item);
+    item_init(&other);
+    item_add_port(&item, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_unresolved_token(&item, 0);
+    item_set_port_active_when(&item, 0, stream, sizeof(stream));
+
+    cs_instruction_result_t items[2] = {item.result, other.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(items[0].resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
+}
+
+// Three-valued AND: a predicate that held leaves an unread one deciding the port, so the
+// port is unresolved rather than active.
+static void test_active_when_held_and_unread_is_unread(void) {
+    printf("  test_active_when_held_and_unread_is_unread\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    // Stream: IS_SIGNER, which holds on the device signer, then MINT_PREDICATE over an unread
+    // token.
+    uint8_t stream[34] = {CS_ACTIVE_WHEN_IS_SIGNER, CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[2], MINT_X, 32);
+
+    test_item_t item;
+    item_init(&item);
+    item_add_port(&item, CS_PORT_DIRECTION_OUTPUT, SIGNER_DEVICE, AMT_100);
+    item_set_port_unresolved_token(&item, 0);
+    item_set_port_active_when(&item, 0, stream, sizeof(stream));
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&item.result, 1, &ctx.context, &survivor) == 0);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivor == true);
+}
+
+// CREATED_IN_TRANSACTION reads only instructions before its own: an account created later
+// does not exist where this instruction executes.
+static void test_active_when_created_looks_backwards(void) {
+    printf("  test_active_when_created_looks_backwards\n");
+    mock_mem_reset();
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_CREATED_IN_TRANSACTION};
+
+    test_item_t guarded;
+    test_item_t creator;
+    item_init(&guarded);
+    item_init(&creator);
+    item_add_port(&guarded, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_active_when(&guarded, 0, stream, sizeof(stream));
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+
+    // The creation comes after the port that asks, so the predicate does not hold.
+    cs_instruction_result_t after[2] = {guarded.result, creator.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(after, 2, NULL, survivors) == 0);
+    assert(after[0].resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
+
+    // The same two instructions the other way round: the creation precedes the port and the
+    // predicate holds.
+    item_init(&guarded);
+    item_init(&creator);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_add_port(&guarded, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_active_when(&guarded, 0, stream, sizeof(stream));
+    cs_instruction_result_t before[2] = {creator.result, guarded.result};
+    assert(cs_merge_engine_run(before, 2, NULL, survivors) == 0);
+    assert(before[1].resolved_ports[0].activation == CS_PORT_ACTIVATION_ACTIVE);
+}
+
+// A zero-amount port whose token reference went unread is not a creation marker that is
+// absent: CREATED_IN_TRANSACTION reports the unknown rather than answering no.
+static void test_active_when_created_unread_marker(void) {
+    printf("  test_active_when_created_unread_marker\n");
+    mock_mem_reset();
+    test_item_t creator;
+    test_item_t guarded;
+    item_init(&creator);
+    item_init(&guarded);
+    // Zero amount, but the port means to name a token and no attestation resolved it.
+    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_set_port_unresolved_token(&creator, 0);
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_CREATED_IN_TRANSACTION};
+    item_add_port(&guarded, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_active_when(&guarded, 0, stream, sizeof(stream));
+
+    cs_instruction_result_t items[2] = {creator.result, guarded.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(items[1].resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivors[1] == true);
+}
+
+// The same over a DIRECT token that resolved to no mint, which is a reference the device
+// could not read exactly as a RESOLVE one is.
+static void test_active_when_created_unread_direct_marker(void) {
+    printf("  test_active_when_created_unread_direct_marker\n");
+    mock_mem_reset();
+    test_item_t creator;
+    test_item_t guarded;
+    item_init(&creator);
+    item_init(&guarded);
+    item_add_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_0);
+    item_set_port_unresolved_direct_token(&creator, 0);
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_CREATED_IN_TRANSACTION};
+    item_add_port(&guarded, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_active_when(&guarded, 0, stream, sizeof(stream));
+
+    cs_instruction_result_t items[2] = {creator.result, guarded.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(items[1].resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivors[1] == true);
+}
+
+// CREATED_IN_TRANSACTION inherits the unknowns of the ports it reads: a preceding instruction
+// that lost a port on the account might have been the one creating it.
+static void test_active_when_created_inherits_unread_port(void) {
+    printf("  test_active_when_created_inherits_unread_port\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    test_item_t earlier;
+    test_item_t guarded;
+    item_init(&earlier);
+    item_init(&guarded);
+    // The earlier instruction's port on the junction goes unread: no binding says who owns
+    // that account.
+    uint8_t signer_stream[1] = {CS_ACTIVE_WHEN_IS_SIGNER};
+    item_add_port(&earlier, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_active_when(&earlier, 0, signer_stream, sizeof(signer_stream));
+    uint8_t created_stream[1] = {CS_ACTIVE_WHEN_CREATED_IN_TRANSACTION};
+    item_add_port(&guarded, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_active_when(&guarded, 0, created_stream, sizeof(created_stream));
+
+    cs_instruction_result_t items[2] = {earlier.result, guarded.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(items[0].resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(items[1].resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+}
+
+// An instruction that lost a declared port takes no part in a merge. Excluding one port in
+// each direction leaves the rest facing counterparts the descriptor never paired: here the
+// surviving 50 leg would be folded onto an endpoint the descriptor placed opposite the 100.
+static void test_merge_refused_after_a_port_is_excluded(void) {
+    printf("  test_merge_refused_after_a_port_is_excluded\n");
+    mock_mem_reset();
+    test_item_t upstream;
+    test_item_t downstream;
+    item_init(&upstream);
+    item_init(&downstream);
+    // 100 in from the user's account and 50 in from another, 100 out to the junction and 50
+    // out elsewhere. The descriptor pairs them by position: 100 in against 100 out.
+    item_add_port(&upstream, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&upstream, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
+    item_add_port(&upstream, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&upstream, CS_PORT_DIRECTION_OUTPUT, ACCT_FAR, AMT_50);
+    // The first input and the second output are excluded, which shifts the two directions by
+    // different amounts.
+    uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    item_set_port_active_when(&upstream, 0, stream, sizeof(stream));
+    item_set_port_active_when(&upstream, 3, stream, sizeof(stream));
+    item_add_port(&downstream, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&downstream, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[2] = {upstream.result, downstream.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(items[0].resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
+    assert(items[0].resolved_ports[3].activation == CS_PORT_ACTIVATION_INACTIVE);
+    // Both keep their screen, and the downstream leg still names the junction it reads rather
+    // than the account the shifted pairing would have stamped on it.
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(items[1].resolved_ports[0].amount_le == AMT_100);
 }
 
 // ---- Hide stage -------------------------------------------------------------
@@ -2546,7 +2813,7 @@ static void test_active_when_multiple_predicates_anded(void) {
     item_set_port_active_when(&mismatch, 0, stream, sizeof(stream));
     bool survivor = false;
     assert(cs_merge_engine_run(&mismatch.result, 1, &ctx.context, &survivor) == 0);
-    assert(mismatch.resolved_ports[0].excluded == true);
+    assert(mismatch.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
 
     // With both predicates satisfied the port stays active.
     test_item_t both;
@@ -2555,7 +2822,7 @@ static void test_active_when_multiple_predicates_anded(void) {
     item_set_port_mint(&both, 0, MINT_X);
     item_set_port_active_when(&both, 0, stream, sizeof(stream));
     assert(cs_merge_engine_run(&both.result, 1, &ctx.context, &survivor) == 0);
-    assert(both.resolved_ports[0].excluded == false);
+    assert(both.resolved_ports[0].activation == CS_PORT_ACTIVATION_ACTIVE);
 }
 
 // Cross-stage: a creation port excluded by ACTIVE_WHEN is invisible to createdInTransaction,
@@ -2579,9 +2846,64 @@ static void test_hide_created_ignores_excluded_port(void) {
     cs_instruction_result_t items[2] = {creator.result, candidate.result};
     bool survivors[2] = {false, false};
     assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
-    assert(items[0].resolved_ports[0].excluded == true);
+    assert(items[0].resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
     // The creation was excluded, so createdInTransaction is false and the candidate stays visible.
     assert(survivors[1] == true);
+}
+
+// An instruction holding an unread port keeps its screen whatever its HIDE_RULEs say: a rule
+// reasons about accounts and never about the movement that went unread.
+static void test_hide_refused_on_a_pinned_instruction(void) {
+    printf("  test_hide_refused_on_a_pinned_instruction\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    test_item_t pinned;
+    test_item_t other;
+    item_init(&pinned);
+    item_init(&other);
+    item_add_port(&pinned, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    // A second port whose IS_SIGNER goes unread: no binding says who owns the account.
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_IS_SIGNER};
+    item_add_port(&pinned, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
+    item_set_port_active_when(&pinned, 1, stream, sizeof(stream));
+    // A rule set that passes: the source account appears in the other instruction.
+    item_add_hide_rule(&pinned, 0, CS_HIDE_CONDITION_ACCOUNT_USED_ELSEWHERE, ACCT_SOURCE);
+    item_add_account(&other, ACCT_SOURCE);
+
+    cs_instruction_result_t items[2] = {pinned.result, other.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(items[0].resolved_ports[1].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivors[0] == true);
+}
+
+// A port the engine evaluated and found inactive pins nothing: the same instruction with the
+// same passing rule set is hidden, which is what the pin above is measured against.
+static void test_hide_applies_when_the_lost_port_was_decided(void) {
+    printf("  test_hide_applies_when_the_lost_port_was_decided\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    test_item_t hidden;
+    test_item_t other;
+    item_init(&hidden);
+    item_init(&other);
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    // The same second port, excluded on a predicate the engine did evaluate: a native port is
+    // not the mint the predicate names.
+    uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
+    item_set_port_active_when(&hidden, 1, stream, sizeof(stream));
+    item_add_hide_rule(&hidden, 0, CS_HIDE_CONDITION_ACCOUNT_USED_ELSEWHERE, ACCT_SOURCE);
+    item_add_account(&other, ACCT_SOURCE);
+
+    cs_instruction_result_t items[2] = {hidden.result, other.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(items[0].resolved_ports[1].activation == CS_PORT_ACTIVATION_INACTIVE);
+    assert(survivors[0] == false);
 }
 
 // Hide runs over merge survivors: an instruction that absorbed another is still hidden when
@@ -2660,7 +2982,68 @@ static void test_declared_hidden_instruction_still_stops_the_scan(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// A hidden instruction's ACCOUNT_RESET still admits the symbolic junction collapse.
+// An instruction is removed for having no intent only when it also moves no value: the port
+// is the value flow, and value flow is the user's business whatever the intent says.
+static void test_intent_less_removal_needs_empty_ports(void) {
+    printf("  test_intent_less_removal_needs_empty_ports\n");
+    mock_mem_reset();
+
+    test_item_t mover;
+    item_init(&mover);
+    item_add_port(&mover, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    mover.template.operation_type = NULL;
+    bool survivor = false;
+    assert(cs_merge_engine_run(&mover.result, 1, NULL, &survivor) == 0);
+    assert(survivor == true);
+
+    // The same instruction with its port gone carries nothing for the user to review.
+    test_item_t empty;
+    item_init(&empty);
+    item_add_port(&empty, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    empty.template.operation_type = NULL;
+    item_clear_ports(&empty);
+    survivor = false;
+    assert(cs_merge_engine_run(&empty.result, 1, NULL, &survivor) == 0);
+    assert(survivor == false);
+}
+
+// An intent-less instruction whose only port went unread is not one that moves nothing. The
+// empty port list records what the device could not read, so the instruction keeps a screen.
+static void test_intent_less_removal_refused_on_a_pinned_instruction(void) {
+    printf("  test_intent_less_removal_refused_on_a_pinned_instruction\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+
+    test_item_t pinned;
+    item_init(&pinned);
+    // IS_SIGNER on an account no binding names an owner for: the predicate tests nothing.
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_IS_SIGNER};
+    item_add_port(&pinned, CS_PORT_DIRECTION_OUTPUT, ACCT_OTHER, AMT_100);
+    item_set_port_active_when(&pinned, 0, stream, sizeof(stream));
+    pinned.template.operation_type = NULL;
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&pinned.result, 1, &ctx.context, &survivor) == 0);
+    assert(pinned.resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(survivor == true);
+
+    // The same instruction with the predicate evaluated and found false is removed: there the
+    // empty port list is an answer about this transaction.
+    test_item_t decided;
+    item_init(&decided);
+    uint8_t mint_stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&mint_stream[1], MINT_X, 32);
+    item_add_port(&decided, CS_PORT_DIRECTION_OUTPUT, ACCT_OTHER, AMT_100);
+    item_set_port_active_when(&decided, 0, mint_stream, sizeof(mint_stream));
+    decided.template.operation_type = NULL;
+    survivor = false;
+    assert(cs_merge_engine_run(&decided.result, 1, &ctx.context, &survivor) == 0);
+    assert(decided.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
+    assert(survivor == false);
+}
+
+// An intent-less instruction's ACCOUNT_RESET still admits the symbolic junction collapse.
 static void test_declared_hidden_instruction_reset_still_admits(void) {
     printf("  test_declared_hidden_instruction_reset_still_admits\n");
     mock_mem_reset();
@@ -2669,7 +3052,10 @@ static void test_declared_hidden_instruction_reset_still_admits(void) {
     test_item_t transfer;
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
+    // No intent and no port is what removes an instruction. The reset it declares is a
+    // statement about chain state and holds whether or not the instruction has a screen.
     create.template.operation_type = NULL;
+    item_clear_ports(&create);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -2699,8 +3085,8 @@ static void test_declared_hidden_instruction_covers_nothing(void) {
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_SOURCE);
-    // The only other instruction naming the account is itself hidden.
-    item_add_port(&cover, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
+    // The only other instruction naming the account declares no intent and no value flow, so
+    // it is removed and has no screen on which to represent anything.
     item_add_account_field(&cover, ACCT_SOURCE);
     cover.template.operation_type = NULL;
 
@@ -2783,6 +3169,20 @@ int main(void) {
     test_active_when_mint_predicate_mismatch();
     test_active_when_mint_predicate_no_mint();
     test_active_when_excluded_port_breaks_merge();
+    test_active_when_mint_predicate_unread_token();
+    test_active_when_mint_predicate_unread_direct_token();
+    test_active_when_mint_predicate_native_port_decides();
+    test_active_when_evaluated_false_outranks_unread();
+    test_active_when_held_and_unread_is_unread();
+    test_active_when_created_looks_backwards();
+    test_active_when_created_unread_marker();
+    test_active_when_created_unread_direct_marker();
+    test_active_when_created_inherits_unread_port();
+    test_merge_refused_after_a_port_is_excluded();
+    test_hide_refused_on_a_pinned_instruction();
+    test_hide_applies_when_the_lost_port_was_decided();
+    test_intent_less_removal_needs_empty_ports();
+    test_intent_less_removal_refused_on_a_pinned_instruction();
     test_active_when_truncated_mint_predicate();
     test_active_when_unknown_opcode();
     test_active_when_is_signer();
