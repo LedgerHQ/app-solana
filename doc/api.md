@@ -400,6 +400,26 @@ indistinguishable from a container that stated it holds nothing.
 | HIDE_RULE           |   02    |
 | ACCOUNT_RESET       |   03    |
 
+An `ACCOUNT_RESET` states what an account holds once the instruction has run, and the claim
+binds to the triple `(account, VALUE_KIND, mint)` rather than to the address alone. The
+device keys its known-balance map and its safe-account set by that triple, so a claim speaks
+only for legs in its own domain: a token account emptied of tokens still holds lamports. A
+`VALUE_KIND` that is missing or outside the enum is refused, and so is a reset carrying the
+other domain's fields — a `TOKEN` or a `REQUIRE_PRE_BALANCE_ZERO` on a `NATIVE` reset, or a
+`REQUIRE_NATIVE_PRE_BALANCE_ZERO` on an `SPL_TOKEN` one. An `SPL_TOKEN` reset whose `TOKEN`
+resolves to no mint states no domain, so it establishes nothing and vouches for nothing.
+
+Invalidation runs the other way round and names no domain. The known balance a reset
+establishes is dropped as soon as any later instruction lists the account as writable in its
+raw account list, whether or not a port declares the movement, and it is dropped in every
+domain of that account. Read-only references leave it standing. The one exemption is the
+declaring instruction itself, for the account it resets: its reset is applied after its own
+writes, so a create still establishes a balance on the account it creates and writes.
+
+A reset carrying `RESET_SCOPE` serves the safe-account set alone. It establishes no known
+balance and drops any balance already held for the account, and its `RESET_VALUE` is ignored:
+what it vouches for is the scope.
+
 ##### Command
 
 | _CLA_ | _INS_ | _P1_ | _P2_ |   _Lc_   |     _Le_ |
@@ -446,13 +466,21 @@ N/A
 #### Description
 
 _This command provides the chain-attested state of one SPL or Token-2022 account: its mint,
-its owner and its pre-transaction balance. Bound to a device challenge. Requires
+its owner and its two pre-transaction balances. Bound to a device challenge. Requires
 `STREAMING`._
+
+An account holds one balance per domain, and the two do not interact. `PRE_BALANCE` is the
+token balance and speaks for the `SPL_TOKEN` domain of the attested mint.
+`NATIVE_PRE_BALANCE` is the unsynced wrappable lamport excess and speaks for the `NATIVE`
+domain: the lamports above the rent-exempt reserve and, on a wrapped-SOL account, above the
+tokens already reported, which is all a native whole-balance leg can move. Both figures are
+required.
 
 The mint and the owner are optional, so that an account which does not exist on chain yet can
 still be attested: it has neither, and the transaction's own `MINT_ASSOC` / `OWNER_ASSOC`
 bindings supply them. Such an account holds nothing, so a descriptor omitting either field
-must carry a zero pre-balance and is refused otherwise.
+must carry a zero in both balances and is refused otherwise. A state naming no mint vouches
+for the native domain alone, because the token domain it would speak for cannot be named.
 
 The owner binds the account to its owner for the `IS_SIGNER` and `IS_ANOTHER_SIGNER` hide
 conditions only when the account address is the canonical ATA of that owner:

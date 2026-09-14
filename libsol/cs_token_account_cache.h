@@ -30,7 +30,12 @@ typedef struct cs_token_account_s {
     uint8_t mint[PUBKEY_SIZE];
     bool has_owner;
     uint8_t owner[PUBKEY_SIZE];
+    // The token balance before the transaction, in the SPL_TOKEN domain of this mint.
     uint64_t pre_balance;
+    // The unsynced wrappable lamport excess before the transaction, which is the account's
+    // balance in the NATIVE domain: what a SyncNative would newly wrap, and all a native
+    // whole-balance leg on the account can move.
+    uint64_t native_pre_balance;
 } cs_token_account_t;
 
 // Store one token account state keyed by account_address. A NULL `mint` or `owner`
@@ -39,7 +44,8 @@ typedef struct cs_token_account_s {
 int cs_token_account_cache_add(const uint8_t account_address[PUBKEY_SIZE],
                                const uint8_t *mint,
                                const uint8_t *owner,
-                               uint64_t pre_balance);
+                               uint64_t pre_balance,
+                               uint64_t native_pre_balance);
 
 // Find the cached token account state matching account_address. Returns NULL
 // when no descriptor was provided for that account.

@@ -67,7 +67,7 @@ typedef struct cs_resolved_port_s {
     uint8_t activation;  // enum cs_port_activation, written by the Annotate stage
     const uint8_t *account;    // resolved port account, or NULL
     uint8_t account_index;     // accounts-array slot `account` resolved to
-    uint8_t value_kind;        // enum cs_port_value_kind
+    uint8_t value_kind;        // enum cs_value_kind
     uint8_t amount_kind;       // enum cs_amount_kind
     const uint8_t *amount_le;  // little-endian amount bytes, or NULL
     size_t amount_size;
@@ -90,9 +90,13 @@ typedef struct cs_resolved_hide_rule_s {
     const uint8_t *target;  // resolved target pubkey, or NULL
 } cs_resolved_hide_rule_t;
 
-// Resolved form of one ACCOUNT_RESET: the concrete account and the balance it declares.
+// Resolved form of one ACCOUNT_RESET: the concrete account, the domain the claim is held
+// in, and the balance it declares.
 typedef struct cs_resolved_reset_s {
     const uint8_t *account;  // resolved reset account, or NULL
+    uint8_t value_kind;      // enum cs_value_kind
+    uint8_t token_kind;      // enum cs_token_kind
+    const uint8_t *mint;     // resolved mint pubkey, or NULL
     // False when the descriptor carried no RESET_VALUE, which declares zero rather than
     // leaving the balance unknown.
     bool has_amount;

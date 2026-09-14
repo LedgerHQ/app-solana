@@ -142,7 +142,7 @@ static void item_add_port(test_item_t *item,
     item->resolved_ports[p].resolved = true;
     item->resolved_ports[p].account = account;
     item->resolved_ports[p].account_index = (uint8_t) p;
-    item->resolved_ports[p].value_kind = CS_PORT_VALUE_KIND_NATIVE;
+    item->resolved_ports[p].value_kind = CS_VALUE_KIND_NATIVE;
     item->resolved_ports[p].amount_kind = CS_AMOUNT_KIND_NUMERIC;
     item->resolved_ports[p].amount_le = amount_le;
     item->resolved_ports[p].amount_size = 8;
@@ -191,12 +191,16 @@ static void item_set_port_value_kind(test_item_t *item, size_t port_index, uint8
     item->resolved_ports[port_index].value_kind = value_kind;
 }
 
-// Append an ACCOUNT_RESET establishing a balance for an account. A NULL amount
-// stands for an absent RESET_VALUE, which the spec reads as an implicit zero.
+// Append an ACCOUNT_RESET establishing a balance for an account, in the native domain the
+// ports default to. A NULL amount stands for an absent RESET_VALUE, which the spec reads as
+// an implicit zero.
 static void item_add_reset(test_item_t *item, const uint8_t *account, const uint8_t *amount_le) {
     size_t r = item->template.account_reset_count;
     assert(r < MAX_TEST_RESETS);
     item->resolved_resets[r].account = account;
+    item->resets[r].value_kind = CS_VALUE_KIND_NATIVE;
+    item->resolved_resets[r].value_kind = CS_VALUE_KIND_NATIVE;
+    item->resolved_resets[r].token_kind = CS_TOKEN_KIND_NATIVE;
     if (amount_le != NULL) {
         item->resolved_resets[r].has_amount = true;
         item->resolved_resets[r].amount_le = amount_le;
@@ -220,9 +224,27 @@ static void item_clear_resets(test_item_t *item) {
     item->result.resolved_reset_count = 0;
 }
 
+// Move the last reset into the SPL token domain of one mint, as a descriptor naming a TOKEN
+// does. The domain decides which legs the reset can speak for.
+static void item_set_last_reset_token_domain(test_item_t *item, const uint8_t *mint) {
+    assert(item->template.account_reset_count > 0);
+    size_t r = item->template.account_reset_count - 1;
+    item->resets[r].value_kind = CS_VALUE_KIND_SPL_TOKEN;
+    item->resets[r].has_token = true;
+    item->resets[r].token.kind = CS_TOKEN_KIND_DIRECT;
+    item->resolved_resets[r].value_kind = CS_VALUE_KIND_SPL_TOKEN;
+    item->resolved_resets[r].token_kind = CS_TOKEN_KIND_DIRECT;
+    item->resolved_resets[r].mint = mint;
+}
+
 static void item_set_last_reset_requires_zero_pre_balance(test_item_t *item) {
     assert(item->template.account_reset_count > 0);
     item->resets[item->template.account_reset_count - 1].require_pre_balance_zero = true;
+}
+
+static void item_set_last_reset_requires_zero_native_pre_balance(test_item_t *item) {
+    assert(item->template.account_reset_count > 0);
+    item->resets[item->template.account_reset_count - 1].require_native_pre_balance_zero = true;
 }
 
 // Restrict the last reset to consumers of one program, optionally to instructions
@@ -361,7 +383,7 @@ static void build_wrap_chain(test_item_t *create, test_item_t *transfer, test_it
 
     item_add_balance_port(wrap, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
     item_add_balance_port(wrap, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
-    item_set_port_value_kind(wrap, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(wrap, 1, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(wrap, 1, MINT_X);
     item_set_identity(wrap, PROGRAM_TOKEN, WRAP_DATA, sizeof(WRAP_DATA));
 }
@@ -606,7 +628,7 @@ static void test_value_kind_change_collapses(void) {
     item_add_port(&a, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
     item_add_port(&b, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
     item_add_port(&b, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
-    item_set_port_value_kind(&b, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&b, 0, CS_VALUE_KIND_SPL_TOKEN);
     // What makes this a wrap rather than two unrelated assets meeting: the token side
     // holds wrapped SOL, which is the identity the lamport side states.
     item_set_port_mint(&b, 0, MINT_WSOL);
@@ -637,8 +659,8 @@ static void test_lamports_do_not_fuse_with_a_token(void) {
     item_add_port(&sol_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
     item_add_port(&token_transfer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
     item_add_port(&token_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
-    item_set_port_value_kind(&token_transfer, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
-    item_set_port_value_kind(&token_transfer, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&token_transfer, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&token_transfer, 1, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&token_transfer, 0, MINT_X);
     item_set_port_mint(&token_transfer, 1, MINT_X);
 
@@ -666,7 +688,7 @@ static void test_unresolved_mint_does_not_fuse_with_lamports(void) {
     item_add_port(&sol_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
     item_add_port(&token_transfer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
     item_add_port(&token_transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
-    item_set_port_value_kind(&token_transfer, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&token_transfer, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_unresolved_token(&token_transfer, 0);
 
     cs_instruction_result_t items[2] = {sol_transfer.result, token_transfer.result};
@@ -715,8 +737,8 @@ static void test_creation_marker_agrees_with_a_stated_mint(void) {
     item_add_creation_port(&marker, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_port(&token_move, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_0);
     item_add_port(&token_move, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_0);
-    item_set_port_value_kind(&token_move, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
-    item_set_port_value_kind(&token_move, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&token_move, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&token_move, 1, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&token_move, 0, MINT_X);
     item_set_port_mint(&token_move, 1, MINT_X);
 
@@ -975,7 +997,7 @@ static void test_symbolic_junction_collapses(void) {
     // transfer itself declared. The value kind stays with that amount: the figure is a
     // number of lamports, so it is not restated as a number of token units.
     assert(items[1].resolved_ports[1].account == ACCT_JUNCTION);
-    assert(items[1].resolved_ports[1].value_kind == CS_PORT_VALUE_KIND_NATIVE);
+    assert(items[1].resolved_ports[1].value_kind == CS_VALUE_KIND_NATIVE);
     assert(items[1].resolved_ports[1].mint == MINT_X);
     assert(items[1].resolved_ports[1].amount_le == AMT_100);
     assert(items[1].resolved_ports[1].is_symbolic == false);
@@ -1158,6 +1180,247 @@ static void test_reset_scope_vouches_for_both_legs_in_scope(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// The shape a scoped reset has to be suppressed in: one instruction both deposits into an
+// account and declares what it then holds, so no later write stands between the declaration
+// and the drain that empties the account.
+//
+//   deposit   in (source, 100)   -> out (junction, 100), reset(junction, 100)
+//   drain     in (junction, all) -> out (dest, all)
+//
+// The deposit names the very figure its reset declares, which is what would let the drain's
+// leg resolve to a number equal to the one facing it.
+static void build_deposit_drain_chain(test_item_t *deposit,
+                                      test_item_t *drain,
+                                      const uint8_t *drain_program) {
+    item_init(deposit);
+    item_init(drain);
+
+    item_add_port(deposit, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(deposit, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_reset(deposit, ACCT_JUNCTION, AMT_100);
+    item_set_identity(deposit, PROGRAM_TOKEN, FILL_DATA, sizeof(FILL_DATA));
+
+    item_add_balance_port(drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(drain, drain_program, DRAIN_DATA, sizeof(DRAIN_DATA));
+}
+
+// A scoped reset establishes no known balance, so the drain keeps a symbolic leg and the
+// guard decides the junction. Were the figure believed, the leg would carry a number equal
+// to the one facing it, the junction would read as an exact relay, and the guard that is
+// the only reader of the scope would never be called: a scope naming a program that drains
+// nothing would then collapse the junction exactly as one naming the program that does.
+static void test_scoped_reset_establishes_no_known_balance(void) {
+    printf("  test_scoped_reset_establishes_no_known_balance\n");
+    test_item_t deposit;
+    test_item_t drain;
+
+    // The scope names the depositing program, and another program empties the account.
+    mock_mem_reset();
+    build_deposit_drain_chain(&deposit, &drain, PROGRAM_OTHER);
+    item_set_last_reset_scope(&deposit, PROGRAM_TOKEN, NULL, 0);
+
+    cs_instruction_result_t out_of_scope[2] = {deposit.result, drain.result};
+    bool out_of_scope_survivors[2] = {false, false};
+    assert(cs_merge_engine_run(out_of_scope, 2, NULL, out_of_scope_survivors) == 0);
+    assert(out_of_scope[1].resolved_ports[0].is_symbolic == true);
+    assert(out_of_scope_survivors[0] == true);
+    assert(out_of_scope_survivors[1] == true);
+    // The drain keeps the screen naming the account it empties.
+    assert(out_of_scope[1].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(mock_mem_outstanding() == 0);
+
+    // The same transaction with the scope naming the program that drains: the leg is still
+    // symbolic, and it is the guard, reading the scope, that lets the collapse through. The
+    // reset carries a figure and is still in the safe-account set, because a scoped reset is
+    // not read for one.
+    mock_mem_reset();
+    build_deposit_drain_chain(&deposit, &drain, PROGRAM_TOKEN);
+    item_set_last_reset_scope(&deposit, PROGRAM_TOKEN, NULL, 0);
+
+    cs_instruction_result_t in_scope[2] = {deposit.result, drain.result};
+    bool in_scope_survivors[2] = {false, false};
+    assert(cs_merge_engine_run(in_scope, 2, NULL, in_scope_survivors) == 0);
+    assert(in_scope[1].resolved_ports[0].is_symbolic == true);
+    assert(in_scope_survivors[0] == true);
+    assert(in_scope_survivors[1] == false);
+    // The deposit now names where the value ends up, at the amount it declared itself.
+    assert(in_scope[0].resolved_ports[1].account == ACCT_DEST);
+    assert(in_scope[0].resolved_ports[1].amount_le == AMT_100);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A scoped reset also ends what the device already knew about the account: the instruction
+// ran and wrote it, and the figure the scope carries is no replacement for what it undid.
+static void test_scoped_reset_drops_a_known_balance(void) {
+    printf("  test_scoped_reset_drops_a_known_balance\n");
+    test_item_t declaration;
+    test_item_t ledger;
+    test_item_t drain;
+
+    // On its own the unscoped declaration is what a whole-balance leg resolves against.
+    mock_mem_reset();
+    item_init(&declaration);
+    item_init(&drain);
+    item_add_reset(&declaration, ACCT_JUNCTION, AMT_100);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(&drain, PROGRAM_OTHER, DRAIN_DATA, sizeof(DRAIN_DATA));
+
+    cs_instruction_result_t unscoped[2] = {declaration.result, drain.result};
+    bool unscoped_survivors[2] = {false, false};
+    assert(cs_merge_engine_run(unscoped, 2, NULL, unscoped_survivors) == 0);
+    assert(unscoped[1].resolved_ports[0].is_symbolic == false);
+    assert(unscoped[1].resolved_ports[0].amount_le == AMT_100);
+    assert(mock_mem_outstanding() == 0);
+
+    // A scoped reset between the two takes that figure away again.
+    mock_mem_reset();
+    item_init(&declaration);
+    item_init(&ledger);
+    item_init(&drain);
+    item_add_reset(&declaration, ACCT_JUNCTION, AMT_100);
+    item_add_reset(&ledger, ACCT_JUNCTION, NULL);
+    item_set_last_reset_scope(&ledger, PROGRAM_OTHER, NULL, 0);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(&drain, PROGRAM_OTHER, DRAIN_DATA, sizeof(DRAIN_DATA));
+
+    cs_instruction_result_t scoped[3] = {declaration.result, ledger.result, drain.result};
+    bool scoped_survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(scoped, 3, NULL, scoped_survivors) == 0);
+    assert(scoped[2].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Build a declaration, a writer and a drain, so what the writer does to the account between
+// the two is the only thing deciding whether the drain's leg resolves.
+//
+//   declaration   reset(junction, 100), no port
+//   writer        the caller's choice of how it touches the junction
+//   drain         in (junction, all) -> out (dest, all)
+static void build_declaration_writer_drain(test_item_t *declaration,
+                                           test_item_t *writer,
+                                           test_item_t *drain) {
+    item_init(declaration);
+    item_init(writer);
+    item_init(drain);
+
+    item_add_reset(declaration, ACCT_JUNCTION, AMT_100);
+
+    item_add_balance_port(drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(drain, PROGRAM_OTHER, DRAIN_DATA, sizeof(DRAIN_DATA));
+}
+
+// A known balance is a claim about the chain, so a write ends it whether or not a port
+// declares the movement. The raw writable list is the only complete record of what an
+// instruction changes: the ports enumerate the movements worth showing a user, and a credit
+// the descriptor never models would otherwise leave the figure standing.
+static void test_undeclared_write_drops_a_known_balance(void) {
+    printf("  test_undeclared_write_drops_a_known_balance\n");
+    test_item_t declaration;
+    test_item_t writer;
+    test_item_t drain;
+
+    // The writer only reads the account, so the figure survives it.
+    mock_mem_reset();
+    build_declaration_writer_drain(&declaration, &writer, &drain);
+    item_add_account(&writer, ACCT_JUNCTION);
+
+    cs_instruction_result_t read_only[3] = {declaration.result, writer.result, drain.result};
+    bool read_only_survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(read_only, 3, NULL, read_only_survivors) == 0);
+    assert(read_only[2].resolved_ports[0].is_symbolic == false);
+    assert(read_only[2].resolved_ports[0].amount_le == AMT_100);
+    assert(mock_mem_outstanding() == 0);
+
+    // The same instruction listing the account writable declares no port on it, and the
+    // figure does not survive that.
+    mock_mem_reset();
+    build_declaration_writer_drain(&declaration, &writer, &drain);
+    item_add_account(&writer, ACCT_JUNCTION);
+    item_add_writable(&writer, ACCT_JUNCTION);
+
+    cs_instruction_result_t written[3] = {declaration.result, writer.result, drain.result};
+    bool written_survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(written, 3, NULL, written_survivors) == 0);
+    assert(written[2].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+
+    // A writable list the device could not complete could name the account, and nothing
+    // here can prove otherwise.
+    mock_mem_reset();
+    build_declaration_writer_drain(&declaration, &writer, &drain);
+    writer.result.writable_complete = false;
+
+    cs_instruction_result_t incomplete[3] = {declaration.result, writer.result, drain.result};
+    bool incomplete_survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(incomplete, 3, NULL, incomplete_survivors) == 0);
+    assert(incomplete[2].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Resolution is keyed by domain and invalidation is not. A write is seen only as an account
+// appearing in a raw writable list, which names no domain, so it ends what was known about
+// every domain of the account. Keeping one and dropping the other would leave a stale token
+// figure standing behind a lamport transfer, or the reverse.
+static void test_a_write_drops_every_domain_of_the_account(void) {
+    printf("  test_a_write_drops_every_domain_of_the_account\n");
+    mock_mem_reset();
+
+    test_item_t declaration;
+    test_item_t writer;
+    test_item_t drain;
+    item_init(&declaration);
+    item_init(&writer);
+    item_init(&drain);
+    // One account, two domains, each with a figure of its own.
+    item_add_reset(&declaration, ACCT_JUNCTION, AMT_100);
+    item_add_reset(&declaration, ACCT_JUNCTION, AMT_50);
+    item_set_last_reset_token_domain(&declaration, MINT_X);
+    item_add_writable(&writer, ACCT_JUNCTION);
+    // Two whole-balance legs on the same account, one per domain.
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_port_value_kind(&drain, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&drain, 0, MINT_X);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_set_identity(&drain, PROGRAM_OTHER, DRAIN_DATA, sizeof(DRAIN_DATA));
+
+    cs_instruction_result_t items[3] = {declaration.result, writer.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(items[2].resolved_ports[0].is_symbolic == true);
+    assert(items[2].resolved_ports[2].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An instruction's own reset lands after its own writes, so the one write a reset does
+// excuse is the declarer's: a create names the account it creates in its writable list and
+// still establishes the balance it declares on it.
+static void test_declaring_instruction_write_keeps_its_own_reset(void) {
+    printf("  test_declaring_instruction_write_keeps_its_own_reset\n");
+    mock_mem_reset();
+
+    test_item_t declaration;
+    test_item_t drain;
+    item_init(&declaration);
+    item_init(&drain);
+    item_add_reset(&declaration, ACCT_JUNCTION, AMT_100);
+    item_add_writable(&declaration, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(&drain, PROGRAM_OTHER, DRAIN_DATA, sizeof(DRAIN_DATA));
+
+    cs_instruction_result_t items[2] = {declaration.result, drain.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(items[1].resolved_ports[0].is_symbolic == false);
+    assert(items[1].resolved_ports[0].amount_le == AMT_100);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // A whole-balance leg adopting the folded figure takes the units that figure was measured
 // in with it. Here a lamport fill is folded into a token drain: the drain shows the
 // lamports the fill declared, said in lamports, rather than as that many token units.
@@ -1169,10 +1432,15 @@ static void test_adopted_amount_arrives_with_its_value_kind(void) {
     test_item_t fill;
     test_item_t drain;
     build_snapshot_chain(&snapshot, &fill, &drain, PROGRAM_TOKEN);
+    // The two legs meeting on the junction sit in different domains, so the snapshot states
+    // both: what the account holds in tokens of wrapped SOL, and what it holds in lamports.
+    // An ATA create knows both figures for the same reason.
+    item_add_reset(&snapshot, ACCT_JUNCTION, NULL);
+    item_set_last_reset_token_domain(&snapshot, MINT_WSOL);
     // The drain reads the account as a wrapped-SOL balance, which is the identity the
     // fill's lamport leg states, so the two still meet on the junction.
-    item_set_port_value_kind(&drain, 0, CS_PORT_VALUE_KIND_SPL_TOKEN);
-    item_set_port_value_kind(&drain, 1, CS_PORT_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&drain, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&drain, 1, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&drain, 0, MINT_WSOL);
     item_set_port_mint(&drain, 1, MINT_WSOL);
 
@@ -1183,7 +1451,7 @@ static void test_adopted_amount_arrives_with_its_value_kind(void) {
     assert(survivors[2] == true);
     assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
     assert(items[2].resolved_ports[0].amount_le == AMT_100);
-    assert(items[2].resolved_ports[0].value_kind == CS_PORT_VALUE_KIND_NATIVE);
+    assert(items[2].resolved_ports[0].value_kind == CS_VALUE_KIND_NATIVE);
     // The token identity travels with the same leg as the figure.
     assert(items[2].resolved_ports[0].token_kind == CS_TOKEN_KIND_NATIVE);
     assert(items[2].resolved_ports[0].mint == NULL);
@@ -1210,10 +1478,10 @@ static void test_unscoped_reset_vouches_for_both_legs(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// REQUIRE_PRE_BALANCE_ZERO with no attested state: the device has no pre-balance to
+// REQUIRE_NATIVE_PRE_BALANCE_ZERO with no attested state: the device has no pre-balance to
 // read, so the reset establishes nothing and the junction is not collapsed.
-static void test_pre_balance_zero_without_attestation_refused(void) {
-    printf("  test_pre_balance_zero_without_attestation_refused\n");
+static void test_native_pre_balance_zero_without_attestation_refused(void) {
+    printf("  test_native_pre_balance_zero_without_attestation_refused\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
 
@@ -1221,7 +1489,7 @@ static void test_pre_balance_zero_without_attestation_refused(void) {
     test_item_t transfer;
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
-    item_set_last_reset_requires_zero_pre_balance(&create);
+    item_set_last_reset_requires_zero_native_pre_balance(&create);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1230,18 +1498,18 @@ static void test_pre_balance_zero_without_attestation_refused(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// REQUIRE_PRE_BALANCE_ZERO with an attested zero pre-balance: the reset applies.
-static void test_pre_balance_zero_attested_admits(void) {
-    printf("  test_pre_balance_zero_attested_admits\n");
+// REQUIRE_NATIVE_PRE_BALANCE_ZERO with an attested zero excess: the reset applies.
+static void test_native_pre_balance_zero_attested_admits(void) {
+    printf("  test_native_pre_balance_zero_attested_admits\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0, 0) == 0);
 
     test_item_t create;
     test_item_t transfer;
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
-    item_set_last_reset_requires_zero_pre_balance(&create);
+    item_set_last_reset_requires_zero_native_pre_balance(&create);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1252,19 +1520,19 @@ static void test_pre_balance_zero_attested_admits(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// REQUIRE_PRE_BALANCE_ZERO contradicted by an attested non-zero pre-balance: the
+// REQUIRE_NATIVE_PRE_BALANCE_ZERO contradicted by an attested non-zero excess: the
 // account already held value the reset does not account for.
-static void test_pre_balance_non_zero_refused(void) {
-    printf("  test_pre_balance_non_zero_refused\n");
+static void test_native_pre_balance_non_zero_refused(void) {
+    printf("  test_native_pre_balance_non_zero_refused\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 7) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 7, 7) == 0);
 
     test_item_t create;
     test_item_t transfer;
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
-    item_set_last_reset_requires_zero_pre_balance(&create);
+    item_set_last_reset_requires_zero_native_pre_balance(&create);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1278,17 +1546,17 @@ static void test_pre_balance_non_zero_refused(void) {
 // The idempotent-create case for an account that does not exist yet: the reset requires a
 // zero pre-balance, and the state attesting it carries neither mint nor owner because the
 // account has neither on chain. The zero pre-balance is all the reset needs.
-static void test_pre_balance_zero_attested_without_mint_and_owner_admits(void) {
-    printf("  test_pre_balance_zero_attested_without_mint_and_owner_admits\n");
+static void test_native_pre_balance_zero_without_mint_and_owner_admits(void) {
+    printf("  test_native_pre_balance_zero_without_mint_and_owner_admits\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0, 0) == 0);
 
     test_item_t create;
     test_item_t transfer;
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
-    item_set_last_reset_requires_zero_pre_balance(&create);
+    item_set_last_reset_requires_zero_native_pre_balance(&create);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1303,11 +1571,130 @@ static void test_pre_balance_zero_attested_without_mint_and_owner_admits(void) {
 // transaction, so the junction collapses with no ACCOUNT_RESET declared at all. The create
 // moves no value and lists no writable account, so nothing here looks like a depositor; an
 // instruction writing the junction still needs a reset of its own to be excused.
+// The wrap chain with the junction leg moved into one mint's token domain, so what the
+// guard has to be given is a claim about tokens rather than about lamports.
+static void build_token_wrap_chain(test_item_t *create,
+                                   test_item_t *transfer,
+                                   test_item_t *wrap) {
+    build_wrap_chain(create, transfer, wrap);
+    item_set_port_value_kind(transfer, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(transfer, 1, MINT_X);
+    item_set_port_value_kind(wrap, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(wrap, 0, MINT_X);
+}
+
+// REQUIRE_PRE_BALANCE_ZERO is the token domain's corroboration: it is the attested token
+// balance that has to say the idempotent create found the account empty.
+static void test_token_pre_balance_zero_attested_admits(void) {
+    printf("  test_token_pre_balance_zero_attested_admits\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0, 7) == 0);
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_token_wrap_chain(&create, &transfer, &wrap);
+    item_set_last_reset_token_domain(&create, MINT_X);
+    item_set_last_reset_requires_zero_pre_balance(&create);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[2] == false);
+
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// REQUIRE_PRE_BALANCE_ZERO with no attested state: the device has no token balance to read,
+// so the reset establishes nothing and the junction is not collapsed.
+static void test_token_pre_balance_zero_without_attestation_refused(void) {
+    printf("  test_token_pre_balance_zero_without_attestation_refused\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_token_wrap_chain(&create, &transfer, &wrap);
+    item_set_last_reset_token_domain(&create, MINT_X);
+    item_set_last_reset_requires_zero_pre_balance(&create);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[2] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// REQUIRE_PRE_BALANCE_ZERO contradicted by an attested non-zero token balance: the idempotent
+// create found tokens the reset does not account for.
+static void test_token_pre_balance_non_zero_refused(void) {
+    printf("  test_token_pre_balance_non_zero_refused\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 7, 7) == 0);
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_token_wrap_chain(&create, &transfer, &wrap);
+    item_set_last_reset_token_domain(&create, MINT_X);
+    item_set_last_reset_requires_zero_pre_balance(&create);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[2] == true);
+
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The domains do not interact: a token account emptied of tokens still holds lamports, and
+// an address may hold lamports before it is a token account at all. An attested zero
+// therefore vouches for a leg in its own domain and for no other.
+static void test_attested_zero_vouches_only_in_its_own_domain(void) {
+    printf("  test_attested_zero_vouches_only_in_its_own_domain\n");
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+
+    // Tokens attested empty, lamports not: the native leg is vouched for by nobody.
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0, 7) == 0);
+    build_wrap_chain(&create, &transfer, &wrap);
+    item_clear_resets(&create);
+
+    cs_instruction_result_t native_leg[3] = {create.result, transfer.result, wrap.result};
+    bool native_survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(native_leg, 3, NULL, native_survivors) == 0);
+    assert(native_survivors[2] == true);
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+
+    // Lamports attested empty, tokens not: the same refusal the other way round.
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 7, 0) == 0);
+    build_token_wrap_chain(&create, &transfer, &wrap);
+    item_clear_resets(&create);
+
+    cs_instruction_result_t token_leg[3] = {create.result, transfer.result, wrap.result};
+    bool token_survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(token_leg, 3, NULL, token_survivors) == 0);
+    assert(token_survivors[2] == true);
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 static void test_attested_empty_account_admits_without_reset(void) {
     printf("  test_attested_empty_account_admits_without_reset\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0, 0) == 0);
 
     test_item_t create;
     test_item_t transfer;
@@ -1330,7 +1717,7 @@ static void test_attested_empty_account_without_mint_and_owner_admits(void) {
     printf("  test_attested_empty_account_without_mint_and_owner_admits\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0, 0) == 0);
 
     test_item_t create;
     test_item_t transfer;
@@ -1353,7 +1740,7 @@ static void test_attested_non_empty_account_refused_without_reset(void) {
     printf("  test_attested_non_empty_account_refused_without_reset\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 7) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 7, 7) == 0);
 
     test_item_t create;
     test_item_t transfer;
@@ -1376,7 +1763,7 @@ static void test_attested_empty_account_depositor_refused(void) {
     printf("  test_attested_empty_account_depositor_refused\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0, 0) == 0);
 
     test_item_t depositor;
     test_item_t create;
@@ -1405,7 +1792,7 @@ static void test_attested_empty_account_seeds_known_zero_balance(void) {
     printf("  test_attested_empty_account_seeds_known_zero_balance\n");
     mock_mem_reset();
     cs_token_account_cache_reset();
-    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0) == 0);
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0, 0) == 0);
 
     test_item_t drain;
     item_init(&drain);
@@ -3213,12 +3600,21 @@ int main(void) {
     test_reset_scope_does_not_vouch_for_a_foreign_survivor();
     test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor();
     test_reset_scope_vouches_for_both_legs_in_scope();
+    test_scoped_reset_establishes_no_known_balance();
+    test_scoped_reset_drops_a_known_balance();
+    test_undeclared_write_drops_a_known_balance();
+    test_a_write_drops_every_domain_of_the_account();
+    test_declaring_instruction_write_keeps_its_own_reset();
     test_adopted_amount_arrives_with_its_value_kind();
     test_unscoped_reset_vouches_for_both_legs();
-    test_pre_balance_zero_without_attestation_refused();
-    test_pre_balance_zero_attested_admits();
-    test_pre_balance_non_zero_refused();
-    test_pre_balance_zero_attested_without_mint_and_owner_admits();
+    test_native_pre_balance_zero_without_attestation_refused();
+    test_native_pre_balance_zero_attested_admits();
+    test_native_pre_balance_non_zero_refused();
+    test_native_pre_balance_zero_without_mint_and_owner_admits();
+    test_token_pre_balance_zero_attested_admits();
+    test_token_pre_balance_zero_without_attestation_refused();
+    test_token_pre_balance_non_zero_refused();
+    test_attested_zero_vouches_only_in_its_own_domain();
     test_attested_empty_account_admits_without_reset();
     test_attested_empty_account_without_mint_and_owner_admits();
     test_attested_non_empty_account_refused_without_reset();

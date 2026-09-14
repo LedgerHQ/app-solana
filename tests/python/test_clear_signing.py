@@ -138,6 +138,9 @@ ACCOUNT_RESET_TAG_ACCOUNT_INDEX = 0x02
 ACCOUNT_RESET_TAG_REQUIRE_ZERO = 0x03
 ACCOUNT_RESET_TAG_RESET_VALUE = 0x04
 ACCOUNT_RESET_TAG_RESET_SCOPE = 0x05
+ACCOUNT_RESET_TAG_VALUE_KIND = 0x06
+ACCOUNT_RESET_TAG_TOKEN = 0x07
+ACCOUNT_RESET_TAG_REQUIRE_NATIVE_ZERO = 0x08
 RESET_SCOPE_TAG_PROGRAM_ID = 0x01
 RESET_SCOPE_TAG_DISCRIMINATOR = 0x02
 
@@ -539,9 +542,9 @@ def test_token_account_state_without_mint_and_owner(backend):
     (b'\x22' * 32, None),
     (None, None),
 ])
-def test_token_account_state_omitted_field_needs_zero_pre_balance(backend, mint, owner):
-    """Either field may be omitted on its own, and each omission obliges a zero
-    pre-balance: an account with no on-chain state holds nothing."""
+def test_token_account_state_omitted_field_needs_zero_balances(backend, mint, owner):
+    """Either field may be omitted on its own, and each omission obliges a zero balance in
+    both domains: an account with no on-chain state holds neither tokens nor lamports."""
     sol = SolanaClient(backend)
     _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
     sol.provide_token_account_state(
@@ -551,15 +554,19 @@ def test_token_account_state_omitted_field_needs_zero_pre_balance(backend, mint,
         owner=owner,
         pre_balance=0,
     )
-    with pytest.raises(ExceptionRAPDU) as exc_info:
-        sol.provide_token_account_state(
-            challenge=sol.get_challenge(),
-            account_address=b'\x12' * 32,
-            mint=mint,
-            owner=owner,
-            pre_balance=1,
-        )
-    assert exc_info.value.status == ErrorType.INVALID_TOKEN_ACCOUNT_STATE
+    # A refused descriptor ends the session, so each rejected balance gets a fresh one.
+    for pre_balance, native_pre_balance in ((1, 0), (0, 1)):
+        _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
+        with pytest.raises(ExceptionRAPDU) as exc_info:
+            sol.provide_token_account_state(
+                challenge=sol.get_challenge(),
+                account_address=b'\x12' * 32,
+                mint=mint,
+                owner=owner,
+                pre_balance=pre_balance,
+                native_pre_balance=native_pre_balance,
+            )
+        assert exc_info.value.status == ErrorType.INVALID_TOKEN_ACCOUNT_STATE
 
 
 def test_token_account_state_bad_challenge(backend):
@@ -590,6 +597,7 @@ def test_token_account_state_wrong_struct_type(backend):
     payload += format_tlv(TokenAccountStateTag.MINT, b'\x22' * 32)
     payload += format_tlv(TokenAccountStateTag.OWNER, b'\x33' * 32)
     payload += format_tlv(TokenAccountStateTag.PRE_BALANCE, 0)
+    payload += format_tlv(TokenAccountStateTag.NATIVE_PRE_BALANCE, 0)
     payload += format_tlv(TokenAccountStateTag.SIGNATURE, GENERIC_CLEAR_SIGNING_PARTNER.sign(payload))
 
     sol.send_pki_certificate(GENERIC_CLEAR_SIGNING_PARTNER)
@@ -610,6 +618,7 @@ def test_token_account_state_wrong_version(backend):
     payload += format_tlv(TokenAccountStateTag.MINT, b'\x22' * 32)
     payload += format_tlv(TokenAccountStateTag.OWNER, b'\x33' * 32)
     payload += format_tlv(TokenAccountStateTag.PRE_BALANCE, 0)
+    payload += format_tlv(TokenAccountStateTag.NATIVE_PRE_BALANCE, 0)
     payload += format_tlv(TokenAccountStateTag.SIGNATURE, GENERIC_CLEAR_SIGNING_PARTNER.sign(payload))
 
     sol.send_pki_certificate(GENERIC_CLEAR_SIGNING_PARTNER)
@@ -1468,13 +1477,26 @@ def _build_hide_rule(*, target_account_index: int, condition: int = HIDE_CONDITI
 
 
 def _build_account_reset(*, account_index: int, require_zero: bool = True,
+                         value_kind: int = PORT_VALUE_KIND_NATIVE,
+                         token_mint: bytes = None,
                          reset_constant: bytes = None, scope_program_id: bytes = None,
                          scope_discriminators: list = None) -> bytes:
-    """An ACCOUNT_RESET with an optional CONSTANT reset value and RESET_SCOPE."""
+    """An ACCOUNT_RESET in one balance domain, with an optional CONSTANT reset value and
+    RESET_SCOPE. A native reset carries no token and takes REQUIRE_NATIVE_PRE_BALANCE_ZERO;
+    an SPL one names its mint and takes REQUIRE_PRE_BALANCE_ZERO."""
     payload = (format_tlv(ACCOUNT_RESET_TAG_VERSION, 1)
                + format_tlv(ACCOUNT_RESET_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_ACCOUNT_RESET)
                + format_tlv(ACCOUNT_RESET_TAG_ACCOUNT_INDEX, account_index)
-               + format_tlv(ACCOUNT_RESET_TAG_REQUIRE_ZERO, 1 if require_zero else 0))
+               + format_tlv(ACCOUNT_RESET_TAG_VALUE_KIND, value_kind))
+    if value_kind == PORT_VALUE_KIND_NATIVE:
+        payload += format_tlv(ACCOUNT_RESET_TAG_REQUIRE_NATIVE_ZERO, 1 if require_zero else 0)
+    else:
+        payload += format_tlv(ACCOUNT_RESET_TAG_REQUIRE_ZERO, 1 if require_zero else 0)
+        token_value = (format_tlv(TOKEN_VALUE_TAG_KIND, TOKEN_KIND_DIRECT)
+                       + format_tlv(TOKEN_VALUE_TAG_VALUE,
+                                    format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
+                                    + format_tlv(ValueTag.PAYLOAD, token_mint)))
+        payload += format_tlv(ACCOUNT_RESET_TAG_TOKEN, token_value)
     if reset_constant is not None:
         reset_value = (format_tlv(AMOUNT_VALUE_TAG_KIND, AMOUNT_KIND_NUMERIC)
                        + format_tlv(AMOUNT_VALUE_TAG_VALUE,
@@ -1775,6 +1797,61 @@ def test_cs_attested_owner_without_mint_shows_instruction(backend, sol, scenario
     _wipe_session(sol)
 
 
+def _reset_ingest_rejected(sol, reset: bytes) -> None:
+    """Open a bridge template announcing `reset` and expect the device to refuse it."""
+    message = _craft_single_instruction_message(sol,
+                                                BRIDGE_PROGRAM_ID,
+                                                _bridge_instruction_data(1000, 5_000_000))
+    _begin_session(sol, message)
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_substructures_hash([(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset)]),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
+def test_cs_account_reset_domain_rules_enforced(backend, sol):
+    """A reset states a balance, and a balance the device cannot place in a domain is a claim
+    it can act on in no way at all. Each of these descriptors leaves the domain unreadable or
+    states one domain while carrying another's fields, and every one is refused at ingest."""
+    base = (format_tlv(ACCOUNT_RESET_TAG_VERSION, 1)
+            + format_tlv(ACCOUNT_RESET_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_ACCOUNT_RESET)
+            + format_tlv(ACCOUNT_RESET_TAG_ACCOUNT_INDEX, 0))
+    native_token = (format_tlv(TOKEN_VALUE_TAG_KIND, TOKEN_KIND_DIRECT)
+                    + format_tlv(TOKEN_VALUE_TAG_VALUE,
+                                 format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
+                                 + format_tlv(ValueTag.PAYLOAD, CHAIN_MINT)))
+
+    # No VALUE_KIND at all.
+    _reset_ingest_rejected(sol, base)
+    # A VALUE_KIND outside the enum.
+    _reset_ingest_rejected(sol, base + format_tlv(ACCOUNT_RESET_TAG_VALUE_KIND, 0x42))
+    # An SPL_TOKEN reset naming no mint.
+    _reset_ingest_rejected(sol, base + format_tlv(ACCOUNT_RESET_TAG_VALUE_KIND,
+                                                  PORT_VALUE_KIND_SPL_TOKEN))
+    # A native reset carrying a mint.
+    _reset_ingest_rejected(sol, base
+                           + format_tlv(ACCOUNT_RESET_TAG_VALUE_KIND, PORT_VALUE_KIND_NATIVE)
+                           + format_tlv(ACCOUNT_RESET_TAG_TOKEN, native_token))
+    # A native reset asking for the token domain's corroboration.
+    _reset_ingest_rejected(sol, base
+                           + format_tlv(ACCOUNT_RESET_TAG_VALUE_KIND, PORT_VALUE_KIND_NATIVE)
+                           + format_tlv(ACCOUNT_RESET_TAG_REQUIRE_ZERO, 1))
+    # An SPL_TOKEN reset asking for the native domain's corroboration.
+    _reset_ingest_rejected(sol, base
+                           + format_tlv(ACCOUNT_RESET_TAG_VALUE_KIND, PORT_VALUE_KIND_SPL_TOKEN)
+                           + format_tlv(ACCOUNT_RESET_TAG_TOKEN, native_token)
+                           + format_tlv(ACCOUNT_RESET_TAG_REQUIRE_NATIVE_ZERO, 1))
+
+
 def test_cs_account_reset_forwarded(backend, sol):
     """An ACCOUNT_RESET with a CONSTANT reset value and a RESET_SCOPE (program id +
     discriminator) is decoded, its account resolves, and the session finalizes."""
@@ -1785,6 +1862,8 @@ def test_cs_account_reset_forwarded(backend, sol):
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
     account_reset = _build_account_reset(account_index=0,
+                                         value_kind=PORT_VALUE_KIND_SPL_TOKEN,
+                                         token_mint=CHAIN_MINT,
                                          reset_constant=struct.pack("<Q", 0),
                                          scope_program_id=BRIDGE_PROGRAM_ID,
                                          scope_discriminators=[BRIDGE_DISCRIMINATOR])
@@ -2069,9 +2148,10 @@ def _provide_chain_create(sol: SolanaClient, *, reset: bytes = None) -> None:
         sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset)
 
 
-def _provide_chain_transfer(sol: SolanaClient) -> None:
+def _provide_chain_transfer(sol: SolanaClient, *, reset: bytes = None) -> None:
     """The transfer instruction: signer in, junction out, both at the amount its
-    instruction data carries. Its destination field is what the merge rewrites."""
+    instruction data carries. Its destination field is what the merge rewrites. `reset`
+    given makes it declare what the junction holds once it has filled it."""
     amount_field = _build_amount_display_field(CHAIN_TRANSFER_PATH_AMOUNT, 9, "Amount")
     destination_field = _build_account_display_field(CHAIN_SLOT_JUNCTION, "To")
     input_port = _build_value_flow_port(account_index=CHAIN_SLOT_SIGNER,
@@ -2084,6 +2164,8 @@ def _provide_chain_transfer(sol: SolanaClient) -> None:
                      (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, destination_field),
                      (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port),
                      (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)]
+    if reset is not None:
+        substructures.append((SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset))
 
     sol.provide_instruction_info(
         program_id=CHAIN_TRANSFER_PROGRAM_ID,
@@ -2098,6 +2180,8 @@ def _provide_chain_transfer(sol: SolanaClient) -> None:
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, destination_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)
+    if reset is not None:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset)
 
 
 def _provide_chain_wrap(sol: SolanaClient) -> None:
@@ -2216,6 +2300,26 @@ def test_cs_no_intent_reset_still_admits_collapse(backend, sol, scenario_navigat
     _wipe_session(sol)
 
 
+def test_cs_reset_vouches_only_in_its_own_domain(backend, sol, scenario_navigator,
+                                                root_pytest_dir):
+    """The create declares what the junction holds in tokens of one mint, while the wrap takes
+    in lamports. An account holds one balance per domain and the domains do not interact: a
+    token account emptied of tokens still holds lamports. Nothing vouches for the wrap's leg,
+    so both instructions keep a screen, where the same reset in the native domain collapses
+    them into one."""
+    _begin_session(sol, _craft_chain_message(sol))
+    _provide_chain(sol, reset=_build_account_reset(account_index=CHAIN_SLOT_JUNCTION,
+                                                  require_zero=False,
+                                                  value_kind=PORT_VALUE_KIND_SPL_TOKEN,
+                                                  token_mint=CHAIN_MINT))
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
 def test_cs_symbolic_junction_without_reset_shows_both(backend, sol, scenario_navigator,
                                                        root_pytest_dir):
     """Without an ACCOUNT_RESET nothing states what the junction held before the
@@ -2315,6 +2419,198 @@ def test_cs_symbolic_junction_reset_scope_match_collapses(backend, sol, scenario
     _wipe_session(sol)
 
 
+def test_cs_scoped_reset_seeds_no_known_balance(backend, sol, scenario_navigator,
+                                                root_pytest_dir):
+    """The transfer fills the junction and declares, in the same instruction, what it then
+    holds, so no later write stands between the declaration and the wrap that empties the
+    account. The declaration is restricted to a program this transaction does not carry.
+
+    A scoped reset states what one program records in its own accounting, which says nothing
+    about what the account holds, so it establishes no known balance. The wrap's leg stays
+    symbolic, the guard reads the scope and refuses, and the review keeps both instructions
+    with the wrap naming the account it empties. Were the figure believed, the leg would
+    carry a number equal to the transfer's, the junction would read as an exact relay, and
+    the scope would never be read at all."""
+    _begin_session(sol, _craft_transfer_wrap_message(sol))
+    _provide_chain_transfer(sol, reset=_build_account_reset(
+        account_index=CHAIN_SLOT_JUNCTION,
+        require_zero=False,
+        reset_constant=struct.pack("<Q", CHAIN_TRANSFER_AMOUNT),
+        scope_program_id=CHAIN_CREATE_PROGRAM_ID))
+    _provide_chain_wrap(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+# ── A known balance and the writes that end it ────────────────────────────────
+#
+# A stale figure needs four instructions to show itself. One declares what an account holds,
+# one writes that account without declaring a port on it, and a relay then hands the account's
+# whole balance to a sink. The first two carry no intent and are dropped from the review, so
+# what the user sees is the relay and the sink, collapsed into one screen or kept as two.
+
+STALE_DECLARER_PROGRAM_ID = b'\x34' * 32
+STALE_DECLARER_DISCRIMINATOR = b'\x34'
+STALE_WRITER_PROGRAM_ID = b'\x35' * 32
+STALE_WRITER_DISCRIMINATOR = b'\x35'
+STALE_RELAY_PROGRAM_ID = b'\x36' * 32
+STALE_RELAY_DISCRIMINATOR = b'\x36'
+STALE_SINK_PROGRAM_ID = b'\x37' * 32
+STALE_SINK_DISCRIMINATOR = b'\x37'
+
+STALE_AMOUNT = 7_000_000
+STALE_DEST = b'\x51' * 32
+STALE_OTHER = b'\x52' * 32
+
+
+def _craft_stale_balance_message(sol: SolanaClient, *, junction_writable: bool) -> bytes:
+    """The four-instruction message. A Solana message header marks writability once for the
+    whole transaction, so an account is either written by every instruction listing it or by
+    none of them, and that single flag is what the two tests differ by."""
+    sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    signer_meta = AccountMeta(pubkey=sender, is_signer=True, is_writable=True)
+    junction_meta = AccountMeta(pubkey=Pubkey.from_bytes(CHAIN_JUNCTION),
+                                is_signer=False, is_writable=junction_writable)
+    dest_meta = AccountMeta(pubkey=Pubkey.from_bytes(STALE_DEST),
+                            is_signer=False, is_writable=True)
+    other_meta = AccountMeta(pubkey=Pubkey.from_bytes(STALE_OTHER),
+                             is_signer=False, is_writable=True)
+    amount = struct.pack("<Q", STALE_AMOUNT)
+
+    declarer = Instruction(
+        program_id=Pubkey.from_bytes(STALE_DECLARER_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta],
+        data=STALE_DECLARER_DISCRIMINATOR,
+    )
+    writer = Instruction(
+        program_id=Pubkey.from_bytes(STALE_WRITER_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta],
+        data=STALE_WRITER_DISCRIMINATOR,
+    )
+    relay = Instruction(
+        program_id=Pubkey.from_bytes(STALE_RELAY_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta, dest_meta],
+        data=STALE_RELAY_DISCRIMINATOR + amount,
+    )
+    sink = Instruction(
+        program_id=Pubkey.from_bytes(STALE_SINK_PROGRAM_ID),
+        accounts=[signer_meta, dest_meta, other_meta],
+        data=STALE_SINK_DISCRIMINATOR + amount,
+    )
+    return sol.craft_tx([declarer, writer, relay, sink], sender)
+
+
+def _provide_stale_balance_chain(sol: SolanaClient) -> None:
+    """The four descriptors. The declarer states what the junction holds, the writer states
+    nothing at all, and the relay reads the junction's whole balance."""
+    reset = _build_account_reset(account_index=1, require_zero=False,
+                                 reset_constant=struct.pack("<Q", STALE_AMOUNT))
+    sol.provide_instruction_info(
+        program_id=STALE_DECLARER_PROGRAM_ID,
+        discriminator=STALE_DECLARER_DISCRIMINATOR,
+        operation_type="",
+        program_name="Chain",
+        substructures_hash=_substructures_hash([(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset)]),
+        idl_type_pool=CHAIN_DISCRIMINATOR_ONLY_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, reset)
+
+    # No substructure at all: the writer declares no port, no field and no reset, and the
+    # only thing it contributes is the account list the message itself carries.
+    sol.provide_instruction_info(
+        program_id=STALE_WRITER_PROGRAM_ID,
+        discriminator=STALE_WRITER_DISCRIMINATOR,
+        operation_type="",
+        program_name="Chain",
+        substructures_hash=_substructures_hash([]),
+        idl_type_pool=CHAIN_DISCRIMINATOR_ONLY_POOL,
+        idl_root_type=0,
+    )
+
+    relay_amount_field = _build_amount_display_field(CHAIN_TRANSFER_PATH_AMOUNT, 9, "Amount")
+    relay_source_field = _build_account_display_field(1, "From")
+    relay_input = _build_balance_port(account_index=1, value_kind=PORT_VALUE_KIND_NATIVE,
+                                      direction=PORT_DIRECTION_INPUT)
+    relay_output = _build_value_flow_port(account_index=2,
+                                          amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
+                                          direction=PORT_DIRECTION_OUTPUT)
+    relay_substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, relay_amount_field),
+                           (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, relay_source_field),
+                           (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, relay_input),
+                           (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, relay_output)]
+    sol.provide_instruction_info(
+        program_id=STALE_RELAY_PROGRAM_ID,
+        discriminator=STALE_RELAY_DISCRIMINATOR,
+        operation_type="Relay",
+        program_name="Chain",
+        substructures_hash=_substructures_hash(relay_substructures),
+        idl_type_pool=CHAIN_TRANSFER_POOL,
+        idl_root_type=0,
+    )
+    for substructure_type, tlv in relay_substructures:
+        sol.provide_instruction_substructure(substructure_type, tlv)
+
+    sink_amount_field = _build_amount_display_field(CHAIN_TRANSFER_PATH_AMOUNT, 9, "Amount")
+    sink_destination_field = _build_account_display_field(2, "To")
+    sink_input = _build_value_flow_port(account_index=1,
+                                        amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
+                                        direction=PORT_DIRECTION_INPUT)
+    sink_output = _build_value_flow_port(account_index=2,
+                                         amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
+                                         direction=PORT_DIRECTION_OUTPUT)
+    sink_substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, sink_amount_field),
+                          (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, sink_destination_field),
+                          (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, sink_input),
+                          (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, sink_output)]
+    sol.provide_instruction_info(
+        program_id=STALE_SINK_PROGRAM_ID,
+        discriminator=STALE_SINK_DISCRIMINATOR,
+        operation_type="Send",
+        program_name="Chain",
+        substructures_hash=_substructures_hash(sink_substructures),
+        idl_type_pool=CHAIN_TRANSFER_POOL,
+        idl_root_type=0,
+    )
+    for substructure_type, tlv in sink_substructures:
+        sol.provide_instruction_substructure(substructure_type, tlv)
+
+
+def test_cs_undeclared_write_drops_a_known_balance(backend, sol, scenario_navigator,
+                                                   root_pytest_dir):
+    """The writer lists the junction writable and declares no port on it, so the figure the
+    declarer stated is no longer what the account holds. The relay's whole-balance leg stays
+    symbolic, the guard asks what vouches for the junction, and a reset stating a non-zero
+    balance vouches for nothing: the relay and the sink keep a screen each."""
+    _begin_session(sol, _craft_stale_balance_message(sol, junction_writable=True))
+    _provide_stale_balance_chain(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_read_only_reference_keeps_a_known_balance(backend, sol, scenario_navigator,
+                                                      root_pytest_dir):
+    """The same four instructions with the junction read-only for the whole transaction. No
+    instruction can have changed the account, so the relay's leg resolves to the declared
+    figure, the junction is an exact relay, and the relay folds into the sink."""
+    _begin_session(sol, _craft_stale_balance_message(sol, junction_writable=False))
+    _provide_stale_balance_chain(sol)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
 def test_cs_symbolic_junction_pre_balance_zero_needs_attestation(backend, sol,
                                                                  scenario_navigator,
                                                                  root_pytest_dir):
@@ -2357,15 +2653,16 @@ def test_cs_symbolic_junction_pre_balance_zero_attested_collapses(backend, sol,
 def test_cs_symbolic_junction_pre_balance_non_zero_shows_both(backend, sol,
                                                               scenario_navigator,
                                                               root_pytest_dir):
-    """An attested non-zero pre-balance contradicts REQUIRE_PRE_BALANCE_ZERO: the
-    junction already held value the reset does not account for, so both
-    instructions are reviewed."""
+    """An attested non-zero lamport excess contradicts the native reset's
+    REQUIRE_NATIVE_PRE_BALANCE_ZERO: the junction already held value the reset does not
+    account for, so both instructions are reviewed."""
     _begin_session(sol, _craft_chain_message(sol))
     sol.provide_token_account_state(challenge=sol.get_challenge(),
                                     account_address=CHAIN_JUNCTION,
                                     mint=CHAIN_MINT,
                                     owner=sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH),
-                                    pre_balance=42)
+                                    pre_balance=0,
+                                    native_pre_balance=42)
     _provide_chain(sol, reset=_build_account_reset(account_index=CHAIN_SLOT_JUNCTION,
                                                   require_zero=True))
 
@@ -2416,15 +2713,17 @@ def test_cs_symbolic_junction_attested_empty_collapses(backend, sol, scenario_na
 
 def test_cs_symbolic_junction_attested_non_empty_shows_both(backend, sol, scenario_navigator,
                                                             root_pytest_dir):
-    """The same pair with a non-zero attested pre-balance: the junction already held
-    value no instruction accounts for, so nothing vouches for it and both instructions
-    are reviewed."""
+    """The same pair with a non-zero attested lamport excess. The wrap takes in lamports, so
+    the native figure is the one that bears on its leg: the junction already held value no
+    instruction accounts for, nothing vouches for it, and both instructions are reviewed. The
+    token balance is attested empty and says nothing here, the two domains being separate."""
     _begin_session(sol, _craft_transfer_wrap_message(sol))
     sol.provide_token_account_state(challenge=sol.get_challenge(),
                                     account_address=CHAIN_JUNCTION,
                                     mint=CHAIN_MINT,
                                     owner=sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH),
-                                    pre_balance=42)
+                                    pre_balance=0,
+                                    native_pre_balance=42)
     _provide_transfer_wrap(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000

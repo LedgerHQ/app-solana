@@ -191,9 +191,9 @@ enum cs_port_direction {
     CS_PORT_DIRECTION_OUTPUT = 0x01,
 };
 
-enum cs_port_value_kind {
-    CS_PORT_VALUE_KIND_NATIVE = 0x00,
-    CS_PORT_VALUE_KIND_SPL_TOKEN = 0x01,
+enum cs_value_kind {
+    CS_VALUE_KIND_NATIVE = 0x00,
+    CS_VALUE_KIND_SPL_TOKEN = 0x01,
 };
 
 enum cs_amount_kind {
@@ -265,7 +265,7 @@ typedef struct cs_value_flow_port_s {
     uint8_t direction;            // enum cs_port_direction
     uint8_t *account_candidates;  // heap, sized to candidate_count
     size_t candidate_count;
-    uint8_t value_kind;  // enum cs_port_value_kind
+    uint8_t value_kind;  // enum cs_value_kind
     cs_amount_value_t amount;
     bool has_token;
     cs_token_value_t token;
@@ -296,12 +296,18 @@ typedef struct cs_reset_scope_s {
     size_t discriminator_count;
 } cs_reset_scope_t;
 
-// One ACCOUNT_RESET: a known post-instruction balance for an account.
+// One ACCOUNT_RESET: a known post-instruction balance for an account, in one domain.
 typedef struct cs_account_reset_s {
     uint8_t account_index;
+    // The domain the claim binds to, together with the account and the token below. An
+    // account holds one balance per domain and the domains do not interact.
+    uint8_t value_kind;  // enum cs_value_kind
     bool require_pre_balance_zero;
+    bool require_native_pre_balance_zero;
     bool has_reset_value;
     cs_amount_value_t reset_value;  // BALANCE kind rejected at ingest
+    bool has_token;                 // required for SPL_TOKEN, rejected for NATIVE at ingest
+    cs_token_value_t token;
     bool has_scope;
     cs_reset_scope_t scope;
 } cs_account_reset_t;

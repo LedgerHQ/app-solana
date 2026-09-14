@@ -24,10 +24,21 @@ enum cs_merge_rule {
 // pre-balance rather than by an ACCOUNT_RESET. No instruction carries this index.
 #define ATTESTED_DECLARER_INDEX SIZE_MAX
 
+// The domain one balance claim is held in. An account holds one balance per domain and the
+// domains do not interact: a token account emptied of tokens still holds lamports, and an
+// address may hold lamports before it is a token account at all. `mint` is always populated
+// on a domain that exists, a NATIVE one naming wrapped SOL, so two claims agree only by
+// naming the same token rather than by both failing to name one.
+typedef struct value_domain_s {
+    const uint8_t *account;
+    uint8_t value_kind;  // enum cs_value_kind
+    const uint8_t *mint;
+} value_domain_t;
+
 // One ACCOUNT_RESET declaration, or one chain-attested empty account, reduced to what the
 // guard needs from it.
 typedef struct safe_account_s {
-    const uint8_t *account;
+    value_domain_t domain;
     // Instruction that declared the reset, or ATTESTED_DECLARER_INDEX. The guard needs it
     // twice: to check the reset precedes the junction, and to exempt that instruction's own
     // write of the account.
@@ -40,7 +51,9 @@ typedef struct safe_account_s {
 // instructions rests a symbolic leg on it. A junction has exactly two participants, so a
 // pair of flags names every instruction a reset scope has to admit.
 typedef struct guarded_account_s {
-    const uint8_t *account;
+    // The domain the symbolic legs move value in, which is the domain a reset has to have
+    // spoken for to vouch for them.
+    value_domain_t domain;
     bool survivor_owns_leg;
     bool consumed_owns_leg;
 } guarded_account_t;
@@ -53,10 +66,10 @@ typedef struct guarded_account_list_s {
     size_t capacity;
 } guarded_account_list_t;
 
-// A balance the device knows for an account. Entries live from the reset that declared
-// them until an instruction writes the account, which ends the knowledge.
+// A balance the device knows for one domain of an account. Entries live from the reset that
+// declared them until an instruction writes the account, which ends the knowledge.
 typedef struct known_balance_s {
-    const uint8_t *account;
+    value_domain_t domain;
     const uint8_t *amount_le;
     size_t amount_size;
     uint8_t amount_leaf_kind;
@@ -311,15 +324,78 @@ static bool tokens_compatible(const cs_resolved_port_t *output_port,
     return compatible;
 }
 
+// Build the domain one balance claim is held in. Returns false when the claim states no
+// domain the device can act on, which leaves it unable to read a known balance and unable to
+// be vouched for by one.
+static bool value_domain_resolve(const uint8_t *account,
+                                 uint8_t value_kind,
+                                 uint8_t token_kind,
+                                 const uint8_t *mint,
+                                 value_domain_t *out) {
+    bool resolved = false;
+    if (account == NULL) {
+        PRINTF("value_domain_resolve: the claim names no account\n");
+    } else if (value_kind == CS_VALUE_KIND_NATIVE) {
+        // Lamports are wrapped SOL, so a native claim carries no mint of its own and its
+        // domain is complete without one.
+        out->account = account;
+        out->value_kind = CS_VALUE_KIND_NATIVE;
+        out->mint = G_wrapped_sol_mint;
+        resolved = true;
+    } else if (value_kind != CS_VALUE_KIND_SPL_TOKEN) {
+        PRINTF("value_domain_resolve: value kind %d carries no balance claim\n", value_kind);
+    } else if (token_kind == CS_TOKEN_KIND_NATIVE) {
+        out->account = account;
+        out->value_kind = CS_VALUE_KIND_SPL_TOKEN;
+        out->mint = G_wrapped_sol_mint;
+        resolved = true;
+    } else if (mint == NULL) {
+        // Two unresolved mints are not an agreement, so a claim the device cannot place is
+        // left in no domain rather than matched against another unknown.
+        PRINTF("value_domain_resolve: token claim names no readable mint\n");
+    } else {
+        out->account = account;
+        out->value_kind = CS_VALUE_KIND_SPL_TOKEN;
+        out->mint = mint;
+        resolved = true;
+    }
+    return resolved;
+}
+
+// The domain one port's leg moves value in.
+static bool port_domain(const cs_resolved_port_t *port, value_domain_t *out) {
+    PRINTF("port_domain: reading the leg's domain\n");
+    return value_domain_resolve(port->account, port->value_kind, port->token_kind, port->mint, out);
+}
+
+// The domain one reset declares a balance in.
+static bool reset_domain(const cs_resolved_reset_t *resolved, value_domain_t *out) {
+    PRINTF("reset_domain: reading the reset's domain\n");
+    return value_domain_resolve(resolved->account,
+                                resolved->value_kind,
+                                resolved->token_kind,
+                                resolved->mint,
+                                out);
+}
+
+// Whether two claims are held in the same domain, which is what lets one speak for the other.
+static bool value_domains_match(const value_domain_t *left, const value_domain_t *right) {
+    bool match = left->value_kind == right->value_kind &&
+                 memcmp(left->account, right->account, PUBKEY_SIZE) == 0 &&
+                 memcmp(left->mint, right->mint, PUBKEY_SIZE) == 0;
+    PRINTF("value_domains_match: match=%d\n", match);
+    return match;
+}
+
 // Whether two junction legs can be carrying the same value.
 static bool value_kinds_compatible(uint8_t output_kind, uint8_t input_kind) {
     // Both defined kinds move fungible value between accounts, so a junction may
     // change form across them: a lamport deposit then a wrap reads the same account as
     // NATIVE then as SPL_TOKEN. Any other kind is unknown here and lines up with nothing.
-    bool compatible = (output_kind == CS_PORT_VALUE_KIND_NATIVE ||
-                       output_kind == CS_PORT_VALUE_KIND_SPL_TOKEN) &&
-                      (input_kind == CS_PORT_VALUE_KIND_NATIVE ||
-                       input_kind == CS_PORT_VALUE_KIND_SPL_TOKEN);
+    bool compatible = (output_kind == CS_VALUE_KIND_NATIVE ||
+                       output_kind == CS_VALUE_KIND_SPL_TOKEN) &&
+                      (input_kind == CS_VALUE_KIND_NATIVE ||
+                       input_kind == CS_VALUE_KIND_SPL_TOKEN);
     if (!compatible) {
         PRINTF("value_kinds_compatible: unknown kind (%d, %d)\n", output_kind, input_kind);
     }
@@ -617,16 +693,30 @@ static bool consumed_is_symmetric(const cs_instruction_result_t *consumed) {
 // Known balances and the safe-account set
 // ============================================================================
 
-// Whether one cached token account state says its account held nothing when the transaction
-// began, which is what a reset otherwise has to establish. A NULL state is a descriptor the
-// host never sent, and one it withheld attests nothing.
-static bool attested_state_declares_empty_account(const cs_token_account_t *state) {
+// Whether one cached token account state says its account held no tokens when the
+// transaction began. A NULL state is a descriptor the host never sent, and one it withheld
+// attests nothing.
+static bool attested_state_declares_empty_token_balance(const cs_token_account_t *state) {
     if (state == NULL) {
-        PRINTF("attested_state_declares_empty_account: no attested state\n");
+        PRINTF("attested_state_declares_empty_token_balance: no attested state\n");
         return false;
     }
     if (state->pre_balance != 0) {
-        PRINTF("attested_state_declares_empty_account: attested pre-balance is not zero\n");
+        PRINTF("attested_state_declares_empty_token_balance: attested balance is not zero\n");
+        return false;
+    }
+    return true;
+}
+
+// Whether one cached token account state says its account had no wrappable lamport excess
+// when the transaction began, which is its balance in the native domain.
+static bool attested_state_declares_empty_native_balance(const cs_token_account_t *state) {
+    if (state == NULL) {
+        PRINTF("attested_state_declares_empty_native_balance: no attested state\n");
+        return false;
+    }
+    if (state->native_pre_balance != 0) {
+        PRINTF("attested_state_declares_empty_native_balance: attested excess is not zero\n");
         return false;
     }
     return true;
@@ -641,17 +731,25 @@ static bool reset_is_applicable(const cs_account_reset_t *reset,
         return false;
     }
     bool applicable = false;
-    if (!reset->require_pre_balance_zero) {
-        // Without this flag the instruction cannot silently succeed on an existing account,
-        // so its reset needs nothing corroborated.
-        PRINTF("reset_is_applicable: reset corroborates nothing, it applies\n");
-        applicable = true;
-    } else {
-        // The streaming contract requires an attested state for every such reset, and it has
-        // to say the account was empty or the instruction may have left a balance behind.
-        applicable = attested_state_declares_empty_account(
+    if (reset->require_pre_balance_zero) {
+        // The instruction may silently succeed on an account that already holds tokens, so
+        // the attested token balance has to say it held none. The streaming contract
+        // requires an attested state for every such reset.
+        applicable = attested_state_declares_empty_token_balance(
             cs_token_account_cache_find(resolved->account));
         PRINTF("reset_is_applicable: pre-balance-zero reset applies=%d\n", applicable);
+    } else if (reset->require_native_pre_balance_zero) {
+        // The native-domain counterpart, and the figure must be attested rather than merely
+        // absent: an address pre-funded with SOL carries no token state at all, and that is
+        // the case this check exists to catch.
+        applicable = attested_state_declares_empty_native_balance(
+            cs_token_account_cache_find(resolved->account));
+        PRINTF("reset_is_applicable: native-pre-balance-zero reset applies=%d\n", applicable);
+    } else {
+        // Without either flag the instruction cannot silently succeed on an existing
+        // account, so its reset needs nothing corroborated.
+        PRINTF("reset_is_applicable: reset corroborates nothing, it applies\n");
+        applicable = true;
     }
     return applicable;
 }
@@ -675,77 +773,137 @@ static void reset_established_balance(const cs_resolved_reset_t *resolved,
     }
 }
 
-// Look up what the device currently knows an account holds. Returns NULL when nothing
-// in the transaction so far has established it.
+// Look up what the device currently knows an account holds in one domain. Returns NULL when
+// nothing in the transaction so far has established it there.
 static const known_balance_t *known_balance_find(const merge_scratch_t *scratch,
-                                                 const uint8_t *account) {
+                                                 const value_domain_t *domain) {
     for (size_t b = 0; b < scratch->known_balance_count; b++) {
-        if (memcmp(scratch->known_balances[b].account, account, PUBKEY_SIZE) == 0) {
-            PRINTF("known_balance_find: balance known for this account\n");
+        if (value_domains_match(&scratch->known_balances[b].domain, domain)) {
+            PRINTF("known_balance_find: balance known in this domain\n");
             return &scratch->known_balances[b];
         }
     }
-    PRINTF("known_balance_find: no balance known for this account\n");
+    PRINTF("known_balance_find: no balance known in this domain\n");
     return NULL;
 }
 
-// Forget what an account holds, called when an instruction writes it. Does nothing when
-// no balance was known.
+// Forget everything an account holds, called when an instruction writes it. A write is seen
+// only as an account appearing in a raw writable list, which names no domain, so it ends
+// what was known about every domain of that account.
 static void known_balance_forget(merge_scratch_t *scratch, const uint8_t *account) {
-    for (size_t b = 0; b < scratch->known_balance_count; b++) {
-        if (memcmp(scratch->known_balances[b].account, account, PUBKEY_SIZE) == 0) {
-            PRINTF("known_balance_forget: account written, balance no longer known\n");
-            // Order carries no meaning here, so the last entry fills the hole.
+    size_t b = 0;
+    while (b < scratch->known_balance_count) {
+        if (memcmp(scratch->known_balances[b].domain.account, account, PUBKEY_SIZE) == 0) {
+            PRINTF("known_balance_forget: account written, one domain no longer known\n");
+            // Order carries no meaning here, so the last entry fills the hole, and the same
+            // index is read again because it now holds an entry not yet examined.
             scratch->known_balances[b] = scratch->known_balances[scratch->known_balance_count - 1];
             scratch->known_balance_count--;
-            return;
+        } else {
+            b++;
         }
     }
 }
 
-// Record what a reset establishes an account holds, replacing anything known before.
+// Record what a reset establishes an account holds in one domain, replacing anything known
+// there before.
 static void known_balance_set(merge_scratch_t *scratch,
-                              const uint8_t *account,
+                              const value_domain_t *domain,
                               const uint8_t *amount_le,
                               size_t amount_size,
                               uint8_t amount_leaf_kind) {
-    // A later reset supersedes an earlier one rather than adding an entry, which is what
-    // keeps the array within the total reset count it was sized to.
+    // A later reset supersedes an earlier one in the same domain rather than adding an
+    // entry, which is what keeps the array within the capacity it was sized to.
     for (size_t b = 0; b < scratch->known_balance_count; b++) {
-        if (memcmp(scratch->known_balances[b].account, account, PUBKEY_SIZE) == 0) {
-            PRINTF("known_balance_set: replacing an earlier reset for this account\n");
+        if (value_domains_match(&scratch->known_balances[b].domain, domain)) {
+            PRINTF("known_balance_set: replacing an earlier reset in this domain\n");
             scratch->known_balances[b].amount_le = amount_le;
             scratch->known_balances[b].amount_size = amount_size;
             scratch->known_balances[b].amount_leaf_kind = amount_leaf_kind;
             return;
         }
     }
-    PRINTF("known_balance_set: balance now known for one more account\n");
-    scratch->known_balances[scratch->known_balance_count].account = account;
+    PRINTF("known_balance_set: balance now known in one more domain\n");
+    memcpy(&scratch->known_balances[scratch->known_balance_count].domain,
+           domain,
+           sizeof(*domain));
     scratch->known_balances[scratch->known_balance_count].amount_le = amount_le;
     scratch->known_balances[scratch->known_balance_count].amount_size = amount_size;
     scratch->known_balances[scratch->known_balance_count].amount_leaf_kind = amount_leaf_kind;
     scratch->known_balance_count++;
 }
 
-// Record a zero balance for every account whose attested pre-balance says it held nothing
-// when the transaction began.
+// The domains one attested state starts empty, reported through `out` and counted through
+// the return value. The cache outlives the merge run, so its storage backs the borrowed
+// account and mint pointers the domains keep.
+static size_t attested_empty_domains(const cs_token_account_t *state, value_domain_t out[2]) {
+    size_t count = 0;
+    if (state == NULL) {
+        PRINTF("attested_empty_domains: no attested state\n");
+        return 0;
+    }
+    // Only a state naming a mint places a token claim: an account absent from the chain has
+    // no mint of its own, and the domain it would speak for cannot be named.
+    if (state->has_mint && attested_state_declares_empty_token_balance(state)) {
+        out[count].account = state->account_address;
+        out[count].value_kind = CS_VALUE_KIND_SPL_TOKEN;
+        out[count].mint = state->mint;
+        count++;
+    }
+    if (attested_state_declares_empty_native_balance(state)) {
+        out[count].account = state->account_address;
+        out[count].value_kind = CS_VALUE_KIND_NATIVE;
+        out[count].mint = G_wrapped_sol_mint;
+        count++;
+    }
+    PRINTF("attested_empty_domains: %d empty domains\n", (int) count);
+    return count;
+}
+
+// Record a zero balance for every domain an attested state says held nothing when the
+// transaction began.
 static void seed_attested_empty_balances(merge_scratch_t *scratch) {
     for (size_t i = 0; i < cs_token_account_cache_count(); i++) {
-        const cs_token_account_t *state = cs_token_account_cache_at(i);
-        if (!attested_state_declares_empty_account(state)) {
-            PRINTF("seed_attested_empty_balances: state %d starts no account empty\n", (int) i);
-            continue;
+        value_domain_t domains[2];
+        size_t domain_count = attested_empty_domains(cs_token_account_cache_at(i), domains);
+        for (size_t d = 0; d < domain_count; d++) {
+            PRINTF("seed_attested_empty_balances: state %d starts domain %d empty\n",
+                   (int) i,
+                   (int) d);
+            known_balance_set(scratch,
+                              &domains[d],
+                              G_implicit_zero_reset_le,
+                              sizeof(G_implicit_zero_reset_le),
+                              IDL_KIND_U64);
         }
-        // The cache outlives the merge run, so its storage backs the borrowed account
-        // pointer the map keeps.
-        PRINTF("seed_attested_empty_balances: attested state %d starts its account empty\n",
-               (int) i);
-        known_balance_set(scratch,
-                          state->account_address,
-                          G_implicit_zero_reset_le,
-                          sizeof(G_implicit_zero_reset_le),
-                          IDL_KIND_U64);
+    }
+}
+
+// Drop every balance one instruction's execution could have changed.
+static void forget_written_balances(const cs_instruction_result_t *item,
+                                    merge_scratch_t *scratch) {
+    // A writable list the device could not complete could name any account at all, so no
+    // figure it holds survives one.
+    if (!item->writable_complete) {
+        PRINTF("forget_written_balances: writable list incomplete, nothing stays known\n");
+        scratch->known_balance_count = 0;
+    } else {
+        // The declared ports first, in both directions: a port on an account the host left
+        // out of the writable list is still the descriptor saying the balance moved.
+        for (size_t p = 0; p < item->resolved_port_count; p++) {
+            if (cs_port_is_active(&item->resolved_ports[p]) &&
+                item->resolved_ports[p].account != NULL) {
+                known_balance_forget(scratch, item->resolved_ports[p].account);
+            }
+        }
+        // Then the raw writable list, the only complete record of what an instruction may
+        // change: the ports enumerate the movements worth showing a user, not every balance
+        // the program touches. A credit no descriptor declares would otherwise leave the
+        // figure standing, and a leg that resolved against it is no longer symbolic, so its
+        // junction never reaches the guard that audits writes to the account.
+        for (size_t w = 0; w < item->writable_account_count; w++) {
+            known_balance_forget(scratch, item->writable_accounts[w]);
+        }
     }
 }
 
@@ -759,8 +917,9 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
     // it is in place before the walk and any instruction writing the account ends it.
     seed_attested_empty_balances(scratch);
 
-    // Walked in execution order: a reset speaks only for the instructions after it, and
-    // the three passes below are ordered the way one instruction's effects happen.
+    // Walked in execution order: a reset speaks only for the instructions after it, and the
+    // steps below are ordered the way one instruction's effects happen. Its legs read first,
+    // its writes end what was known next, and its own resets land last.
     for (size_t i = 0; i < count; i++) {
         // Draining an account the device knows the balance of moves a known amount, so
         // the port stops being symbolic and can be compared as a number.
@@ -770,9 +929,13 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
                 walked_instructions[i].resolved_ports[p].amount_kind != CS_AMOUNT_KIND_BALANCE) {
                 continue;
             }
-            const known_balance_t *known = known_balance_find(
-                scratch,
-                walked_instructions[i].resolved_ports[p].account);
+            // A leg reads only its own domain: a token account emptied of tokens still
+            // holds lamports, so an SPL zero says nothing about what a native leg moves.
+            value_domain_t domain;
+            const known_balance_t *known = NULL;
+            if (port_domain(&walked_instructions[i].resolved_ports[p], &domain)) {
+                known = known_balance_find(scratch, &domain);
+            }
             if (known == NULL) {
                 PRINTF(
                     "resolve_balance_amounts: instruction %d port %d drains an unknown balance\n",
@@ -792,32 +955,47 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
 
         // Filling an account is the other way round: how much lands there is decided by
         // the instruction, not by what the account held, so such a port stays symbolic.
-        // Either way the write ends what the device knew about that account.
         for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
             if (walked_instructions[i].template->ports[p].direction != CS_PORT_DIRECTION_OUTPUT ||
-                !cs_port_is_active(&walked_instructions[i].resolved_ports[p])) {
+                !cs_port_is_active(&walked_instructions[i].resolved_ports[p]) ||
+                walked_instructions[i].resolved_ports[p].amount_kind != CS_AMOUNT_KIND_BALANCE) {
                 continue;
             }
-            if (walked_instructions[i].resolved_ports[p].amount_kind == CS_AMOUNT_KIND_BALANCE) {
-                PRINTF("resolve_balance_amounts: instruction %d port %d fills an unknown amount\n",
-                       (int) i,
-                       (int) p);
-                walked_instructions[i].resolved_ports[p].is_symbolic = true;
-            }
-            known_balance_forget(scratch, walked_instructions[i].resolved_ports[p].account);
+            PRINTF("resolve_balance_amounts: instruction %d port %d fills an unknown amount\n",
+                   (int) i,
+                   (int) p);
+            walked_instructions[i].resolved_ports[p].is_symbolic = true;
         }
+
+        // Every leg of this instruction has now read what it needed, so what it writes can
+        // stop being known.
+        forget_written_balances(&walked_instructions[i], scratch);
 
         // The instruction's own resets land last, so a create-then-reset step leaves the
         // balance known even though its write just cleared it.
         for (size_t r = 0; r < walked_instructions[i].resolved_reset_count; r++) {
-            if (!reset_is_applicable(&walked_instructions[i].template->account_resets[r],
-                                     &walked_instructions[i].resolved_resets[r])) {
+            if (walked_instructions[i].resolved_resets[r].account == NULL) {
+                // An account the device cannot name is one it can neither record nor forget.
+                PRINTF("resolve_balance_amounts: instruction %d reset %d account unresolved\n",
+                       (int) i,
+                       (int) r);
+            } else if (walked_instructions[i].template->account_resets[r].has_scope) {
+                // A scoped reset states what one program records in its own accounting, which
+                // says nothing about what the account holds, so nothing may resolve against it.
+                // The suppression belongs here rather than at the use site: a leg that took a
+                // figure is no longer symbolic, and a junction with no symbolic leg is an exact
+                // relay that never reaches the guard, the only other reader of the scope. The
+                // instruction ran and wrote the account, so what was known ends here too.
+                PRINTF("resolve_balance_amounts: instruction %d reset %d is scoped\n",
+                       (int) i,
+                       (int) r);
+                known_balance_forget(scratch, walked_instructions[i].resolved_resets[r].account);
+            } else if (!reset_is_applicable(&walked_instructions[i].template->account_resets[r],
+                                            &walked_instructions[i].resolved_resets[r])) {
                 PRINTF("resolve_balance_amounts: instruction %d reset %d not applicable\n",
                        (int) i,
                        (int) r);
-                continue;
-            }
-            if (walked_instructions[i].resolved_resets[r].value_unread) {
+            } else if (walked_instructions[i].resolved_resets[r].value_unread) {
                 // The one input the device failed to obtain must not be replaced by the
                 // implicit zero, which is the strongest claim the substructure can make.
                 // The instruction still ran and wrote the account, so what was known ends.
@@ -825,20 +1003,25 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
                        (int) i,
                        (int) r);
                 known_balance_forget(scratch, walked_instructions[i].resolved_resets[r].account);
-                continue;
+            } else {
+                value_domain_t domain;
+                if (!reset_domain(&walked_instructions[i].resolved_resets[r], &domain)) {
+                    // A reset the device cannot place establishes nothing: there is no
+                    // domain for a leg to read it from.
+                    PRINTF("resolve_balance_amounts: instruction %d reset %d has no domain\n",
+                           (int) i,
+                           (int) r);
+                } else {
+                    const uint8_t *amount_le;
+                    size_t amount_size;
+                    uint8_t amount_leaf_kind;
+                    reset_established_balance(&walked_instructions[i].resolved_resets[r],
+                                              &amount_le,
+                                              &amount_size,
+                                              &amount_leaf_kind);
+                    known_balance_set(scratch, &domain, amount_le, amount_size, amount_leaf_kind);
+                }
             }
-            const uint8_t *amount_le;
-            size_t amount_size;
-            uint8_t amount_leaf_kind;
-            reset_established_balance(&walked_instructions[i].resolved_resets[r],
-                                      &amount_le,
-                                      &amount_size,
-                                      &amount_leaf_kind);
-            known_balance_set(scratch,
-                              walked_instructions[i].resolved_resets[r].account,
-                              amount_le,
-                              amount_size,
-                              amount_leaf_kind);
         }
     }
 }
@@ -863,22 +1046,48 @@ static bool reset_establishes_empty_account(const cs_resolved_reset_t *resolved)
     return balance == 0;
 }
 
-// Enter every account with an attested zero pre-balance into the safe-account set.
+// Whether a reset's own figure lets it vouch for its account at a symbolic junction.
+static bool reset_figure_vouches(const cs_account_reset_t *reset,
+                                 const cs_resolved_reset_t *resolved) {
+    bool vouches = false;
+    if (reset->has_scope) {
+        // A scoped reset is not held to a figure because it is not read for one: its
+        // RESET_VALUE is ignored and what it vouches for is the scope. Testing it against a
+        // value would deny the guard the entry the scope exists to give it.
+        PRINTF("reset_figure_vouches: scoped reset stands on its scope\n");
+        vouches = true;
+    } else if (resolved->value_unread) {
+        PRINTF("reset_figure_vouches: reset has no figure to stand on\n");
+        vouches = false;
+    } else {
+        // Only an emptied account qualifies, because then the whole balance crossing the
+        // junction is exactly what the chain itself put there. A non-zero reset serves the
+        // numeric path instead, and can only arrive here after a write has already
+        // invalidated the figure it declared.
+        vouches = reset_establishes_empty_account(resolved);
+    }
+    return vouches;
+}
+
+// Enter every domain an attested state starts empty into the safe-account set.
 static void add_attested_safe_accounts(merge_scratch_t *scratch) {
     for (size_t i = 0; i < cs_token_account_cache_count(); i++) {
-        const cs_token_account_t *state = cs_token_account_cache_at(i);
-        if (!attested_state_declares_empty_account(state)) {
-            PRINTF("add_attested_safe_accounts: state %d vouches for nothing\n", (int) i);
-            continue;
+        value_domain_t domains[2];
+        size_t domain_count = attested_empty_domains(cs_token_account_cache_at(i), domains);
+        for (size_t d = 0; d < domain_count; d++) {
+            // The attestation holds from before the first instruction and for every
+            // consumer, so the entry precedes any junction and carries no scope.
+            memcpy(&scratch->safe_accounts[scratch->safe_account_count].domain,
+                   &domains[d],
+                   sizeof(domains[d]));
+            scratch->safe_accounts[scratch->safe_account_count]
+                .declarer_index = ATTESTED_DECLARER_INDEX;
+            scratch->safe_accounts[scratch->safe_account_count].scope = NULL;
+            scratch->safe_account_count++;
+            PRINTF("add_attested_safe_accounts: state %d vouches for domain %d\n",
+                   (int) i,
+                   (int) d);
         }
-        // The attestation holds from before the first instruction and for every consumer, so
-        // the entry precedes any junction and carries no scope.
-        scratch->safe_accounts[scratch->safe_account_count].account = state->account_address;
-        scratch->safe_accounts[scratch->safe_account_count]
-            .declarer_index = ATTESTED_DECLARER_INDEX;
-        scratch->safe_accounts[scratch->safe_account_count].scope = NULL;
-        scratch->safe_account_count++;
-        PRINTF("add_attested_safe_accounts: attested state %d vouches for its account\n", (int) i);
     }
 }
 
@@ -901,25 +1110,25 @@ static void build_safe_accounts(const cs_instruction_result_t *walked_instructio
                        (int) r);
                 continue;
             }
-            if (walked_instructions[i].resolved_resets[r].value_unread &&
-                !walked_instructions[i].template->account_resets[r].has_scope) {
-                PRINTF("build_safe_accounts: instruction %d reset %d has no figure to stand on\n",
+            if (!reset_figure_vouches(&walked_instructions[i].template->account_resets[r],
+                                      &walked_instructions[i].resolved_resets[r])) {
+                PRINTF("build_safe_accounts: instruction %d reset %d figure vouches for nothing\n",
                        (int) i,
                        (int) r);
                 continue;
             }
-            // Only an emptied account qualifies, because then the whole balance crossing
-            // the junction is exactly what the chain itself put there. A non-zero reset
-            // serves the numeric path instead, and can only arrive here after a write has
-            // already invalidated the figure it declared.
-            if (!reset_establishes_empty_account(&walked_instructions[i].resolved_resets[r])) {
-                PRINTF("build_safe_accounts: instruction %d reset %d leaves a balance behind\n",
+            // A reset vouches inside its own domain only, so one the device cannot place
+            // vouches for nothing at all.
+            value_domain_t domain;
+            if (!reset_domain(&walked_instructions[i].resolved_resets[r], &domain)) {
+                PRINTF("build_safe_accounts: instruction %d reset %d has no domain\n",
                        (int) i,
                        (int) r);
                 continue;
             }
-            scratch->safe_accounts[scratch->safe_account_count]
-                .account = walked_instructions[i].resolved_resets[r].account;
+            memcpy(&scratch->safe_accounts[scratch->safe_account_count].domain,
+                   &domain,
+                   sizeof(domain));
             scratch->safe_accounts[scratch->safe_account_count].declarer_index = i;
             if (walked_instructions[i].template->account_resets[r].has_scope) {
                 scratch->safe_accounts[scratch->safe_account_count]
@@ -975,10 +1184,10 @@ static bool reset_scope_admits(const cs_reset_scope_t *scope,
 // Whether one reset declaration vouches for this account, towards this consumer, at a
 // junction starting on `junction_index`.
 static bool safe_account_entry_covers(const safe_account_t *entry,
-                                      const uint8_t *account,
+                                      const value_domain_t *domain,
                                       const cs_instruction_result_t *consumer,
                                       size_t junction_index) {
-    if (memcmp(entry->account, account, PUBKEY_SIZE) != 0) {
+    if (!value_domains_match(&entry->domain, domain)) {
         return false;
     }
     // A reset states what the account holds once its own instruction has run. One
@@ -998,13 +1207,13 @@ static bool safe_account_entry_covers(const safe_account_t *entry,
 // Whether anything in the transaction vouches for this account towards one instruction
 // resting a symbolic leg on it.
 static bool safe_account_admits(const merge_scratch_t *scratch,
-                                const uint8_t *account,
+                                const value_domain_t *domain,
                                 const cs_instruction_result_t *leg_owner,
                                 size_t junction_index) {
     // The declarations are alternatives, so one that covers the junction is enough.
     for (size_t s = 0; s < scratch->safe_account_count; s++) {
         if (safe_account_entry_covers(&scratch->safe_accounts[s],
-                                      account,
+                                      domain,
                                       leg_owner,
                                       junction_index)) {
             return true;
@@ -1026,12 +1235,12 @@ static bool guarded_account_is_vouched(const merge_scratch_t *scratch,
     // vouches for nothing the user is shown.
     bool vouched = true;
     if (guarded->survivor_owns_leg &&
-        !safe_account_admits(scratch, guarded->account, survivor, junction_index)) {
+        !safe_account_admits(scratch, &guarded->domain, survivor, junction_index)) {
         PRINTF("guarded_account_is_vouched: no reset admits the surviving leg\n");
         vouched = false;
     }
     if (guarded->consumed_owns_leg &&
-        !safe_account_admits(scratch, guarded->account, consumed, junction_index)) {
+        !safe_account_admits(scratch, &guarded->domain, consumed, junction_index)) {
         PRINTF("guarded_account_is_vouched: no reset admits the consumed leg\n");
         vouched = false;
     }
@@ -1046,11 +1255,11 @@ static bool entry_covers_a_leg_owner(const safe_account_t *entry,
                                      size_t junction_index) {
     bool covers = false;
     if (guarded->survivor_owns_leg &&
-        safe_account_entry_covers(entry, guarded->account, survivor, junction_index)) {
+        safe_account_entry_covers(entry, &guarded->domain, survivor, junction_index)) {
         covers = true;
     }
     if (guarded->consumed_owns_leg &&
-        safe_account_entry_covers(entry, guarded->account, consumed, junction_index)) {
+        safe_account_entry_covers(entry, &guarded->domain, consumed, junction_index)) {
         covers = true;
     }
     return covers;
@@ -1123,34 +1332,40 @@ static bool instruction_may_deposit(const cs_instruction_result_t *item, const u
 // -1 when the list has no room left for a new account.
 static int record_symbolic_leg(const guarded_account_list_t *guarded,
                                size_t *guarded_count,
-                               const uint8_t *account,
+                               const cs_resolved_port_t *port,
                                bool owned_by_survivor) {
-    // Both sides of a junction usually name the same accounts, so one address reaches this
-    // from several ports. The owners gather on the single entry, because the account has to
-    // be vouched for towards every instruction whose leg rests on it.
+    // A leg the device cannot place in a domain is one nothing can vouch for, so it is
+    // listed with an unresolved account and the guard refuses over it.
+    value_domain_t domain = {0};
+    if (!port_domain(port, &domain)) {
+        PRINTF("record_symbolic_leg: the leg states no domain\n");
+    }
+    // Both sides of a junction usually name the same domain, so one reaches this from
+    // several ports. The owners gather on the single entry, because the domain has to be
+    // vouched for towards every instruction whose leg rests on it.
     size_t slot = *guarded_count;
     for (size_t g = 0; g < *guarded_count && slot == *guarded_count; g++) {
-        if (guarded->entries[g].account != NULL && account != NULL &&
-            memcmp(guarded->entries[g].account, account, PUBKEY_SIZE) == 0) {
+        if (guarded->entries[g].domain.account != NULL && domain.account != NULL &&
+            value_domains_match(&guarded->entries[g].domain, &domain)) {
             slot = g;
         }
     }
     if (slot == *guarded_count) {
         if (*guarded_count >= guarded->capacity) {
-            PRINTF("record_symbolic_leg: no room left for account %d\n", (int) *guarded_count);
+            PRINTF("record_symbolic_leg: no room left for domain %d\n", (int) *guarded_count);
             return -1;
         }
-        guarded->entries[slot].account = account;
+        memcpy(&guarded->entries[slot].domain, &domain, sizeof(domain));
         guarded->entries[slot].survivor_owns_leg = false;
         guarded->entries[slot].consumed_owns_leg = false;
         (*guarded_count)++;
-        PRINTF("record_symbolic_leg: %d accounts listed\n", (int) *guarded_count);
+        PRINTF("record_symbolic_leg: %d domains listed\n", (int) *guarded_count);
     }
     if (owned_by_survivor) {
-        PRINTF("record_symbolic_leg: the survivor owns the leg on account %d\n", (int) slot);
+        PRINTF("record_symbolic_leg: the survivor owns the leg on domain %d\n", (int) slot);
         guarded->entries[slot].survivor_owns_leg = true;
     } else {
-        PRINTF("record_symbolic_leg: the consumed side owns the leg on account %d\n", (int) slot);
+        PRINTF("record_symbolic_leg: the consumed side owns the leg on domain %d\n", (int) slot);
         guarded->entries[slot].consumed_owns_leg = true;
     }
     return 0;
@@ -1184,7 +1399,7 @@ static int collect_unbounded_fill_accounts(const cs_instruction_result_t *consum
                 // party a reset scope has to admit.
                 rc = record_symbolic_leg(guarded,
                                          guarded_count,
-                                         consumed->resolved_ports[p].account,
+                                         &consumed->resolved_ports[p],
                                          false);
             }
         }
@@ -1218,17 +1433,14 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
         if (survivor->template->ports[p].direction == survivor_direction &&
             cs_port_is_active(&survivor->resolved_ports[p]) &&
             survivor->resolved_ports[p].is_symbolic) {
-            rc = record_symbolic_leg(guarded, out_count, survivor->resolved_ports[p].account, true);
+            rc = record_symbolic_leg(guarded, out_count, &survivor->resolved_ports[p], true);
         }
     }
     for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
         if (consumed->template->ports[p].direction == consumed_direction &&
             cs_port_is_active(&consumed->resolved_ports[p]) &&
             consumed->resolved_ports[p].is_symbolic) {
-            rc = record_symbolic_leg(guarded,
-                                     out_count,
-                                     consumed->resolved_ports[p].account,
-                                     false);
+            rc = record_symbolic_leg(guarded, out_count, &consumed->resolved_ports[p], false);
         }
     }
     // Then the far side the collapse propagates, which the junction does not always bound.
@@ -1286,9 +1498,10 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
     }
 
     for (size_t a = 0; a < account_count; a++) {
-        // An account the device cannot even name is one it certainly cannot reason about.
-        if (guarded_accounts->entries[a].account == NULL) {
-            PRINTF("symbolic_junction_guard: unresolved guarded account\n");
+        // A leg the device cannot place in a domain is one it certainly cannot reason
+        // about: nothing can vouch for a claim whose account or token it never read.
+        if (guarded_accounts->entries[a].domain.account == NULL) {
+            PRINTF("symbolic_junction_guard: guarded leg states no domain\n");
             return false;
         }
         if (!guarded_account_is_vouched(scratch,
@@ -1319,8 +1532,9 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
                                          i)) {
                 continue;
             }
+            // A deposit is a write, which names no domain, so this reads the account alone.
             if (instruction_may_deposit(&walked_instructions[i],
-                                        guarded_accounts->entries[a].account)) {
+                                        guarded_accounts->entries[a].domain.account)) {
                 PRINTF("symbolic_junction_guard: instruction %d is an unaccounted depositor\n",
                        (int) i);
                 return false;
@@ -2652,17 +2866,16 @@ static size_t total_reset_count(const cs_instruction_result_t *walked_instructio
     return total;
 }
 
-// Count the chain-attested states declaring an empty account.
-static size_t attested_empty_account_count(void) {
-    // Sizes the same two maps as the resets do: each such attestation vouches for one
-    // account and starts it on one known balance.
+// Count the domains the chain-attested states declare empty.
+static size_t attested_empty_domain_count(void) {
+    // Sizes the same two maps as the resets do: each such domain takes one safe-account
+    // entry and one known-balance entry.
     size_t total = 0;
     for (size_t i = 0; i < cs_token_account_cache_count(); i++) {
-        if (attested_state_declares_empty_account(cs_token_account_cache_at(i))) {
-            total++;
-        }
+        value_domain_t domains[2];
+        total += attested_empty_domains(cs_token_account_cache_at(i), domains);
     }
-    PRINTF("attested_empty_account_count: %d\n", (int) total);
+    PRINTF("attested_empty_domain_count: %d\n", (int) total);
     return total;
 }
 
@@ -2792,7 +3005,7 @@ int cs_merge_engine_run(cs_instruction_result_t *walked_instructions,
         &scratch,
         walked_instructions_count,
         total_reset_count(walked_instructions, walked_instructions_count) +
-            attested_empty_account_count());
+            attested_empty_domain_count());
     if (rc == 0) {
         // Allocated once for the whole run rather than per guard call: the guard fills it
         // and reads the count back, so nothing carries over between calls. One entry per

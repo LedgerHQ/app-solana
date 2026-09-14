@@ -192,6 +192,7 @@ enum walk_scatter_kind {
     WALK_SCATTER_PORT_AMOUNT,
     WALK_SCATTER_PORT_MINT,
     WALK_SCATTER_RESET_AMOUNT,
+    WALK_SCATTER_RESET_MINT,
     WALK_SCATTER_HIDE_TARGET,
     WALK_SCATTER_OWNER,
 };
@@ -428,6 +429,27 @@ static int resolve_reset_local(const cs_transaction_t *cs_tx,
         return -1;
     }
     out->account = account;
+    out->value_kind = reset->value_kind;
+    if (reset->has_token) {
+        out->token_kind = reset->token.kind;
+    } else {
+        out->token_kind = CS_TOKEN_KIND_NULL;
+    }
+
+    // Read exactly as a port's TOKEN_VALUE is, so the two sides of a claim land in the same
+    // domain: DIRECT resolves here, RESOLVE waits for the binding map and ARGUMENT_PATH is
+    // filled by the walker scatter.
+    if (reset->has_token && reset->token.kind == CS_TOKEN_KIND_DIRECT && reset->token.has_value &&
+        reset->token.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
+        const uint8_t *mint = resolve_pubkey_value_direct(cs_tx,
+                                                          header,
+                                                          instruction,
+                                                          &reset->token.value);
+        if (mint == NULL) {
+            return -1;
+        }
+        out->mint = mint;
+    }
     if (reset->has_reset_value && reset->reset_value.has_value &&
         reset->reset_value.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
         if (resolve_amount_value_direct(&reset->reset_value.value,
@@ -532,6 +554,19 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                 template->account_resets[r].reset_value.value.payload,
                 template->account_resets[r].reset_value.value.payload_size,
                 WALK_SCATTER_RESET_AMOUNT,
+                r);
+        }
+        if (register_status == 0 && template->account_resets[r].has_token &&
+            template->account_resets[r].token.kind == CS_TOKEN_KIND_DIRECT &&
+            template->account_resets[r].token.has_value &&
+            template->account_resets[r].token.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            register_status = match_set_register(
+                argument_paths,
+                scatter_targets,
+                &match_count,
+                template->account_resets[r].token.value.payload,
+                template->account_resets[r].token.value.payload_size,
+                WALK_SCATTER_RESET_MINT,
                 r);
         }
     }
@@ -644,6 +679,20 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                     result->resolved_resets[index].amount_size = leaf->value_size;
                     result->resolved_resets[index].amount_leaf_kind = leaf->kind;
                     result->resolved_resets[index].has_amount = true;
+                }
+                break;
+            case WALK_SCATTER_RESET_MINT:
+                // The mint stays NULL, which leaves the reset in no domain rather than in
+                // one it never named.
+                if (outcome == SLOT_OUTCOME_ABSENT) {
+                    PRINTF("finalize cs: reset %d DIRECT mint is absent, domain unknown\n",
+                           (int) index);
+                } else if (leaf->kind != IDL_KIND_PUBKEY_32 || leaf->value_size != PUBKEY_SIZE) {
+                    PRINTF("finalize cs: reset %d DIRECT mint path is not a pubkey\n",
+                           (int) index);
+                    return -1;
+                } else {
+                    result->resolved_resets[index].mint = leaf->value;
                 }
                 break;
             case WALK_SCATTER_HIDE_TARGET:
@@ -1015,9 +1064,59 @@ static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
     return 0;
 }
 
-// Second pass over ports, once the transaction's binding map is complete. Returns 0, -1 on
+// Resolve one instruction's RESOLVE-kind reset token mints through the completed binding map.
+// Returns 0, -1 on error.
+static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
+                                               const MessageHeader *header,
+                                               const Instruction *instruction,
+                                               const cs_instruction_template_t *template,
+                                               cs_resolved_reset_t *resolved_resets,
+                                               const mint_binding_t *bindings,
+                                               size_t binding_count) {
+    for (size_t r = 0; r < template->account_reset_count; r++) {
+        if (!template->account_resets[r].has_token ||
+            template->account_resets[r].token.kind != CS_TOKEN_KIND_RESOLVE) {
+            continue;
+        }
+        const uint8_t *token_ref;
+        if (template->account_resets[r].token.has_account) {
+            token_ref = pubkey_from_account_index(cs_tx,
+                                                  header,
+                                                  instruction,
+                                                  template->account_resets[r].token.account_index);
+        } else {
+            token_ref = resolved_resets[r].account;
+        }
+        if (token_ref == NULL) {
+            PRINTF("finalize cs: reset %d RESOLVE token reference unresolved\n", (int) r);
+            return -1;
+        }
+        const uint8_t *mint = lookup_mint_binding(bindings, binding_count, token_ref);
+        if (mint == NULL && template->account_resets[r].token.has_fallback_account) {
+            mint = pubkey_from_account_index(
+                cs_tx,
+                header,
+                instruction,
+                template->account_resets[r].token.fallback_account_index);
+            if (mint == NULL) {
+                PRINTF("finalize cs: reset %d fallback account unresolved\n", (int) r);
+                return -1;
+            }
+        }
+        // No binding and no declared fallback leaves the reset in no domain, which is what
+        // stops it from being matched against another claim whose mint is equally unknown.
+        if (mint == NULL) {
+            PRINTF("finalize cs: reset %d RESOLVE token bound to no mint\n", (int) r);
+        }
+        resolved_resets[r].mint = mint;
+    }
+    return 0;
+}
+
+// Second pass over every RESOLVE token reference a template carries, on its ports and on its
+// account resets alike, once the transaction's binding map is complete. Returns 0, -1 on
 // error.
-static int resolve_port_mints(const cs_transaction_t *cs_tx,
+static int resolve_token_mints(const cs_transaction_t *cs_tx,
                               cs_instruction_result_t *walked_instructions,
                               size_t count,
                               const mint_binding_t *bindings,
@@ -1025,7 +1124,7 @@ static int resolve_port_mints(const cs_transaction_t *cs_tx,
     Parser parser = {cs_tx->transaction, cs_tx->transaction_size};
     MessageHeader header;
     if (parse_message_header(&parser, &header) != 0) {
-        PRINTF("finalize cs: port mint pass header parse failed\n");
+        PRINTF("finalize cs: token mint pass header parse failed\n");
         return -1;
     }
     // walked_instructions[] is compacted, so the raw stream is skipped the same way to keep
@@ -1034,11 +1133,11 @@ static int resolve_port_mints(const cs_transaction_t *cs_tx,
     for (size_t i = 0; i < header.instructions_length; i++) {
         Instruction instruction;
         if (parse_instruction(&parser, &instruction) != 0) {
-            PRINTF("finalize cs: port mint pass instruction %d parse failed\n", (int) i);
+            PRINTF("finalize cs: token mint pass instruction %d parse failed\n", (int) i);
             return -1;
         }
         if (instruction.program_id_index >= header.pubkeys_header.pubkeys_length) {
-            PRINTF("finalize cs: port mint pass instruction %d program id index out of range\n",
+            PRINTF("finalize cs: token mint pass instruction %d program id index out of range\n",
                    (int) i);
             return -1;
         }
@@ -1048,7 +1147,7 @@ static int resolve_port_mints(const cs_transaction_t *cs_tx,
             continue;
         }
         if (walked_index >= count) {
-            PRINTF("finalize cs: port mint pass kept instruction count exceeds walked count\n");
+            PRINTF("finalize cs: token mint pass kept instruction count exceeds walked count\n");
             return -1;
         }
         if (resolve_port_mints_for_instruction(cs_tx,
@@ -1058,6 +1157,15 @@ static int resolve_port_mints(const cs_transaction_t *cs_tx,
                                                walked_instructions[walked_index].resolved_ports,
                                                bindings,
                                                binding_count) != 0) {
+            return -1;
+        }
+        if (resolve_reset_mints_for_instruction(cs_tx,
+                                                &header,
+                                                &instruction,
+                                                walked_instructions[walked_index].template,
+                                                walked_instructions[walked_index].resolved_resets,
+                                                bindings,
+                                                binding_count) != 0) {
             return -1;
         }
         walked_index++;
@@ -1241,7 +1349,7 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
     }
 
     // Resolve RESOLVE-kind port token mints against the same completed map.
-    if (resolve_port_mints(cs_tx,
+    if (resolve_token_mints(cs_tx,
                            walked_instructions,
                            *walked_instructions_count,
                            bindings,

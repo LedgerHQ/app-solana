@@ -29,7 +29,8 @@ static cs_token_account_cache_table_t G_token_account_cache;
 int cs_token_account_cache_add(const uint8_t account_address[PUBKEY_SIZE],
                                const uint8_t *mint,
                                const uint8_t *owner,
-                               uint64_t pre_balance) {
+                               uint64_t pre_balance,
+                               uint64_t native_pre_balance) {
     // The account_address key must be unique.
     if (cs_token_account_cache_find(account_address) != NULL) {
         PRINTF("cs_token_account_cache_add: duplicate account address\n");
@@ -66,6 +67,7 @@ int cs_token_account_cache_add(const uint8_t account_address[PUBKEY_SIZE],
         PRINTF("cs_token_account_cache_add: no owner attested for this account\n");
     }
     slot->pre_balance = pre_balance;
+    slot->native_pre_balance = native_pre_balance;
 
     G_token_account_cache.accounts[G_token_account_cache.count] = slot;
     G_token_account_cache.count++;

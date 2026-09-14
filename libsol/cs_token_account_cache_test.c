@@ -31,7 +31,7 @@ static void test_add_and_find(void) {
     mock_mem_reset();
     cs_token_account_cache_reset();
 
-    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 12345) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 12345, 12345) == 0);
     assert(cs_token_account_cache_count() == 1);
 
     const cs_token_account_t *found = cs_token_account_cache_find(ACCOUNT_A);
@@ -42,6 +42,7 @@ static void test_add_and_find(void) {
     assert(found->has_owner);
     assert(memcmp(found->owner, OWNER_A, 32) == 0);
     assert(found->pre_balance == 12345);
+    assert(found->native_pre_balance == 12345);
 
     cs_token_account_cache_reset();
     assert(mock_mem_outstanding() == 0);
@@ -54,7 +55,7 @@ static void test_add_without_mint_and_owner(void) {
     mock_mem_reset();
     cs_token_account_cache_reset();
 
-    assert(cs_token_account_cache_add(ACCOUNT_A, NULL, NULL, 0) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_A, NULL, NULL, 0, 0) == 0);
     assert(cs_token_account_cache_count() == 1);
 
     const uint8_t zeroes[32] = {0};
@@ -78,8 +79,8 @@ static void test_add_with_one_field_omitted(void) {
     mock_mem_reset();
     cs_token_account_cache_reset();
 
-    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, NULL, 0) == 0);
-    assert(cs_token_account_cache_add(ACCOUNT_B, NULL, OWNER_B, 0) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, NULL, 0, 0) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_B, NULL, OWNER_B, 0, 0) == 0);
 
     const uint8_t zeroes[32] = {0};
     const cs_token_account_t *mint_only = cs_token_account_cache_find(ACCOUNT_A);
@@ -106,8 +107,8 @@ static void test_key_disambiguation(void) {
     mock_mem_reset();
     cs_token_account_cache_reset();
 
-    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1) == 0);
-    assert(cs_token_account_cache_add(ACCOUNT_B, MINT_B, OWNER_B, 2) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1, 1) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_B, MINT_B, OWNER_B, 2, 2) == 0);
     assert(cs_token_account_cache_count() == 2);
 
     const cs_token_account_t *found;
@@ -129,9 +130,9 @@ static void test_duplicate_rejected(void) {
     mock_mem_reset();
     cs_token_account_cache_reset();
 
-    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1, 1) == 0);
     // Same key, different content: refused.
-    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_B, OWNER_B, 2) == -1);
+    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_B, OWNER_B, 2, 2) == -1);
     assert(cs_token_account_cache_count() == 1);
 
     const cs_token_account_t *found = cs_token_account_cache_find(ACCOUNT_A);
@@ -152,7 +153,7 @@ static void test_grows_past_old_cap(void) {
     for (uint8_t i = 0; i < count; i++) {
         uint8_t account[32] = {0};
         account[0] = i + 1;
-        assert(cs_token_account_cache_add(account, MINT_A, OWNER_A, i) == 0);
+        assert(cs_token_account_cache_add(account, MINT_A, OWNER_A, i, i) == 0);
     }
     assert(cs_token_account_cache_count() == count);
     for (uint8_t i = 0; i < count; i++) {
@@ -173,16 +174,16 @@ static void test_oom_rejected(void) {
     mock_mem_reset();
     cs_token_account_cache_reset();
 
-    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1, 1) == 0);
 
     // Fail the pointer-array growth (first allocation of the add).
     mock_mem_fail_after(0);
-    assert(cs_token_account_cache_add(ACCOUNT_B, MINT_B, OWNER_B, 2) == -1);
+    assert(cs_token_account_cache_add(ACCOUNT_B, MINT_B, OWNER_B, 2, 2) == -1);
     assert(cs_token_account_cache_count() == 1);
 
     // Fail the per-entry allocation (growth succeeds, slot alloc fails).
     mock_mem_fail_after(1);
-    assert(cs_token_account_cache_add(ACCOUNT_B, MINT_B, OWNER_B, 2) == -1);
+    assert(cs_token_account_cache_add(ACCOUNT_B, MINT_B, OWNER_B, 2, 2) == -1);
     assert(cs_token_account_cache_count() == 1);
 
     cs_token_account_cache_reset();
@@ -194,7 +195,7 @@ static void test_reset_releases_memory(void) {
     mock_mem_reset();
     cs_token_account_cache_reset();
 
-    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1) == 0);
+    assert(cs_token_account_cache_add(ACCOUNT_A, MINT_A, OWNER_A, 1, 1) == 0);
     assert(mock_mem_outstanding() > 0);
 
     cs_token_account_cache_reset();

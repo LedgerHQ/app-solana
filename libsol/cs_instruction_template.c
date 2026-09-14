@@ -48,6 +48,7 @@ static void free_hide_rule_owned_buffers(cs_hide_rule_t *rule) {
 
 static void free_account_reset_owned_buffers(cs_account_reset_t *reset) {
     free_stored_value(&reset->reset_value.value);
+    free_stored_value(&reset->token.value);
     for (size_t d = 0; d < reset->scope.discriminator_count; d++) {
         if (reset->scope.discriminators[d].data != NULL) {
             APP_MEM_FREE_AND_NULL((void **) &reset->scope.discriminators[d].data);
@@ -780,12 +781,21 @@ int cs_instruction_template_add_account_reset(const cs_account_reset_t *reset) {
         return -1;
     }
     slot->account_index = reset->account_index;
+    slot->value_kind = reset->value_kind;
     slot->require_pre_balance_zero = reset->require_pre_balance_zero;
+    slot->require_native_pre_balance_zero = reset->require_native_pre_balance_zero;
     slot->has_reset_value = reset->has_reset_value;
+    slot->has_token = reset->has_token;
     slot->has_scope = reset->has_scope;
 
     if (reset->has_reset_value) {
         if (copy_amount_value(&slot->reset_value, &reset->reset_value) != 0) {
+            free_account_reset_owned_buffers(slot);
+            return -1;
+        }
+    }
+    if (reset->has_token) {
+        if (copy_token_value(&slot->token, &reset->token) != 0) {
             free_account_reset_owned_buffers(slot);
             return -1;
         }

@@ -223,6 +223,7 @@ class TokenAccountStateTag(IntEnum):
     MINT = 0x21
     OWNER = 0x22
     PRE_BALANCE = 0x23
+    NATIVE_PRE_BALANCE = 0x24
     SIGNATURE = 0x15
 
 class AltResolutionTag(IntEnum):
@@ -540,10 +541,13 @@ class SolanaClient:
                                     challenge: bytes,
                                     account_address: bytes,
                                     pre_balance: int,
+                                    native_pre_balance: int = 0,
                                     mint: bytes = None,
                                     owner: bytes = None):
-        """MINT and OWNER are optional: an account that does not exist on chain yet has
-        neither, and the device then requires a zero PRE_BALANCE."""
+        """PRE_BALANCE is the token balance and NATIVE_PRE_BALANCE the unsynced wrappable
+        lamport excess, which are two separate domains. MINT and OWNER are optional: an
+        account that does not exist on chain yet has neither, and the device then requires
+        both balances to be zero."""
         payload = format_tlv(TokenAccountStateTag.STRUCT_TYPE, 0x15)
         payload += format_tlv(TokenAccountStateTag.STRUCT_VERSION, 1)
         payload += format_tlv(TokenAccountStateTag.CHALLENGE, challenge)
@@ -553,6 +557,7 @@ class SolanaClient:
         if owner is not None:
             payload += format_tlv(TokenAccountStateTag.OWNER, owner)
         payload += format_tlv(TokenAccountStateTag.PRE_BALANCE, pre_balance)
+        payload += format_tlv(TokenAccountStateTag.NATIVE_PRE_BALANCE, native_pre_balance)
         payload += format_tlv(TokenAccountStateTag.SIGNATURE,
                               TRUSTED_NAME_PARTNER.sign(payload))
 

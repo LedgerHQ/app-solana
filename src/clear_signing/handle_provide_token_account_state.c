@@ -29,6 +29,7 @@ typedef struct tlv_out_s {
     uint8_t mint[PUBKEY_SIZE];
     uint8_t owner[PUBKEY_SIZE];
     uint64_t pre_balance;
+    uint64_t native_pre_balance;
 
     cx_sha256_t hash_ctx;
     buffer_t signature;
@@ -77,6 +78,10 @@ static bool handle_pre_balance(const tlv_data_t *data, tlv_out_t *out) {
     return get_uint64_t_from_tlv_data(data, &out->pre_balance);
 }
 
+static bool handle_native_pre_balance(const tlv_data_t *data, tlv_out_t *out) {
+    return get_uint64_t_from_tlv_data(data, &out->native_pre_balance);
+}
+
 static bool handle_signature(const tlv_data_t *data, tlv_out_t *out) {
     return get_buffer_from_tlv_data(data,
                                     &out->signature,
@@ -95,6 +100,7 @@ static bool handle_common(const tlv_data_t *data, tlv_out_t *out);
     X(0x21, TAS_TAG_MINT,            handle_mint,             ENFORCE_UNIQUE_TAG) \
     X(0x22, TAS_TAG_OWNER,           handle_owner,            ENFORCE_UNIQUE_TAG) \
     X(0x23, TAS_TAG_PRE_BALANCE,     handle_pre_balance,      ENFORCE_UNIQUE_TAG) \
+    X(0x24, TAS_TAG_NATIVE_PRE_BAL,  handle_native_pre_balance, ENFORCE_UNIQUE_TAG) \
     X(0x15, TAS_TAG_SIGNATURE,       handle_signature,        ENFORCE_UNIQUE_TAG)
 // clang-format on
 
@@ -140,6 +146,7 @@ int handle_provide_token_account_state(void) {
                                  TAS_TAG_CHALLENGE,
                                  TAS_TAG_ACCOUNT_ADDRESS,
                                  TAS_TAG_PRE_BALANCE,
+                                 TAS_TAG_NATIVE_PRE_BAL,
                                  TAS_TAG_SIGNATURE)) {
         PRINTF("Error: missing required fields\n");
         return reply_sw(ApduReplySolanaInvalidTokenAccountState);
@@ -155,9 +162,11 @@ int handle_provide_token_account_state(void) {
     // them, and it holds nothing, so any other pre-balance makes the descriptor malformed.
     bool has_mint = TLV_CHECK_RECEIVED_TAGS(tlv_extracted.received_tags, TAS_TAG_MINT);
     bool has_owner = TLV_CHECK_RECEIVED_TAGS(tlv_extracted.received_tags, TAS_TAG_OWNER);
-    if ((!has_mint || !has_owner) && tlv_extracted.pre_balance != 0) {
-        PRINTF("Error: pre_balance %llu attested with has_mint=%d has_owner=%d\n",
+    if ((!has_mint || !has_owner) &&
+        (tlv_extracted.pre_balance != 0 || tlv_extracted.native_pre_balance != 0)) {
+        PRINTF("Error: balances %llu/%llu attested with has_mint=%d has_owner=%d\n",
                tlv_extracted.pre_balance,
+               tlv_extracted.native_pre_balance,
                has_mint,
                has_owner);
         return reply_sw(ApduReplySolanaInvalidTokenAccountState);
@@ -213,11 +222,13 @@ int handle_provide_token_account_state(void) {
         PRINTF("owner           = absent\n");
     }
     PRINTF("pre_balance     = %llu\n", tlv_extracted.pre_balance);
+    PRINTF("native_pre_bal  = %llu\n", tlv_extracted.native_pre_balance);
 
     if (cs_token_account_cache_add(tlv_extracted.account_address,
                                    mint,
                                    owner,
-                                   tlv_extracted.pre_balance) != 0) {
+                                   tlv_extracted.pre_balance,
+                                   tlv_extracted.native_pre_balance) != 0) {
         PRINTF("Error: cs_token_account_cache_add rejected account\n");
         return reply_sw(ApduReplySolanaInvalidTokenAccountState);
     }

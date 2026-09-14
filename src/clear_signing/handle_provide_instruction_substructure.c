@@ -1586,8 +1586,8 @@ static int value_flow_port_build_and_add(uint8_t apdu_type,
         PRINTF("substructure: VALUE_FLOW_PORT unknown DIRECTION %d\n", parsed->direction);
         return -1;
     }
-    if (parsed->value_kind != CS_PORT_VALUE_KIND_NATIVE &&
-        parsed->value_kind != CS_PORT_VALUE_KIND_SPL_TOKEN) {
+    if (parsed->value_kind != CS_VALUE_KIND_NATIVE &&
+        parsed->value_kind != CS_VALUE_KIND_SPL_TOKEN) {
         PRINTF("substructure: VALUE_FLOW_PORT unknown VALUE_KIND %d\n", parsed->value_kind);
         return -1;
     }
@@ -1729,8 +1729,11 @@ typedef struct account_reset_out_s {
     uint8_t substruct_type;
     uint8_t account_index;
     uint8_t require_pre_balance_zero;
+    uint8_t require_native_pre_balance_zero;
+    uint8_t value_kind;
     buffer_t reset_value;
     buffer_t reset_scope;
+    buffer_t token;
 } account_reset_out_t;
 
 static bool account_reset_handle_substruct_type(const tlv_data_t *data, account_reset_out_t *out) {
@@ -1755,6 +1758,20 @@ static bool account_reset_handle_reset_scope(const tlv_data_t *data, account_res
     return true;
 }
 
+static bool account_reset_handle_value_kind(const tlv_data_t *data, account_reset_out_t *out) {
+    return get_uint8_t_from_tlv_data(data, &out->value_kind);
+}
+
+static bool account_reset_handle_token(const tlv_data_t *data, account_reset_out_t *out) {
+    out->token = data->value;
+    return true;
+}
+
+static bool account_reset_handle_require_native_zero(const tlv_data_t *data,
+                                                     account_reset_out_t *out) {
+    return get_uint8_t_from_tlv_data(data, &out->require_native_pre_balance_zero);
+}
+
 // clang-format off
 #define ACCOUNT_RESET_TAGS(X) \
     X(0x00, AR_TAG_VERSION,         NULL,                              ENFORCE_UNIQUE_TAG) \
@@ -1762,7 +1779,10 @@ static bool account_reset_handle_reset_scope(const tlv_data_t *data, account_res
     X(0x02, AR_TAG_ACCOUNT_INDEX,   account_reset_handle_account_index, ENFORCE_UNIQUE_TAG) \
     X(0x03, AR_TAG_REQUIRE_ZERO,    account_reset_handle_require_zero,  ENFORCE_UNIQUE_TAG) \
     X(0x04, AR_TAG_RESET_VALUE,     account_reset_handle_reset_value,   ENFORCE_UNIQUE_TAG) \
-    X(0x05, AR_TAG_RESET_SCOPE,     account_reset_handle_reset_scope,   ENFORCE_UNIQUE_TAG)
+    X(0x05, AR_TAG_RESET_SCOPE,     account_reset_handle_reset_scope,   ENFORCE_UNIQUE_TAG) \
+    X(0x06, AR_TAG_VALUE_KIND,      account_reset_handle_value_kind,    ENFORCE_UNIQUE_TAG) \
+    X(0x07, AR_TAG_TOKEN,           account_reset_handle_token,         ENFORCE_UNIQUE_TAG) \
+    X(0x08, AR_TAG_REQUIRE_NATIVE_ZERO, account_reset_handle_require_native_zero, ENFORCE_UNIQUE_TAG)
 // clang-format on
 
 DEFINE_TLV_PARSER(ACCOUNT_RESET_TAGS, NULL, parse_account_reset)
@@ -1781,7 +1801,8 @@ static int account_reset_build_and_add(uint8_t apdu_type,
     }
     if (!TLV_CHECK_RECEIVED_TAGS(parsed.received_tags,
                                  AR_TAG_SUBSTRUCT_TYPE,
-                                 AR_TAG_ACCOUNT_INDEX)) {
+                                 AR_TAG_ACCOUNT_INDEX,
+                                 AR_TAG_VALUE_KIND)) {
         PRINTF("substructure: ACCOUNT_RESET missing required tags\n");
         return -1;
     }
@@ -1792,10 +1813,54 @@ static int account_reset_build_and_add(uint8_t apdu_type,
         return -1;
     }
 
+    // A reset states a balance, and a balance without the domain it is held in places no
+    // claim the engine can act on, so an unknown VALUE_KIND is refused rather than stored.
+    if (parsed.value_kind != CS_VALUE_KIND_NATIVE && parsed.value_kind != CS_VALUE_KIND_SPL_TOKEN) {
+        PRINTF("substructure: ACCOUNT_RESET unknown VALUE_KIND %d\n", parsed.value_kind);
+        return -1;
+    }
+
+    bool has_token = TLV_CHECK_RECEIVED_TAGS(parsed.received_tags, AR_TAG_TOKEN);
+    bool has_require_zero = TLV_CHECK_RECEIVED_TAGS(parsed.received_tags, AR_TAG_REQUIRE_ZERO);
+    bool has_require_native_zero = TLV_CHECK_RECEIVED_TAGS(parsed.received_tags,
+                                                           AR_TAG_REQUIRE_NATIVE_ZERO);
+    // Each domain carries its own corroboration and its own mint. A field belonging to the
+    // other domain says nothing here, and a descriptor mixing the two states a claim whose
+    // domain cannot be read off it.
+    if (parsed.value_kind == CS_VALUE_KIND_SPL_TOKEN) {
+        if (!has_token) {
+            PRINTF("substructure: ACCOUNT_RESET SPL_TOKEN requires TOKEN\n");
+            return -1;
+        }
+        if (has_require_native_zero) {
+            PRINTF("substructure: ACCOUNT_RESET SPL_TOKEN cannot require a native zero\n");
+            return -1;
+        }
+    } else {
+        if (has_token) {
+            PRINTF("substructure: ACCOUNT_RESET NATIVE cannot carry TOKEN\n");
+            return -1;
+        }
+        if (has_require_zero) {
+            PRINTF("substructure: ACCOUNT_RESET NATIVE cannot require a token zero\n");
+            return -1;
+        }
+    }
+
     cs_account_reset_t reset = {0};
     reset.account_index = parsed.account_index;
-    if (TLV_CHECK_RECEIVED_TAGS(parsed.received_tags, AR_TAG_REQUIRE_ZERO)) {
+    reset.value_kind = parsed.value_kind;
+    if (has_require_zero) {
         reset.require_pre_balance_zero = (parsed.require_pre_balance_zero != 0);
+    }
+    if (has_require_native_zero) {
+        reset.require_native_pre_balance_zero = (parsed.require_native_pre_balance_zero != 0);
+    }
+    if (has_token) {
+        reset.has_token = true;
+        if (parse_token_value_into(&parsed.token, &reset.token) != 0) {
+            return -1;
+        }
     }
     if (TLV_CHECK_RECEIVED_TAGS(parsed.received_tags, AR_TAG_RESET_VALUE)) {
         reset.has_reset_value = true;
@@ -1827,8 +1892,9 @@ static int account_reset_build_and_add(uint8_t apdu_type,
         PRINTF("substructure: add_account_reset failed\n");
         return -1;
     }
-    PRINTF("substructure: registered ACCOUNT_RESET account=%d require_zero=%d\n",
+    PRINTF("substructure: registered ACCOUNT_RESET account=%d value_kind=%d require_zero=%d\n",
            reset.account_index,
+           reset.value_kind,
            reset.require_pre_balance_zero);
     return 0;
 }
@@ -1887,6 +1953,12 @@ static int check_template_paths_inner(const cs_instruction_template_t *template)
             template->account_resets[r].reset_value.has_value &&
             check_stored_value_path(&template->account_resets[r].reset_value.value, false) != 0) {
             PRINTF("substructure: reset %d value path refused\n", (int) r);
+            return -1;
+        }
+        if (template->account_resets[r].has_token &&
+            template->account_resets[r].token.has_value &&
+            check_stored_value_path(&template->account_resets[r].token.value, false) != 0) {
+            PRINTF("substructure: reset %d token path refused\n", (int) r);
             return -1;
         }
     }
