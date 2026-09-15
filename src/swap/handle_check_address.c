@@ -28,7 +28,11 @@ int derive_public_key(const uint8_t *buffer,
         return -1;
     }
 
-    return encode_base58(public_key, PUBKEY_LENGTH, public_key_str, BASE58_PUBKEY_LENGTH);
+    if (encode_base58(public_key, PUBKEY_LENGTH, public_key_str, BASE58_PUBKEY_LENGTH) != 0) {
+        PRINTF("Failed to encode public key\n");
+        return -1;
+    }
+    return 0;
 }
 
 // Check that params->address_to_check belongs to us on derivation path params->address_parameters

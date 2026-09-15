@@ -34,7 +34,10 @@ int handle_get_pubkey(void) {
     if (cx_err != CX_OK) {
         return reply_sw(ApduReplySdkException);
     }
-    encode_base58(G_publicKey, PUBKEY_LENGTH, G_publicKeyStr, BASE58_PUBKEY_LENGTH);
+    if (encode_base58(G_publicKey, PUBKEY_LENGTH, G_publicKeyStr, BASE58_PUBKEY_LENGTH) != 0) {
+        PRINTF("Failed to encode public key\n");
+        return reply_sw(ApduReplySdkException);
+    }
 
     if (G_command.non_confirm) {
         return reply_data(G_publicKey, PUBKEY_LENGTH, ApduReplySuccess);

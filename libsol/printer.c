@@ -1,7 +1,7 @@
 #include <string.h>
 #include <limits.h>
-#include "os_error.h"
 #include "rfc3339.h"
+#include "app_mem_utils.h"
 #include "sol/printer.h"
 #include "util.h"
 
@@ -153,27 +153,38 @@ int print_summary(const char *in,
     return 0;
 }
 
+// Longest input encoded without pool memory. Every caller but a display descriptor passes 32.
+#define BASE58_STACK_INPUT_MAX 32
+
 static const char BASE58_ALPHABET[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C',
                                        'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M', 'N', 'P', 'Q',
                                        'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c',
                                        'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'm', 'n', 'o', 'p',
                                        'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'};
 
-int encode_base58(const void *in, size_t length, char *out, size_t maxoutlen) {
-    uint8_t tmp[64];
-    uint8_t buffer[64];
-    uint8_t j;
-    size_t start_at;
+// Base58 digits of `length` input bytes, NUL-terminated into `out`. `tmp` needs `length` bytes
+// of scratch, `buffer` needs `2 * length`. Returns -1 when the digits do not fit `maxoutlen`.
+static int base58_digits(const void *in,
+                         size_t length,
+                         char *out,
+                         size_t maxoutlen,
+                         uint8_t *tmp,
+                         uint8_t *buffer) {
+    // Digits fill `buffer` backwards from the end, under 1.37 per input byte.
+    size_t j = 2 * length;
     size_t zero_count = 0;
-    if (length > (sizeof(buffer) / 2)) {
-        return INVALID_PARAMETER;
+    size_t start_at;
+
+    // memmove is undefined for a NULL source, which an empty value passes.
+    if (length > 0) {
+        memmove(tmp, in, length);
     }
-    memmove(tmp, in, length);
+    // Leading zero bytes divide away, so they are re-emitted as '1' digits below.
     while ((zero_count < length) && (tmp[zero_count] == 0)) {
         ++zero_count;
     }
-    j = 2 * length;
     start_at = zero_count;
+    // Repeated division of the whole remaining value by 58, least significant digit first.
     while (start_at < length) {
         uint16_t remainder = 0;
         size_t div_loop;
@@ -194,13 +205,58 @@ int encode_base58(const void *in, size_t length, char *out, size_t maxoutlen) {
     while (zero_count-- > 0) {
         buffer[--j] = BASE58_ALPHABET[0];
     }
-    length = 2 * length - j;
-    if (maxoutlen < length + 1) {
-        return EXCEPTION_OVERFLOW;
+
+    size_t digit_count = 2 * length - j;
+    if (maxoutlen < digit_count + 1) {
+        PRINTF("base58_digits: %u digits do not fit in %u bytes\n",
+               (unsigned) digit_count,
+               (unsigned) maxoutlen);
+        return -1;
     }
-    memmove(out, (buffer + j), length);
-    out[length] = '\0';
+    memmove(out, (buffer + j), digit_count);
+    out[digit_count] = '\0';
     return 0;
+}
+
+int encode_base58(const void *in, size_t length, char *out, size_t maxoutlen) {
+    int status;
+
+    // The scratch is 3 * length, which wraps for a length near SIZE_MAX.
+    if (length > SIZE_MAX / 3) {
+        PRINTF("encode_base58: length %u overflows the scratch size\n", (unsigned) length);
+        return -1;
+    }
+    // Base58 never spells fewer digits than input bytes, so refuse before taking any scratch.
+    if (maxoutlen < length + 1) {
+        PRINTF("encode_base58: %u bytes never fit an output of %u bytes\n",
+               (unsigned) length,
+               (unsigned) maxoutlen);
+        return -1;
+    }
+
+    // Swap entry points run without an initialized allocator, so the 32-byte callers must stay
+    // on the stack.
+    if (length <= BASE58_STACK_INPUT_MAX) {
+        uint8_t tmp[BASE58_STACK_INPUT_MAX];
+        uint8_t buffer[2 * BASE58_STACK_INPUT_MAX];
+        status = base58_digits(in, length, out, maxoutlen, tmp, buffer);
+    } else {
+        // A descriptor can ask for base58 over any length, so a longer input takes pool
+        // scratch. No scratch byte is read before it is written, so it needs no zeroing.
+        uint8_t *scratch = APP_MEM_ALLOC(3 * length);
+        if (scratch == NULL) {
+            PRINTF("encode_base58: scratch allocation of %u bytes failed\n",
+                   (unsigned) (3 * length));
+            status = -1;
+        } else {
+            status = base58_digits(in, length, out, maxoutlen, scratch, scratch + length);
+            APP_MEM_FREE_AND_NULL((void **) &scratch);
+        }
+    }
+    if (status != 0) {
+        PRINTF("encode_base58: encoding %u bytes failed\n", (unsigned) length);
+    }
+    return status;
 }
 
 int print_i64(int64_t i64, char *out, size_t out_length) {

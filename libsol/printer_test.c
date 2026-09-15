@@ -1,5 +1,6 @@
 #include "printer.c"
 #include "test_utils.h"
+#include "app_mem_utils.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -378,7 +379,77 @@ void test_amount_as_string_is_greater_or_equal() {
     assert(amount_as_string_is_greater_or_equal("0.099999999 SOL", "0.100000000 SOL") == false);
 }
 
+void test_encode_base58() {
+    // 32 bytes use the stack scratch.
+    const uint8_t address[32] = {
+        0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+        0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+        0x42, 0x42};
+    char printed[128];
+
+    mock_mem_reset();
+    assert(encode_base58(address, sizeof(address), printed, sizeof(printed)) == 0);
+    assert_string_equal(printed, "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf");
+    assert(mock_mem_outstanding() == 0);
+
+    // Leading zero bytes each spell one '1'.
+    const uint8_t zeros[32] = {0};
+    assert(encode_base58(zeros, sizeof(zeros), printed, sizeof(printed)) == 0);
+    assert_string_equal(printed, "11111111111111111111111111111111");
+
+    // An empty input spells no digit, but still needs room for the NUL.
+    assert(encode_base58(address, 0, printed, sizeof(printed)) == 0);
+    assert_string_equal(printed, "");
+    assert(encode_base58(address, 0, printed, 0) == -1);
+
+    // 33 bytes is the shortest input that takes its scratch from the pool.
+    uint8_t over_stack[33];
+    for (size_t i = 0; i < sizeof(over_stack); i++) {
+        over_stack[i] = (uint8_t) (i + 1);
+    }
+    assert(encode_base58(over_stack, sizeof(over_stack), printed, sizeof(printed)) == 0);
+    assert_string_equal(printed, "JNArUumxYJcSQpbuxuroRZtcSMVLcy5WbYGt14SRm1Fv");
+    assert(mock_mem_outstanding() == 0);
+
+    // A 64-byte value encodes.
+    uint8_t signature[64];
+    for (size_t i = 0; i < sizeof(signature); i++) {
+        signature[i] = (uint8_t) (i + 1);
+    }
+    assert(encode_base58(signature, sizeof(signature), printed, sizeof(printed)) == 0);
+    assert_string_equal(printed,
+                        "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB5"
+                        "7uxHJBG1YFvkRbFj4T");
+    assert(mock_mem_outstanding() == 0);
+
+    // The renderer capacity for 64 bytes holds the digits and the NUL.
+    char sized[(64 * 138) / 100 + 2];
+    assert(encode_base58(signature, sizeof(signature), sized, sizeof(sized)) == 0);
+
+    // One byte short of the digits and the NUL is refused.
+    char narrow[44];
+    assert(encode_base58(address, sizeof(address), narrow, sizeof(narrow)) == -1);
+
+    // Shorter than the input alone is refused before any scratch is taken.
+    char tiny[10];
+    assert(encode_base58(signature, sizeof(signature), tiny, sizeof(tiny)) == -1);
+    assert(mock_mem_outstanding() == 0);
+
+    // Refused after the scratch is taken, so the pool path must still free it.
+    char short_of_digits[80];
+    assert(encode_base58(signature, sizeof(signature), short_of_digits, sizeof(short_of_digits)) ==
+           -1);
+    assert(mock_mem_outstanding() == 0);
+
+    // A failed scratch allocation refuses.
+    mock_mem_fail_after(0);
+    assert(encode_base58(signature, sizeof(signature), printed, sizeof(printed)) == -1);
+    mock_mem_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 int main() {
+    RUN_TEST(test_encode_base58);
     RUN_TEST(test_print_amount);
     RUN_TEST(test_print_token_amount);
     RUN_TEST(test_print_signed_token_amount);

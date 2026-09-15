@@ -1875,6 +1875,36 @@ static void test_render_string_hex(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// A BASE58 field longer than 32 bytes renders, and the pool scratch it takes is freed.
+static void test_render_string_base58_long_value(void) {
+    printf("  test_render_string_base58_long_value\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Data", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_BASE58;
+    template.display_fields[0].argument.format.string.has_slice = false;
+
+    uint8_t signature[64];
+    for (size_t i = 0; i < sizeof(signature); i++) {
+        signature[i] = (uint8_t) (i + 1);
+    }
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_BYTES_FIXED, signature, sizeof(signature));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(strcmp(get_flat(1)->value,
+                  "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB5"
+                  "7uxHJBG1YFvkRbFj4T") == 0);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 static void test_render_string_base64(void) {
     printf("  test_render_string_base64\n");
     mock_mem_reset();
@@ -3235,6 +3265,7 @@ int main(void) {
     test_render_string_prefixed_trailing_nul_refused();
     test_render_string_hex();
     test_render_string_hex_long();
+    test_render_string_base58_long_value();
     test_render_string_base64();
     test_render_string_base64_padding();
     test_render_string_slice_source_bounded();

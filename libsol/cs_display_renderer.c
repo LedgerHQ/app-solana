@@ -536,7 +536,7 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
                 PRINTF("format_leaf: pubkey truncated\n");
                 return -1;
             }
-            if (encode_base58(leaf->value, PUBKEY_SIZE, value_out, value_out_size) < 0) {
+            if (encode_base58(leaf->value, PUBKEY_SIZE, value_out, value_out_size) != 0) {
                 PRINTF("format_leaf: base58 encode failed\n");
                 return -1;
             }
@@ -781,7 +781,7 @@ static int format_account(const idl_resolved_leaf_t *leaf, char *value_out, size
         PRINTF("format_account: value too short (%u < 32)\n", (unsigned) leaf->value_size);
         return -1;
     }
-    if (encode_base58(leaf->value, PUBKEY_SIZE, value_out, value_out_size) < 0) {
+    if (encode_base58(leaf->value, PUBKEY_SIZE, value_out, value_out_size) != 0) {
         PRINTF("format_account: base58 encode failed\n");
         return -1;
     }
@@ -799,7 +799,7 @@ static int format_account_short(const idl_resolved_leaf_t *leaf,
         PRINTF("format_account_short: value too short (%u < 32)\n", (unsigned) leaf->value_size);
         return -1;
     }
-    if (encode_base58(leaf->value, PUBKEY_SIZE, full, sizeof(full)) < 0) {
+    if (encode_base58(leaf->value, PUBKEY_SIZE, full, sizeof(full)) != 0) {
         PRINTF("format_account_short: base58 encode failed\n");
         return -1;
     }
@@ -1045,7 +1045,7 @@ static int encode_string_bytes(uint8_t encoding,
             return encode_text(in, in_len, out, out_size);
 
         case CS_STRING_ENCODING_BASE58:
-            if (encode_base58(in, in_len, out, out_size) < 0) {
+            if (encode_base58(in, in_len, out, out_size) != 0) {
                 PRINTF("encode_string_bytes: base58 encode failed\n");
                 return -1;
             }
@@ -1510,7 +1510,7 @@ static int render_instruction_header(cs_display_instruction_t *display_instructi
             if (encode_base58(instruction->template->program_id,
                               PUBKEY_SIZE,
                               address,
-                              sizeof(address)) < 0) {
+                              sizeof(address)) != 0) {
                 PRINTF(
                     "render_instruction_header: base58 encode "
                     "program_id failed\n");

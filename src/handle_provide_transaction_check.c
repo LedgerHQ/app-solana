@@ -172,7 +172,7 @@ static bool check_transaction_check_report_validity(void) {
         return false;
     }
     char signer_base58[BASE58_PUBKEY_LENGTH];
-    if (encode_base58(signer_pubkey, PUBKEY_LENGTH, signer_base58, sizeof(signer_base58)) < 0) {
+    if (encode_base58(signer_pubkey, PUBKEY_LENGTH, signer_base58, sizeof(signer_base58)) != 0) {
         PRINTF("[TX CHECK] encode_base58 failed\n");
         return false;
     }
