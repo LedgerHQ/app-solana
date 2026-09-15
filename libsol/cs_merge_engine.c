@@ -1365,8 +1365,8 @@ static bool instruction_may_deposit(const cs_instruction_result_t *item, const u
     return false;
 }
 
-// Record that one of the two instructions rests a symbolic leg on an account. Returns 0,
-// -1 when the list has no room left for a new account.
+// Record that one of the two instructions needs the domain of `port` vouched for, reading
+// the domain off that port. Returns 0, -1 when the list has no room left for a new domain.
 static int record_symbolic_leg(const guarded_account_list_t *guarded,
                                size_t *guarded_count,
                                const cs_resolved_port_t *port,
@@ -1408,19 +1408,80 @@ static int record_symbolic_leg(const guarded_account_list_t *guarded,
     return 0;
 }
 
-// List the accounts the consumed instruction's far side drains without naming an amount.
-// Returns 0, -1 when the list runs out of room.
-static int collect_unbounded_fill_accounts(const cs_instruction_result_t *consumed,
-                                           bool consumed_is_downstream,
-                                           const guarded_account_list_t *guarded,
-                                           size_t *guarded_count) {
+// Which leg has to be vouched for before the survivor may adopt one symbolic far leg of a
+// downstream consumed instruction. Returns NULL when nothing further is needed.
+static const cs_resolved_port_t *downstream_far_leg_bound(const cs_instruction_result_t *consumed,
+                                                          const cs_resolved_port_t *far_leg,
+                                                          size_t leg) {
+    const cs_resolved_port_t *bound = NULL;
+    // Legs pair by position, the same pairing the rewrite reads them with, so this leg's
+    // junction side is the junction-facing port at the same index.
+    size_t junction_index = nth_directional_port_index(consumed, CS_PORT_DIRECTION_INPUT, leg);
+    if (junction_index == SIZE_MAX) {
+        // Nothing the device can name feeds this leg, so it is unbounded in its own right
+        // rather than assumed harmless.
+        PRINTF("downstream_far_leg_bound: leg %d faces no junction leg\n", (int) leg);
+        bound = far_leg;
+    } else if (consumed->resolved_ports[junction_index].is_symbolic) {
+        // A symbolic junction leg is collected as a leg in its own right, so asking for it
+        // to be vouched for twice would add nothing.
+        PRINTF("downstream_far_leg_bound: leg %d is fed by a junction leg already listed\n",
+               (int) leg);
+    } else {
+        // The junction leg names a number, which settles the junction and says nothing
+        // about what leaves on this side: the two legs of one instruction are not required
+        // to balance. What bounds this leg is the junction holding only what the chain put
+        // there, so handing all of it on moves exactly that much.
+        PRINTF("downstream_far_leg_bound: leg %d needs its junction port %d vouched for\n",
+               (int) leg,
+               (int) junction_index);
+        bound = &consumed->resolved_ports[junction_index];
+    }
+    return bound;
+}
+
+// List the accounts a collapse would take on trust for the legs it propagates onto the
+// survivor, which are the far legs of the consumed instruction. The domain each one needs
+// vouched for follows the direction and is not always the leg itself.
+// Returns 0, -1 when a leg cannot be listed.
+static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *consumed,
+                                                 bool consumed_is_downstream,
+                                                 const guarded_account_list_t *guarded,
+                                                 size_t *guarded_count) {
     int rc = 0;
     // A known junction balance bounds a drain of the junction, never a fill of it: a reset
-    // states what the account starts with, not how much an instruction moves into it.
+    // states what the account starts with, not how much an instruction moves into it. The
+    // two directions are bounded by different facts, so each is collected its own way.
     if (consumed_is_downstream) {
         // This far side is fed by the junction the consumed instruction drains, so the
-        // bound on the junction carries over to it and there is nothing to add.
-        PRINTF("collect_unbounded_fill_accounts: consumed side is downstream, nothing to add\n");
+        // junction's bound carries over to it. That bound only exists where the guard's
+        // checks ran, which is over the symbolic legs at the junction, so a junction leg
+        // naming a number established nothing and leaves its far leg unbounded.
+        size_t far_leg_count = count_directional_ports(consumed, CS_PORT_DIRECTION_OUTPUT);
+        for (size_t leg = 0; leg < far_leg_count && rc == 0; leg++) {
+            const cs_resolved_port_t *far_leg = nth_directional_port(consumed,
+                                                                     CS_PORT_DIRECTION_OUTPUT,
+                                                                     leg);
+            if (far_leg == NULL) {
+                // The leg the count promised is not there, so nothing can be said about
+                // what it moves and the collapse is refused over it.
+                PRINTF("collect_unbounded_propagated_accounts: far leg %d is missing\n",
+                       (int) leg);
+                rc = -1;
+            } else if (far_leg->is_symbolic) {
+                PRINTF("collect_unbounded_propagated_accounts: far leg %d hands on a whole "
+                       "balance\n",
+                       (int) leg);
+                const cs_resolved_port_t *bound = downstream_far_leg_bound(consumed,
+                                                                           far_leg,
+                                                                           leg);
+                if (bound != NULL) {
+                    // The consumed instruction is the one reading that balance, so it is
+                    // the party a reset scope has to admit.
+                    rc = record_symbolic_leg(guarded, guarded_count, bound, false);
+                }
+            }
+        }
     } else {
         // The consumed instruction fills the junction and drains its far side, so a reset on
         // the junction bounds neither. The collapse still keeps the survivor's figure and
@@ -1430,7 +1491,8 @@ static int collect_unbounded_fill_accounts(const cs_instruction_result_t *consum
             if (consumed->template->ports[p].direction == CS_PORT_DIRECTION_INPUT &&
                 cs_port_is_active(&consumed->resolved_ports[p]) &&
                 consumed->resolved_ports[p].is_symbolic) {
-                PRINTF("collect_unbounded_fill_accounts: far leg %d drains a whole balance\n",
+                PRINTF("collect_unbounded_propagated_accounts: far leg %d drains a whole "
+                       "balance\n",
                        (int) p);
                 // The consumed instruction is the one reading that balance, so it is the
                 // party a reset scope has to admit.
@@ -1446,7 +1508,7 @@ static int collect_unbounded_fill_accounts(const cs_instruction_result_t *consum
 
 // List the accounts whose balance a collapse would have to take on trust, each with the
 // instructions resting a symbolic leg on it, reporting how many through `out_count`.
-// Returns 0, -1 when the list runs out of room.
+// Returns 0, -1 when a leg cannot be listed.
 static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
                                     const cs_instruction_result_t *consumed,
                                     bool consumed_is_downstream,
@@ -1462,8 +1524,9 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
     }
 
     // The sides facing each other come first, and only the ports naming no amount: a leg
-    // with a number needs nothing taken on trust, and its instruction is never tested
-    // against a reset scope.
+    // with a number needs nothing taken on trust here, and its instruction is not tested
+    // against a reset scope for it. The far-side walk below is the one place a numeric
+    // junction leg still comes under scrutiny, and only ever the consumed side's.
     int rc = 0;
     *out_count = 0;
     for (size_t p = 0; p < survivor->resolved_port_count && rc == 0; p++) {
@@ -1480,19 +1543,24 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
             rc = record_symbolic_leg(guarded, out_count, &consumed->resolved_ports[p], false);
         }
     }
-    // Then the far side the collapse propagates, which the junction does not always bound.
+    // Then the far side the collapse propagates onto the survivor, which faces no junction
+    // and so is examined by nothing above.
     if (rc == 0) {
-        rc = collect_unbounded_fill_accounts(consumed, consumed_is_downstream, guarded, out_count);
+        rc = collect_unbounded_propagated_accounts(consumed,
+                                                   consumed_is_downstream,
+                                                   guarded,
+                                                   out_count);
     }
     PRINTF("collect_guarded_accounts: %d guarded accounts rc=%d\n", (int) *out_count, rc);
     return rc;
 }
 
-// Decide whether a collapse may go ahead when the device cannot read how much crosses
-// the junction. Such a collapse shows the survivor's amount while the other side moves
-// the account's whole balance, so it is only honest if that balance is provably nothing
-// more than what the chain itself put there. The far side the collapse propagates is held
-// to the same standard, since a reset on the junction does not bound a fill of it.
+// Decide whether a collapse may adopt every symbolic leg it would put on the survivor,
+// whether at the junction or by propagation from the consumed far side. Such a collapse
+// shows one amount while a leg moves an account's whole balance, so it is only honest if
+// that balance is provably nothing more than what the chain itself put there. Runs for
+// either rule: legs that agree on a number settle the junction and say nothing about the
+// far leg the collapse copies across.
 // `guarded_accounts` is caller-owned scratch, allocated with one entry per port of either
 // instruction.
 static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instructions,
@@ -1509,19 +1577,20 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
         return false;
     }
 
-    // A list too small for the accounts of this pair is a sizing bug, and what it leaves
-    // uncollected is exactly what the checks below would have refused the collapse over.
+    // A leg that cannot be listed, for want of room or for want of the leg itself, is
+    // exactly what the checks below would have refused the collapse over.
     size_t account_count = 0;
     if (collect_guarded_accounts(&walked_instructions[survivor_index],
                                  &walked_instructions[consumed_index],
                                  consumed_is_downstream,
                                  guarded_accounts,
                                  &account_count) != 0) {
-        PRINTF("symbolic_junction_guard: guarded accounts do not fit the scratch\n");
+        PRINTF("symbolic_junction_guard: guarded accounts could not be listed\n");
         return false;
     }
-    // Both sides named their amounts, so there is nothing to take on trust and this is an
-    // exact relay rather than the case this guard is for.
+    // Nothing symbolic anywhere in this collapse, junction and propagated far side alike,
+    // so it takes no balance on trust. An empty list must mean that and not merely that
+    // the two instructions met on numbers.
     if (account_count == 0) {
         PRINTF("symbolic_junction_guard: nothing symbolic to vouch for\n");
         return true;

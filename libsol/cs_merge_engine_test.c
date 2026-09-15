@@ -2171,6 +2171,110 @@ static void test_numeric_far_side_collapses(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// ---- Unbounded symbolic propagation over an exact relay ---------------------
+
+// A wrap of a stated amount, and an instruction that takes that same amount off the
+// junction and hands the junction's whole balance on. The wrap crosses native value into
+// token form, so it survives over a counterpart that only relays.
+static void build_exact_relay_far_side_chain(test_item_t *wrap,
+                                             test_item_t *forward,
+                                             bool far_side_symbolic) {
+    item_init(wrap);
+    item_init(forward);
+
+    item_add_port(wrap, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(wrap, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_value_kind(wrap, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(wrap, 1, MINT_X);
+
+    item_add_port(forward, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    if (far_side_symbolic) {
+        item_add_balance_port(forward, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    } else {
+        item_add_port(forward, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    }
+    item_set_port_value_kind(forward, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(forward, 0, MINT_X);
+    item_set_port_value_kind(forward, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(forward, 1, MINT_X);
+}
+
+// The two junction legs agree on a number, so nothing about the junction is taken on
+// trust. That settles the junction and nothing else: the collapse also repoints the wrap's
+// output at the forward's far leg, and that leg moves a whole balance no reset covers. The
+// review would be one wrap screen carrying a stated amount while everything the junction
+// holds leaves for another account, with no screen of its own.
+static void test_exact_relay_symbolic_far_side_refused(void) {
+    printf("  test_exact_relay_symbolic_far_side_refused\n");
+    mock_mem_reset();
+
+    test_item_t wrap;
+    test_item_t forward;
+    build_exact_relay_far_side_chain(&wrap, &forward, true);
+
+    cs_instruction_result_t items[2] = {wrap.result, forward.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    // The wrap still names its own destination at its own figure, so nothing adopted the
+    // unbounded leg, and the forward keeps the screen that states it.
+    assert(items[0].resolved_ports[1].account == ACCT_JUNCTION);
+    assert(items[0].resolved_ports[1].is_symbolic == false);
+    assert(items[1].resolved_ports[1].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The same shape once a reset vouches for the junction in the token domain the legs move
+// in. What bounds a leg fed by the junction is the junction, not the account it delivers
+// to: with the junction reset and this chain its only depositor, it holds exactly what the
+// wrap put there, so handing all of it on moves exactly that much.
+static void test_exact_relay_symbolic_far_side_vouched_collapses(void) {
+    printf("  test_exact_relay_symbolic_far_side_vouched_collapses\n");
+    mock_mem_reset();
+
+    test_item_t opener;
+    test_item_t wrap;
+    test_item_t forward;
+    item_init(&opener);
+    build_exact_relay_far_side_chain(&wrap, &forward, true);
+    item_add_reset(&opener, ACCT_JUNCTION, NULL);
+    item_set_last_reset_token_domain(&opener, MINT_X);
+
+    cs_instruction_result_t items[3] = {opener.result, wrap.result, forward.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == true);
+    assert(survivors[2] == false);
+    // The wrap now names the account the forward delivered to, at the whole balance the
+    // forward stated rather than at a figure the reset makes redundant.
+    assert(items[1].resolved_ports[1].account == ACCT_DEST);
+    assert(items[1].resolved_ports[1].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The ordinary exact relay, where the far leg names a number: the new check collects
+// nothing, no reset is needed, and the collapse still carries the far account and its
+// figure onto the survivor.
+static void test_exact_relay_numeric_far_side_collapses(void) {
+    printf("  test_exact_relay_numeric_far_side_collapses\n");
+    mock_mem_reset();
+
+    test_item_t wrap;
+    test_item_t forward;
+    build_exact_relay_far_side_chain(&wrap, &forward, false);
+
+    cs_instruction_result_t items[2] = {wrap.result, forward.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == false);
+    assert(items[0].resolved_ports[1].account == ACCT_DEST);
+    assert(items[0].resolved_ports[1].amount_le == AMT_100);
+    assert(items[0].resolved_ports[1].is_symbolic == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // ---- Known balances ---------------------------------------------------------
 
 // A reset states what the account holds, so the next instruction draining it moves
@@ -3883,6 +3987,9 @@ int main(void) {
     test_unbounded_symbolic_fill_refused();
     test_unbounded_symbolic_fill_vouched_far_side_collapses();
     test_numeric_far_side_collapses();
+    test_exact_relay_symbolic_far_side_refused();
+    test_exact_relay_symbolic_far_side_vouched_collapses();
+    test_exact_relay_numeric_far_side_collapses();
 
     test_reset_makes_a_drain_concrete();
     test_intervening_write_invalidates_a_known_balance();
