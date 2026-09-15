@@ -4751,12 +4751,14 @@ def test_typed_account_short_form(backend, sol, scenario_navigator, root_pytest_
 
 
 def test_typed_string_ascii(backend, sol, scenario_navigator, root_pytest_dir):
-    """PARAM_STRING with ASCII encoding renders the leaf bytes verbatim.
+    """PARAM_STRING with ASCII encoding renders the leaf bytes through the host repertoire.
 
     The value is 89 characters, past the old 65-char display cap, so it also
-    covers rendering a value longer than the previous fixed buffer.
+    covers rendering a value longer than the previous fixed buffer. Its accented
+    character has no glyph on the screen and shows the substitute instead, which
+    the snapshots carry.
     """
-    memo = b"This memo is deliberately longer than sixty-five characters to exercise the display path."
+    memo = "This memo is deliberately longer than sixty-five characters to exercise the caf\u00e9 path.".encode("utf-8")
     message = _craft_single_instruction_message(
         sol, TYPED_PROGRAM_ID,
         _typed_instruction_data(b'\x11' * 32, 0, 0, memo))
@@ -4877,10 +4879,10 @@ def test_typed_string_leaf_through_param_raw_rejected(backend, sol):
 
 @pytest.mark.parametrize("control_bytes", [b"\x0a", b"\x7f", b"\xc2\x85"],
                          ids=["newline", "del", "c1_nel"])
-def test_typed_string_utf8_control_char_accepted(backend, sol, control_bytes):
-    """The StringEncoding spec filters non-printable bytes for ASCII only. A UTF-8 field need
-    only be well-formed UTF-8, so control code points (C0 newline, DEL, C1) are accepted and
-    finalize renders them."""
+def test_typed_string_control_char_substituted(backend, sol, control_bytes):
+    """A control code point (C0 newline, DEL, C1) is outside the repertoire the screen draws.
+    The device replaces it with the substitute and renders the row, rather than refusing a
+    transaction over one character it cannot draw."""
     text = b"ab" + control_bytes + b"cd"
     message = _craft_single_instruction_message(
         sol, TYPED_PROGRAM_ID,

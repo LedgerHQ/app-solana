@@ -1634,8 +1634,10 @@ static void test_render_string_ascii(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-static void test_render_string_ascii_rejects_nonprintable(void) {
-    printf("  test_render_string_ascii_rejects_nonprintable\n");
+// A code point the screen has no glyph for is drawn as the substitute, so the row still says
+// that the field holds content the device could not draw in full.
+static void test_render_string_substitutes_undrawable(void) {
+    printf("  test_render_string_substitutes_undrawable\n");
     mock_mem_reset();
     cs_display_renderer_reset();
 
@@ -1651,7 +1653,37 @@ static void test_render_string_ascii_rejects_nonprintable(void) {
     instr.resolved_count = 1;
 
     bool survivor = true;
-    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(strcmp(get_flat(1)->value, "hi?") == 0);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The empty marker means the transaction stated no value here, which holds only while no
+// transaction can spell it.
+static void test_render_string_cannot_forge_empty_marker(void) {
+    printf("  test_render_string_cannot_forge_empty_marker\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Memo", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_UTF8;
+    template.display_fields[0].argument.format.string.has_slice = false;
+
+    const char *text = "<empty>";
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_STRING_PREFIXED,
+                    (const uint8_t *) text,
+                    strlen(text));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(strcmp(get_flat(1)->value, "?empty>") == 0);
 
     cs_display_renderer_reset();
     assert(mock_mem_outstanding() == 0);
@@ -3193,7 +3225,8 @@ int main(void) {
     test_render_trusted_name_unconstrained_mask();
     test_render_account_resolves_trusted_name();
     test_render_string_ascii();
-    test_render_string_ascii_rejects_nonprintable();
+    test_render_string_substitutes_undrawable();
+    test_render_string_cannot_forge_empty_marker();
     test_render_string_white_space_only_refused();
     test_render_string_empty_slice_window_refused();
     test_render_string_fixed_strips_padding();

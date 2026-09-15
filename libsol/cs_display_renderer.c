@@ -1038,11 +1038,11 @@ static int encode_string_bytes(uint8_t encoding,
                                char *out,
                                size_t out_size) {
     switch (encoding) {
+        // Both text encodings draw from the same repertoire and substitute everything else,
+        // so the bytes a host sends reach the screen the same way under either one.
         case CS_STRING_ENCODING_ASCII:
-            return encode_text(in, in_len, true, out, out_size);
-
         case CS_STRING_ENCODING_UTF8:
-            return encode_text(in, in_len, false, out, out_size);
+            return encode_text(in, in_len, out, out_size);
 
         case CS_STRING_ENCODING_BASE58:
             if (encode_base58(in, in_len, out, out_size) < 0) {

@@ -117,31 +117,69 @@ int encode_base64(const uint8_t *in, size_t in_len, char *out, size_t out_size) 
     return (int) o;
 }
 
-int encode_text(const uint8_t *in, size_t in_len, bool ascii_only, char *out, size_t out_size) {
+// Byte count of the well-formed UTF-8 sequence starting at `byte`. The caller has already
+// run is_data_utf8 over the buffer, so the lead byte alone gives the count.
+static size_t utf8_sequence_length(uint8_t byte) {
+    if (byte < 0x80) {
+        return 1;
+    }
+    if ((byte & 0xe0) == 0xc0) {
+        return 2;
+    }
+    if ((byte & 0xf0) == 0xe0) {
+        return 3;
+    }
+    PRINTF("utf8_sequence_length: 4-byte lead 0x%02x\n", byte);
+    return 4;
+}
+
+// Whether the screen has a glyph for this code point and a host may send it.
+static bool is_host_text_character(uint8_t byte) {
+    if (byte < TEXT_REPERTOIRE_MIN || byte > TEXT_REPERTOIRE_MAX) {
+        return false;
+    }
+    if (byte == TEXT_RESERVED_MARKER || byte == TEXT_SUBSTITUTE) {
+        PRINTF("is_host_text_character: 0x%02x is reserved for device-authored text\n", byte);
+        return false;
+    }
+    return true;
+}
+
+int encode_text(const uint8_t *in, size_t in_len, char *out, size_t out_size) {
+    // One code point of one to four bytes renders as one byte, so the input length bounds
+    // the output.
     if (in_len + 1 > out_size) {
         PRINTF("encode_text: output does not fit\n");
         return -1;
     }
-    // The UTF-8 encoding renders multi-byte sequences verbatim, so the buffer must be valid
-    // UTF-8; ASCII mode's per-byte range check already rejects any non-ASCII byte.
-    if (!ascii_only && !is_data_utf8(in, in_len)) {
+    // Substitution reads the input by code point, so the whole buffer must be well-formed
+    // UTF-8 before the walk starts. An ASCII value is UTF-8 too.
+    if (!is_data_utf8(in, in_len)) {
         PRINTF("encode_text: input is not well-formed UTF-8\n");
         return -1;
     }
-    for (size_t i = 0; i < in_len; i++) {
-        // An embedded NUL would terminate the C-string display early, showing fewer bytes than
-        // were signed, so it is rejected in both encodings.
+    size_t written = 0;
+    size_t i = 0;
+    while (i < in_len) {
+        // A NUL would terminate the C string the screen draws from, hiding every byte the
+        // transaction put after it, and no substitute makes that visible again.
         if (in[i] == 0) {
             PRINTF("encode_text: embedded NUL byte\n");
             return -1;
         }
-        // ASCII permits only printable 7-bit bytes; everything else is rejected.
-        if (ascii_only && (in[i] < 0x20 || in[i] > 0x7E)) {
-            PRINTF("encode_text: non-printable ASCII byte 0x%02x\n", in[i]);
-            return -1;
+        if (is_host_text_character(in[i])) {
+            out[written] = (char) in[i];
+        } else {
+            // One substitute per code point: the row still says content is there and the
+            // device could not draw part of it, where dropping it would say there was none.
+            PRINTF("encode_text: substituting code point at byte %u (0x%02x)\n",
+                   (unsigned) i,
+                   in[i]);
+            out[written] = TEXT_SUBSTITUTE;
         }
-        out[i] = (char) in[i];
+        written++;
+        i += utf8_sequence_length(in[i]);
     }
-    out[in_len] = '\0';
-    return (int) in_len;
+    out[written] = '\0';
+    return (int) written;
 }
