@@ -48,6 +48,17 @@ static bool G_is_clear_signed_message;
 #define REVIEW_TEXT_LINES_PER_PAGE (NB_MAX_LINES - 1)
 #endif
 
+#ifdef SCREEN_SIZE_WALLET
+// Title page and signature page
+#define REVIEW_FRAME_PAGES 2
+#else
+// Title page, approve page and reject page
+#define REVIEW_FRAME_PAGES 3
+#endif
+
+// A pair never takes more than one page, and the review page counter is 8 bits wide
+#define MAX_REVIEW_PAIRS (UINT8_MAX - REVIEW_FRAME_PAGES)
+
 // We will display at most 4 items on a Stax review screen
 #define MAX_SIMULTANEOUS_DISPLAYED_SLOTS NB_MAX_DISPLAYED_PAIRS_IN_REVIEW
 typedef struct dynamic_slot_s {
@@ -62,18 +73,17 @@ static size_t G_transaction_steps_number;
 // Warning structure for blind signing reviews
 static nbgl_warning_t G_warning;
 
-// Returns true when the review flow can reach every part of the message text.
-bool is_message_reviewable(const char *message) {
-    if (message == NULL) {
-        PRINTF("is_message_reviewable: NULL message\n");
+// Returns true when the review flow can reach every part of the text.
+bool is_text_reviewable(const char *text) {
+    if (text == NULL) {
+        PRINTF("is_text_reviewable: NULL text\n");
         return false;
     }
 
-    // Measure with the font, the width and the wrapping used by the review, then split the
-    // lines into pages the same way the review does. The line count is 16 bits, so it holds
-    // the whole message even when the page index of the review would not.
+    // Measure and paginate with the font, width and wrapping of the review. The line count is
+    // 16 bits, so it holds a text the 8 bits page index could not reach.
     uint16_t lines_number = nbgl_getTextNbLinesInWidth(REVIEW_TEXT_FONT,
-                                                       message,
+                                                       text,
                                                        AVAILABLE_WIDTH,
                                                        true);
     uint16_t pages_number = (lines_number + REVIEW_TEXT_LINES_PER_PAGE - 1) /
@@ -458,14 +468,28 @@ int ui_clear_signing_review(void) {
     size_t flat_count = cs_display_renderer_flat_count();
     PRINTF("ui_clear_signing_review: %d flat elements\n", (int) flat_count);
 
-    // NBGL counts pairs in a uint8_t and indexes its callback with one, so anything past
-    // 255 could not be reached and the review would stop short of the whole transaction
-    // while still offering the Sign button. Refuse instead of showing a partial review.
-    if (flat_count > UINT8_MAX) {
+    // Too many pairs wrap the page counter: the review would stop short of the transaction
+    // and still offer the Sign button
+    if (flat_count > MAX_REVIEW_PAIRS) {
         PRINTF("ui_clear_signing_review: %d elements exceed the %d NBGL can display\n",
                (int) flat_count,
-               UINT8_MAX);
+               MAX_REVIEW_PAIRS);
         return -1;
+    }
+
+    // A value too long for its own page counter would be reviewed in part only
+    for (size_t index = 0; index < flat_count; index++) {
+        cs_display_flat_element_t flat;
+        if (cs_display_renderer_flat_element(index, &flat) != 0) {
+            PRINTF("ui_clear_signing_review: flat element failed at index %u\n",
+                   (unsigned) index);
+            return -1;
+        }
+        if (!is_text_reviewable(flat.value)) {
+            PRINTF("ui_clear_signing_review: value of element %u is out of review reach\n",
+                   (unsigned) index);
+            return -1;
+        }
     }
 
     explicit_bzero(&G_warning, sizeof(nbgl_warning_t));

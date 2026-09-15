@@ -162,7 +162,7 @@ int handle_sign_offchain_message(void) {
     }
     // The review shows the text only when NBGL can render it and the user can reach every
     // page of it. Anything else is signed over its hash behind the blind signing setting.
-    bool is_clear_signable = is_ascii && is_message_reviewable(G_command.message_text_start);
+    bool is_clear_signable = is_ascii && is_text_reviewable(G_command.message_text_start);
     if (!is_clear_signable && N_storage.settings.allow_blind_sign != BlindSignEnabled) {
         PRINTF("Blind signing is disabled, cannot sign this message.\n");
         start_blind_sign_error_ui();
