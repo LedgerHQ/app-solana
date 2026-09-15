@@ -41,14 +41,105 @@ typedef struct mint_binding_s {
     const uint8_t *mint;
 } mint_binding_t;
 
+// The transaction-wide MINT_ASSOC map over caller-owned storage. Carrying the capacity beside
+// the count keeps every append able to refuse rather than run past the allocation.
+typedef struct mint_binding_map_s {
+    mint_binding_t *bindings;
+    size_t count;
+    size_t capacity;
+} mint_binding_map_t;
+
+// The transaction-wide OWNER_ASSOC map over caller-owned storage, capacity included for the
+// same reason as the mint map.
+typedef struct owner_binding_map_s {
+    cs_owner_binding_t *bindings;
+    size_t count;
+    size_t capacity;
+} owner_binding_map_t;
+
+// Record a token account -> mint binding from a MINT_ASSOC pair. Returns 0, -1 when the
+// transaction already bound that account to another mint, or when the map is full.
+static int append_mint_binding(mint_binding_map_t *map,
+                               const uint8_t *token_account,
+                               const uint8_t *mint) {
+    const mint_binding_t *existing = NULL;
+    for (size_t b = 0; b < map->count && existing == NULL; b++) {
+        if (memcmp(map->bindings[b].token_account, token_account, PUBKEY_SIZE) == 0) {
+            existing = &map->bindings[b];
+        }
+    }
+    // Two instructions naming different mints for one account cannot both hold, and nothing
+    // in the transaction says which one labels a later amount.
+    if (existing != NULL && memcmp(existing->mint, mint, PUBKEY_SIZE) != 0) {
+        PRINTF("finalize cs: account %.*H bound to two different mints, refusing to sign\n",
+               PUBKEY_SIZE,
+               token_account);
+        return -1;
+    }
+    if (existing != NULL) {
+        PRINTF("finalize cs: account %.*H is already bound to this same mint\n",
+               PUBKEY_SIZE,
+               token_account);
+    } else {
+        // The caller sizes the map for one pair per instruction, so a full map means the walk
+        // read more pairs than the transaction can hold.
+        if (map->count >= map->capacity) {
+            PRINTF("finalize cs: mint binding map full at %d entries\n", (int) map->capacity);
+            return -1;
+        }
+        map->bindings[map->count].token_account = token_account;
+        map->bindings[map->count].mint = mint;
+        map->count++;
+        PRINTF("finalize cs: mint binding added for account %.*H\n", PUBKEY_SIZE, token_account);
+    }
+    return 0;
+}
+
+// Record a token account -> owner binding from an OWNER_ASSOC pair. Returns 0, -1 when the
+// transaction already bound that account to another owner, or when the map is full.
+static int append_owner_binding(owner_binding_map_t *map,
+                                const uint8_t *token_account,
+                                const uint8_t *owner) {
+    const cs_owner_binding_t *existing = NULL;
+    for (size_t b = 0; b < map->count && existing == NULL; b++) {
+        if (memcmp(map->bindings[b].token_account, token_account, PUBKEY_SIZE) == 0) {
+            existing = &map->bindings[b];
+        }
+    }
+    // An account with two declared owners leaves the signer predicates and the hide rules
+    // reading whichever claim landed first, so the transaction is refused instead.
+    if (existing != NULL && memcmp(existing->owner, owner, PUBKEY_SIZE) != 0) {
+        PRINTF("finalize cs: account %.*H bound to two different owners, refusing to sign\n",
+               PUBKEY_SIZE,
+               token_account);
+        return -1;
+    }
+    if (existing != NULL) {
+        PRINTF("finalize cs: account %.*H is already bound to this same owner\n",
+               PUBKEY_SIZE,
+               token_account);
+    } else {
+        // The caller sizes the map for one pair per instruction plus one per attested state,
+        // so a full map here means the walk read more pairs than the transaction can hold.
+        if (map->count >= map->capacity) {
+            PRINTF("finalize cs: owner binding map full at %d entries\n", (int) map->capacity);
+            return -1;
+        }
+        map->bindings[map->count].token_account = token_account;
+        map->bindings[map->count].owner = owner;
+        map->count++;
+        PRINTF("finalize cs: owner binding added for account %.*H\n", PUBKEY_SIZE, token_account);
+    }
+    return 0;
+}
+
 // Find the mint of a token account, in the MINT_ASSOC bindings then in the attested cache.
 // Returns NULL when neither covers it.
-static const uint8_t *lookup_mint_binding(const mint_binding_t *bindings,
-                                          size_t binding_count,
+static const uint8_t *lookup_mint_binding(const mint_binding_map_t *map,
                                           const uint8_t *token_ref) {
-    for (size_t b = 0; b < binding_count; b++) {
-        if (memcmp(bindings[b].token_account, token_ref, PUBKEY_SIZE) == 0) {
-            return bindings[b].mint;
+    for (size_t b = 0; b < map->count; b++) {
+        if (memcmp(map->bindings[b].token_account, token_ref, PUBKEY_SIZE) == 0) {
+            return map->bindings[b].mint;
         }
     }
     // A state attesting only an empty account carries no mint, so it covers nothing here.
@@ -61,10 +152,9 @@ static const uint8_t *lookup_mint_binding(const mint_binding_t *bindings,
 }
 
 // Resolve a token reference to its mint, per spec "Token amount metadata resolution".
-static const uint8_t *resolve_field_mint(const mint_binding_t *bindings,
-                                         size_t binding_count,
+static const uint8_t *resolve_field_mint(const mint_binding_map_t *map,
                                          const uint8_t *token_ref) {
-    const uint8_t *mint = lookup_mint_binding(bindings, binding_count, token_ref);
+    const uint8_t *mint = lookup_mint_binding(map, token_ref);
     if (mint != NULL) {
         return mint;
     }
@@ -492,10 +582,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   idl_match_path_t *argument_paths,
                                   walk_scatter_target_t *scatter_targets,
                                   idl_resolved_slot_t *walker_results,
-                                  mint_binding_t *bindings,
-                                  size_t *binding_count,
-                                  cs_owner_binding_t *owner_bindings,
-                                  size_t *owner_binding_count) {
+                                  mint_binding_map_t *mint_map,
+                                  owner_binding_map_t *owner_map) {
     if (idl_pool_provide(template->idl_type_pool,
                          template->idl_type_pool_size,
                          template->idl_root_type) != 0) {
@@ -770,9 +858,9 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
             PRINTF("finalize cs: mint_assoc index out of range\n");
             return -1;
         }
-        bindings[*binding_count].token_account = token_account;
-        bindings[*binding_count].mint = mint;
-        (*binding_count)++;
+        if (append_mint_binding(mint_map, token_account, mint) != 0) {
+            return -1;
+        }
         // The merge engine's accountEffectsDisplayedElsewhere reads the pair per instruction,
         // and the raw accounts list is compacted so it cannot recover them by slot index.
         result->has_resolved_mint_assoc = true;
@@ -852,9 +940,9 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
             PRINTF("finalize cs: owner assoc account index out of range\n");
             return -1;
         }
-        owner_bindings[*owner_binding_count].token_account = owner_token_account;
-        owner_bindings[*owner_binding_count].owner = owner;
-        (*owner_binding_count)++;
+        if (append_owner_binding(owner_map, owner_token_account, owner) != 0) {
+            return -1;
+        }
         // The merge engine's accountEffectsDisplayedElsewhere reads the pair per instruction,
         // and the raw accounts list is compacted so it cannot recover them by slot index.
         result->has_resolved_owner_assoc = true;
@@ -909,10 +997,8 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
                             const uint8_t *program_id,
                             size_t alt_writable_count,
                             cs_instruction_result_t *result,
-                            mint_binding_t *bindings,
-                            size_t *binding_count,
-                            cs_owner_binding_t *owner_bindings,
-                            size_t *owner_binding_count) {
+                            mint_binding_map_t *mint_map,
+                            owner_binding_map_t *owner_map) {
     const cs_instruction_template_t *template = cs_instruction_template_find(
         program_id,
         instruction->data,
@@ -993,10 +1079,8 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
                                     argument_paths,
                                     scatter_targets,
                                     walker_results,
-                                    bindings,
-                                    binding_count,
-                                    owner_bindings,
-                                    owner_binding_count);
+                                    mint_map,
+                                    owner_map);
     }
 
     // Free scratch in reverse order of allocation.
@@ -1022,8 +1106,7 @@ static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
                                               const Instruction *instruction,
                                               const cs_instruction_template_t *template,
                                               cs_resolved_port_t *resolved_ports,
-                                              const mint_binding_t *bindings,
-                                              size_t binding_count) {
+                                              const mint_binding_map_t *mint_map) {
     for (size_t p = 0; p < template->port_count; p++) {
         if (!template->ports[p].has_token ||
             template->ports[p].token.kind != CS_TOKEN_KIND_RESOLVE) {
@@ -1042,7 +1125,7 @@ static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
             PRINTF("finalize cs: port %d RESOLVE token reference unresolved\n", (int) p);
             return -1;
         }
-        const uint8_t *mint = lookup_mint_binding(bindings, binding_count, token_ref);
+        const uint8_t *mint = lookup_mint_binding(mint_map, token_ref);
         if (mint == NULL && template->ports[p].token.has_fallback_account) {
             mint = pubkey_from_account_index(cs_tx,
                                              header,
@@ -1071,8 +1154,7 @@ static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
                                                const Instruction *instruction,
                                                const cs_instruction_template_t *template,
                                                cs_resolved_reset_t *resolved_resets,
-                                               const mint_binding_t *bindings,
-                                               size_t binding_count) {
+                                               const mint_binding_map_t *mint_map) {
     for (size_t r = 0; r < template->account_reset_count; r++) {
         if (!template->account_resets[r].has_token ||
             template->account_resets[r].token.kind != CS_TOKEN_KIND_RESOLVE) {
@@ -1091,7 +1173,7 @@ static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
             PRINTF("finalize cs: reset %d RESOLVE token reference unresolved\n", (int) r);
             return -1;
         }
-        const uint8_t *mint = lookup_mint_binding(bindings, binding_count, token_ref);
+        const uint8_t *mint = lookup_mint_binding(mint_map, token_ref);
         if (mint == NULL && template->account_resets[r].token.has_fallback_account) {
             mint = pubkey_from_account_index(
                 cs_tx,
@@ -1119,8 +1201,7 @@ static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
 static int resolve_token_mints(const cs_transaction_t *cs_tx,
                               cs_instruction_result_t *walked_instructions,
                               size_t count,
-                              const mint_binding_t *bindings,
-                              size_t binding_count) {
+                              const mint_binding_map_t *mint_map) {
     Parser parser = {cs_tx->transaction, cs_tx->transaction_size};
     MessageHeader header;
     if (parse_message_header(&parser, &header) != 0) {
@@ -1155,8 +1236,7 @@ static int resolve_token_mints(const cs_transaction_t *cs_tx,
                                                &instruction,
                                                walked_instructions[walked_index].template,
                                                walked_instructions[walked_index].resolved_ports,
-                                               bindings,
-                                               binding_count) != 0) {
+                                               mint_map) != 0) {
             return -1;
         }
         if (resolve_reset_mints_for_instruction(cs_tx,
@@ -1164,8 +1244,7 @@ static int resolve_token_mints(const cs_transaction_t *cs_tx,
                                                 &instruction,
                                                 walked_instructions[walked_index].template,
                                                 walked_instructions[walked_index].resolved_resets,
-                                                bindings,
-                                                binding_count) != 0) {
+                                                mint_map) != 0) {
             return -1;
         }
         walked_index++;
@@ -1220,8 +1299,8 @@ static bool attested_account_is_canonical_ata(const cs_token_account_t *entry) {
 
 // Extend the owner-binding map with the attested TOKEN_ACCOUNT_STATE bindings. Appending last
 // leaves the runtime-enforced transaction bindings in charge of any account both name.
-static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
-                                           size_t *owner_binding_count) {
+// Returns 0, -1 when the map is full.
+static int append_attested_owner_bindings(owner_binding_map_t *map) {
     for (size_t i = 0; i < cs_token_account_cache_count(); i++) {
         const cs_token_account_t *entry = cs_token_account_cache_at(i);
         if (entry == NULL) {
@@ -1238,8 +1317,8 @@ static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
             continue;
         }
         bool already_bound = false;
-        for (size_t b = 0; b < *owner_binding_count && !already_bound; b++) {
-            already_bound = (memcmp(owner_bindings[b].token_account,
+        for (size_t b = 0; b < map->count && !already_bound; b++) {
+            already_bound = (memcmp(map->bindings[b].token_account,
                                     entry->account_address,
                                     PUBKEY_SIZE) == 0);
         }
@@ -1253,14 +1332,21 @@ static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
         if (!attested_account_is_canonical_ata(entry)) {
             continue;
         }
+        // The caller sizes the map for one pair per instruction plus one per attested state,
+        // so a full map here means the cache grew past what the caller counted.
+        if (map->count >= map->capacity) {
+            PRINTF("finalize cs: owner binding map full at %d entries\n", (int) map->capacity);
+            return -1;
+        }
         // The cache outlives the merge run, so its storage backs the borrowed pointers.
-        owner_bindings[*owner_binding_count].token_account = entry->account_address;
-        owner_bindings[*owner_binding_count].owner = entry->owner;
-        (*owner_binding_count)++;
+        map->bindings[map->count].token_account = entry->account_address;
+        map->bindings[map->count].owner = entry->owner;
+        map->count++;
         PRINTF("finalize cs: attested owner binding added for account %.*H\n",
                PUBKEY_SIZE,
                entry->account_address);
     }
+    return 0;
 }
 
 // Walk every transaction instruction against its template into per-instruction results, and
@@ -1268,9 +1354,8 @@ static void append_attested_owner_bindings(cs_owner_binding_t *owner_bindings,
 static int walk_transaction(const cs_transaction_t *cs_tx,
                             cs_instruction_result_t *walked_instructions,
                             size_t *walked_instructions_count,
-                            mint_binding_t *bindings,
-                            cs_owner_binding_t *owner_bindings,
-                            size_t *owner_binding_count,
+                            mint_binding_map_t *mint_map,
+                            owner_binding_map_t *owner_map,
                             cs_compute_budget_summary_t *cb_summary) {
     Parser parser = {cs_tx->transaction, cs_tx->transaction_size};
     MessageHeader header;
@@ -1291,11 +1376,6 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
 
     *walked_instructions_count = 0;
     memset(cb_summary, 0, sizeof(*cb_summary));
-
-    // Transaction-scoped binding maps (caller-owned, sized to the instruction
-    // count), seeded from each instruction's MINT_ASSOC / OWNER_ASSOC pairs.
-    size_t binding_count = 0;
-    *owner_binding_count = 0;
 
     for (size_t i = 0; i < header.instructions_length; i++) {
         Instruction instruction;
@@ -1325,10 +1405,8 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
                              program_id,
                              alt_writable_count,
                              result,
-                             bindings,
-                             &binding_count,
-                             owner_bindings,
-                             owner_binding_count) != 0) {
+                             mint_map,
+                             owner_map) != 0) {
             PRINTF("finalize cs: instruction %d walk failed\n", (int) i);
             return -1;
         }
@@ -1341,8 +1419,7 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
         for (size_t f = 0; f < walked_instructions[i].resolved_count; f++) {
             if (walked_instructions[i].field_mint[f] != NULL) {
                 walked_instructions[i].field_mint[f] = resolve_field_mint(
-                    bindings,
-                    binding_count,
+                    mint_map,
                     walked_instructions[i].field_mint[f]);
             }
         }
@@ -1352,12 +1429,13 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
     if (resolve_token_mints(cs_tx,
                            walked_instructions,
                            *walked_instructions_count,
-                           bindings,
-                           binding_count) != 0) {
+                           mint_map) != 0) {
         return -1;
     }
 
-    append_attested_owner_bindings(owner_bindings, owner_binding_count);
+    if (append_attested_owner_bindings(owner_map) != 0) {
+        return -1;
+    }
     return 0;
 }
 
@@ -1426,17 +1504,15 @@ static uint16_t append_compute_budget_fee(cs_compute_budget_summary_t *summary,
 static uint16_t finalize_cs_run(const cs_transaction_t *cs_tx,
                                 cs_instruction_result_t *walked_instructions,
                                 bool *survivors,
-                                mint_binding_t *bindings,
-                                cs_owner_binding_t *owner_bindings) {
+                                mint_binding_map_t *mint_map,
+                                owner_binding_map_t *owner_map) {
     size_t walked_instructions_count = 0;
-    size_t owner_binding_count = 0;
     cs_compute_budget_summary_t cb_summary;
     if (walk_transaction(cs_tx,
                          walked_instructions,
                          &walked_instructions_count,
-                         bindings,
-                         owner_bindings,
-                         &owner_binding_count,
+                         mint_map,
+                         owner_map,
                          &cb_summary) != 0) {
         PRINTF("finalize cs: walk engine failed\n");
         return ApduReplySolanaInvalidGenericPreview;
@@ -1460,8 +1536,8 @@ static uint16_t finalize_cs_run(const cs_transaction_t *cs_tx,
     }
     cs_merge_context_t context = {.header = &header,
                                   .device_signer = device_signer.data,
-                                  .owner_bindings = owner_bindings,
-                                  .owner_binding_count = owner_binding_count};
+                                  .owner_bindings = owner_map->bindings,
+                                  .owner_binding_count = owner_map->count};
     if (cs_merge_engine_run(walked_instructions, walked_instructions_count, &context, survivors) !=
         0) {
         PRINTF("finalize cs: merge engine failed\n");
@@ -1540,7 +1616,15 @@ int handle_finalize_generic_clear_signing(void) {
         PRINTF("finalize cs: walk buffer allocation failed\n");
         sw = ApduReplySolanaClearSigningIncomplete;
     } else {
-        sw = finalize_cs_run(cs_tx, walked_instructions, survivors, bindings, owner_bindings);
+        // The maps borrow the allocations above and state the capacity each append must
+        // respect, so the sizing here and the appends stay one fact.
+        mint_binding_map_t mint_map = {.bindings = bindings,
+                                       .count = 0,
+                                       .capacity = instruction_count};
+        owner_binding_map_t owner_map = {.bindings = owner_bindings,
+                                         .count = 0,
+                                         .capacity = owner_binding_capacity};
+        sw = finalize_cs_run(cs_tx, walked_instructions, survivors, &mint_map, &owner_map);
     }
 
     // Free in strict reverse order of allocation; each guard tolerates a NULL from

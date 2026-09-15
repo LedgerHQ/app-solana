@@ -3709,6 +3709,124 @@ def test_token_amount_mint_assoc_covers_attested_state_without_mint(backend, sol
     _wipe_session(sol)
 
 
+def _craft_two_instructions_with_accounts(sol: SolanaClient, program_id: bytes, data: bytes,
+                                          first_extra: list, second_extra: list) -> bytes:
+    """Build a message with two instructions sharing one (program_id, discriminator)
+    template, each carrying its own non-signer accounts."""
+    sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    instructions = []
+    for extra_accounts in (first_extra, second_extra):
+        accounts = [AccountMeta(pubkey=sender, is_signer=True, is_writable=True)]
+        for pubkey_bytes in extra_accounts:
+            accounts.append(AccountMeta(pubkey=Pubkey.from_bytes(pubkey_bytes),
+                                        is_signer=False, is_writable=True))
+        instructions.append(Instruction(program_id=Pubkey.from_bytes(program_id),
+                                        accounts=accounts,
+                                        data=data))
+    return sol.craft_tx(instructions, sender)
+
+
+def _provide_assoc_template(sol: SolanaClient, display_field: bytes, **assoc_kwargs) -> None:
+    """Provide the Bridge template with one display field plus the given
+    MINT_ASSOC / OWNER_ASSOC pair."""
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+        **assoc_kwargs,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+
+
+def test_mint_assoc_conflicting_mints_refused(backend, sol):
+    """Two instructions bind the same token account to two different mints. Both claims
+    cannot hold, and the first one would label every later amount, so the device refuses."""
+    token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_two_instructions_with_accounts(
+        sol,
+        BRIDGE_PROGRAM_ID,
+        _bridge_instruction_data(1000, 5_000_000),
+        first_extra=[token_account, SOL.GORK_MINT_PUBLIC_KEY],
+        second_extra=[token_account, SOL.USDC_MINT_PUBLIC_KEY],
+    )
+    _begin_session(sol, message)
+
+    _provide_assoc_template(sol, _build_display_field(BRIDGE_PATH_U32),
+                            mint_assoc_account=1, mint_assoc_mint=2)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_mint_assoc_repeated_identical_binding_accepted(backend, sol, scenario_navigator,
+                                                        root_pytest_dir):
+    """Two instructions bind the same token account to the same mint, as a repeated
+    idempotent create does. The claims agree, so the device keeps the one binding and
+    both amounts still read '5 GORK' from it."""
+    token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_two_instructions_with_accounts(
+        sol,
+        BRIDGE_PROGRAM_ID,
+        _bridge_instruction_data(1000, 5_000_000),
+        first_extra=[token_account, SOL.GORK_MINT_PUBLIC_KEY],
+        second_extra=[token_account, SOL.GORK_MINT_PUBLIC_KEY],
+    )
+    _begin_session(sol, message)
+
+    sol.provide_dynamic_token(ticker="GORK", magnitude=6, is_token_2022=False,
+                              mint_address=SOL.GORK_MINT_ADDRESS)
+
+    # The TOKEN reference is the bound account itself, so the kept binding is what carries
+    # the ticker to the screen.
+    display_field = _build_token_amount_field_with_token(
+        BRIDGE_PATH_U64, "Amount",
+        token_source=VALUE_SOURCE_ACCOUNT_PATH, token_payload=bytes([1]))
+    _provide_assoc_template(sol, display_field, mint_assoc_account=1, mint_assoc_mint=2)
+
+    rapdu = sol.finalize_generic_clear_signing()
+    assert rapdu.status == 0x9000
+
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_owner_assoc_conflicting_owners_refused(backend, sol):
+    """Two instructions bind the same token account to two different owners. The signer
+    predicates and the hide rules would read whichever claim landed first, so the device
+    refuses."""
+    token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    first_owner = b'\x33' * 32
+    second_owner = b'\x44' * 32
+    message = _craft_two_instructions_with_accounts(
+        sol,
+        BRIDGE_PROGRAM_ID,
+        _bridge_instruction_data(1000, 5_000_000),
+        first_extra=[token_account, first_owner],
+        second_extra=[token_account, second_owner],
+    )
+    _begin_session(sol, message)
+
+    # OWNER_ASSOC_ACCOUNT = slot 1, OWNER = ACCOUNT_PATH slot 2, which differs per instruction.
+    owner_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
+                   + format_tlv(ValueTag.PAYLOAD, bytes([2])))
+    _provide_assoc_template(sol, _build_display_field(BRIDGE_PATH_U32),
+                            owner_assoc_account=1, owner_assoc_owner_value=owner_value)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
 def test_token_amount_argument_path_token_rejected(backend):
     """A TOKEN reference sourced from ARGUMENT_PATH is not supported and must be
     refused at ingest, when the substructure is provided."""
