@@ -1082,6 +1082,35 @@ static void test_render_datetime_negative_i64(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+static void test_render_datetime_out_of_range(void) {
+    printf("  test_render_datetime_out_of_range\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "When", CS_PARAM_TYPE_DATETIME);
+    template.display_fields[0].argument.format.datetime.ticks_per_second = 1;
+
+    // Adding 2^32 days leaves the truncated 32-bit day number unchanged, so only the range
+    // check keeps this value from rendering as 2026-08-17
+    int64_t ticks = 1787000000 + (INT64_C(1) << 32) * 86400;
+    uint8_t value[8];
+    for (size_t i = 0; i < 8; i++) {
+        value[i] = (uint8_t) ((uint64_t) ticks >> (8 * i));
+    }
+
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_I64, value, 8);
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 static void test_render_duration(void) {
     printf("  test_render_duration\n");
     mock_mem_reset();
@@ -3235,6 +3264,7 @@ int main(void) {
     test_render_datetime_ticks_scaling();
     test_render_datetime_signed_i64();
     test_render_datetime_negative_i64();
+    test_render_datetime_out_of_range();
     test_render_duration();
     test_render_duration_zero();
     test_render_duration_signed();
