@@ -285,6 +285,9 @@ static const uint8_t ACCT_JUNCTION[32] = {0xB0};
 static const uint8_t ACCT_DEST[32] = {0xC0};
 static const uint8_t ACCT_OTHER[32] = {0xD0};
 static const uint8_t ACCT_FAR[32] = {0xE0};
+// The junction of a second, unrelated chain, so one collapse can be made to happen
+// alongside another without the two sharing an account.
+static const uint8_t ACCT_SIDE[32] = {0xF0};
 
 static const uint8_t MINT_X[32] = {0x11};
 // The mint a native leg states, so a wrap can be told from an unrelated token.
@@ -2275,6 +2278,204 @@ static void test_exact_relay_numeric_far_side_collapses(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// ---- A folded instruction still executes ------------------------------------
+
+// Two chains that share no account, where one of them writes the other's junction without
+// declaring a port for it.
+//
+//   absorber    in (other, 100)     -> out (side, 100)
+//   fill        in (source, 100)    -> out (junction, 100)
+//   interloper  in (side, 100)      -> out (far, 100), writes the junction
+//   consumer    in (junction, 100)  -> out (dest, 100)
+//
+// The absorber and the interloper meet on the side account and collapse, which is
+// legitimate and about nothing the fill or the consumer touch. `absorber_transforms`
+// decides which of the two keeps its screen and so which is folded away; the interloper's
+// write of the junction is the same either way.
+static void build_folded_interloper_chain(test_item_t *absorber,
+                                          test_item_t *fill,
+                                          test_item_t *interloper,
+                                          test_item_t *consumer,
+                                          bool absorber_transforms) {
+    item_init(absorber);
+    item_init(fill);
+    item_init(interloper);
+    item_init(consumer);
+
+    item_add_port(absorber, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_100);
+    item_add_port(absorber, CS_PORT_DIRECTION_OUTPUT, ACCT_SIDE, AMT_100);
+
+    item_add_port(fill, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(fill, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+
+    item_add_port(interloper, CS_PORT_DIRECTION_INPUT, ACCT_SIDE, AMT_100);
+    item_add_port(interloper, CS_PORT_DIRECTION_OUTPUT, ACCT_FAR, AMT_100);
+    // The undeclared write the depositor check exists to catch: the junction is in the raw
+    // list with no value-flow port naming it.
+    item_add_writable(interloper, ACCT_JUNCTION);
+
+    item_add_port(consumer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(consumer, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    // Crossing lamports into token form is what makes the absorber the reason its own
+    // chain exists, so it outranks a counterpart that only relays. The side junction has to
+    // agree on the token, so the interloper's legs move the same form.
+    if (absorber_transforms) {
+        item_set_port_value_kind(absorber, 1, CS_VALUE_KIND_SPL_TOKEN);
+        item_set_port_mint(absorber, 1, MINT_X);
+        item_set_port_value_kind(interloper, 0, CS_VALUE_KIND_SPL_TOKEN);
+        item_set_port_mint(interloper, 0, MINT_X);
+        item_set_port_value_kind(interloper, 1, CS_VALUE_KIND_SPL_TOKEN);
+        item_set_port_mint(interloper, 1, MINT_X);
+    }
+}
+
+// The fill and the consumer meet on numbers, so the junction guard collects nothing and the
+// scan's overlap stop is the only mechanism looking at the span between them. The
+// interloper is in that span, folded away by the side-account collapse, and it writes the
+// junction: it has to stop the scan exactly as an unfolded instruction would.
+static void test_folded_instruction_still_stops_the_scan(void) {
+    printf("  test_folded_instruction_still_stops_the_scan\n");
+    mock_mem_reset();
+
+    test_item_t absorber;
+    test_item_t fill;
+    test_item_t interloper;
+    test_item_t consumer;
+    build_folded_interloper_chain(&absorber, &fill, &interloper, &consumer, true);
+
+    cs_instruction_result_t items[4] = {absorber.result,
+                                        fill.result,
+                                        interloper.result,
+                                        consumer.result};
+    bool survivors[4] = {false, false, false, false};
+    assert(cs_merge_engine_run(items, 4, NULL, survivors) == 0);
+    // The side-account collapse is untouched, and the junction collapse is refused.
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(survivors[2] == false);
+    assert(survivors[3] == true);
+    // The consumer still states the account it drains, rather than the fill's source.
+    assert(items[3].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The same four instructions with the same effects, where the absorber relays instead of
+// converting. That decides only which side of the side-account collapse keeps its screen,
+// so the junction verdict must not move with it.
+static void test_folding_choice_does_not_change_the_junction_verdict(void) {
+    printf("  test_folding_choice_does_not_change_the_junction_verdict\n");
+    mock_mem_reset();
+
+    test_item_t absorber;
+    test_item_t fill;
+    test_item_t interloper;
+    test_item_t consumer;
+    build_folded_interloper_chain(&absorber, &fill, &interloper, &consumer, false);
+
+    cs_instruction_result_t items[4] = {absorber.result,
+                                        fill.result,
+                                        interloper.result,
+                                        consumer.result};
+    bool survivors[4] = {false, false, false, false};
+    assert(cs_merge_engine_run(items, 4, NULL, survivors) == 0);
+    // The relay is the side folded away this time, and the fill and the consumer keep the
+    // screens they kept before.
+    assert(survivors[0] == false);
+    assert(survivors[1] == true);
+    assert(survivors[2] == true);
+    assert(survivors[3] == true);
+    assert(items[3].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A chain whose consumed leg runs first, so the surviving whole-balance leg reads the
+// account two instructions later.
+//
+//   snapshot    reset(junction), reset(source) scoped to the fill's program
+//   fill        in (source, all)   -> out (junction, all)
+//   interloper  writes the source, declares no port
+//   drain       in (junction, all) -> out (dest, all)
+//
+// The fill is the consumed leg and the drain survives, so the collapse stamps the source
+// account onto the drain's screen: the source is guarded too. The scoped reset vouches for
+// it without resolving what it holds, which is what keeps the fill's leg symbolic.
+static void build_late_survivor_chain(test_item_t *snapshot,
+                                      test_item_t *fill,
+                                      test_item_t *interloper,
+                                      test_item_t *drain) {
+    item_init(snapshot);
+    item_init(fill);
+    item_init(interloper);
+    item_init(drain);
+
+    item_add_reset(snapshot, ACCT_JUNCTION, NULL);
+    item_add_reset(snapshot, ACCT_SOURCE, NULL);
+    item_set_last_reset_scope(snapshot, PROGRAM_TOKEN, NULL, 0);
+    item_add_writable(snapshot, ACCT_JUNCTION);
+    item_add_writable(snapshot, ACCT_SOURCE);
+
+    item_add_balance_port(fill, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE);
+    item_add_balance_port(fill, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_set_identity(fill, PROGRAM_TOKEN, FILL_DATA, sizeof(FILL_DATA));
+
+    // It writes the source, not the junction, so the scan's overlap stop never looks at it:
+    // the fill's only output is the junction.
+    item_add_writable(interloper, ACCT_SOURCE);
+
+    item_add_balance_port(drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(drain, PROGRAM_TOKEN, DRAIN_DATA, sizeof(DRAIN_DATA));
+}
+
+// With nothing between the two legs, both resets hold and the chain collapses.
+static void test_late_survivor_chain_collapses(void) {
+    printf("  test_late_survivor_chain_collapses\n");
+    mock_mem_reset();
+
+    test_item_t snapshot;
+    test_item_t fill;
+    test_item_t interloper;
+    test_item_t drain;
+    build_late_survivor_chain(&snapshot, &fill, &interloper, &drain);
+
+    cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    // The drain took the fill's source leg onto its own screen.
+    assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The same chain with the interloper between the two legs. It deposits into the source
+// account after the reset that vouches for it and before the drain adopts it, so the
+// figure the collapse would put on screen is not what leaves the account.
+static void test_depositor_between_the_two_legs_refused(void) {
+    printf("  test_depositor_between_the_two_legs_refused\n");
+    mock_mem_reset();
+
+    test_item_t snapshot;
+    test_item_t fill;
+    test_item_t interloper;
+    test_item_t drain;
+    build_late_survivor_chain(&snapshot, &fill, &interloper, &drain);
+
+    cs_instruction_result_t items[4] = {snapshot.result,
+                                        fill.result,
+                                        interloper.result,
+                                        drain.result};
+    bool survivors[4] = {false, false, false, false};
+    assert(cs_merge_engine_run(items, 4, NULL, survivors) == 0);
+    assert(survivors[1] == true);
+    assert(survivors[3] == true);
+    // The drain still names the account it drains, and its own leg stays symbolic.
+    assert(items[3].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(items[3].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // ---- Known balances ---------------------------------------------------------
 
 // A reset states what the account holds, so the next instruction draining it moves
@@ -3990,6 +4191,10 @@ int main(void) {
     test_exact_relay_symbolic_far_side_refused();
     test_exact_relay_symbolic_far_side_vouched_collapses();
     test_exact_relay_numeric_far_side_collapses();
+    test_folded_instruction_still_stops_the_scan();
+    test_folding_choice_does_not_change_the_junction_verdict();
+    test_late_survivor_chain_collapses();
+    test_depositor_between_the_two_legs_refused();
 
     test_reset_makes_a_drain_concrete();
     test_intervening_write_invalidates_a_known_balance();

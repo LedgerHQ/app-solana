@@ -1603,6 +1603,18 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
         junction_index = consumed_index;
     }
 
+    // The chain ends at whichever of the pair runs last, which is where the depositor walk
+    // below has to reach. A reset speaks for the moment it ran, and what it is asked to
+    // license is the surviving whole-balance leg: that leg executes at this index, so a
+    // deposit anywhere up to here still changes the balance it reads.
+    size_t chain_end_index = survivor_index;
+    if (consumed_index > chain_end_index) {
+        chain_end_index = consumed_index;
+    }
+    PRINTF("symbolic_junction_guard: chain spans instructions %d to %d\n",
+           (int) junction_index,
+           (int) chain_end_index);
+
     for (size_t a = 0; a < account_count; a++) {
         // A leg the device cannot place in a domain is one it certainly cannot reason
         // about: nothing can vouch for a claim whose account or token it never read.
@@ -1620,9 +1632,11 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
         }
         // A reset alone is not enough: it says what the account held when it ran, so
         // anything running between then and the drain could have added more. Every such
-        // instruction has to be excused for a reason, or the collapse is refused.
-        for (size_t i = 0; i < consumed_index; i++) {
-            if (i == survivor_index) {
+        // instruction has to be excused for a reason, or the collapse is refused. An
+        // instruction some other merge folded away is excused by nothing here: being off
+        // the screen is a fact about the review, and it still executes and still writes.
+        for (size_t i = 0; i < chain_end_index; i++) {
+            if (i == survivor_index || i == consumed_index) {
                 continue;
             }
             // Whatever the chain already accounts for is, by definition, on the screen.
@@ -1939,7 +1953,24 @@ static void run_merge_scan(cs_instruction_result_t *walked_instructions,
         size_t downstream = upstream + 1;
         while (downstream < count) {
             if (scratch->states[downstream].consumed) {
-                downstream++;
+                // Folded away is a fact about the review, not about the transaction: the
+                // instruction still executes and still writes, so it has to stop the scan
+                // on a junction overlap exactly as an unconsumed one would. What this
+                // chain already accounts for is the one exception, and its write is on the
+                // screen by construction: in transfer, wrap, swap the consumed wrap writes
+                // the junction it was folded into.
+                if (!scratch->states[upstream].merged_from[downstream] &&
+                    touches_upstream_outputs(&walked_instructions[upstream],
+                                             &walked_instructions[downstream])) {
+                    PRINTF("run_merge_scan: folded instruction %d touches the junction, "
+                           "stopping the scan\n",
+                           (int) downstream);
+                    downstream = count;
+                } else {
+                    PRINTF("run_merge_scan: instruction %d is folded away, skipping it\n",
+                           (int) downstream);
+                    downstream++;
+                }
                 continue;
             }
 
@@ -1979,10 +2010,9 @@ static void run_merge_scan(cs_instruction_result_t *walked_instructions,
             } else if (touches_upstream_outputs(&walked_instructions[upstream],
                                                 &walked_instructions[downstream])) {
                 // It may write the junction account, so no later instruction can be assumed
-                // to still carry the same value. This has to stop the scan whatever the
-                // reason the pair did not merge, the guard's refusal included: the guard
-                // only inspects instructions before the consumed one, so where that is the
-                // upstream leg, nothing else ever looks at this instruction.
+                // to still carry the same value. The reason the pair did not merge makes no
+                // difference, the guard's refusal included: what stops the scan is the
+                // write, not the verdict.
                 PRINTF("run_merge_scan: instruction %d touches the junction, stopping the scan\n",
                        (int) downstream);
                 downstream = count;
