@@ -1657,6 +1657,168 @@ static void test_render_string_ascii_rejects_nonprintable(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// A row of spaces draws the same picture as a row that was never rendered, so a value made
+// of spaces is refused rather than presented as a field the transaction left empty.
+static void test_render_string_white_space_only_refused(void) {
+    printf("  test_render_string_white_space_only_refused\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Memo", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_ASCII;
+    template.display_fields[0].argument.format.string.has_slice = false;
+
+    const char *text = "    ";
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_STRING_PREFIXED,
+                    (const uint8_t *) text,
+                    strlen(text));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A window selecting nothing of a value that had bytes means the descriptor and this
+// transaction disagree on the length, which is refused rather than drawn as an empty row.
+static void test_render_string_empty_slice_window_refused(void) {
+    printf("  test_render_string_empty_slice_window_refused\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Slice", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_ASCII;
+    template.display_fields[0].argument.format.string.has_slice = true;
+    template.display_fields[0].argument.format.string.slice_kind = CS_SLICE_KIND_BOUNDED;
+    template.display_fields[0].argument.format.string.slice_start = 2;
+    template.display_fields[0].argument.format.string.slice.bounded.end = 2;
+    template.display_fields[0].argument.format.string.slice_applies_to = CS_SLICE_APPLIES_TO_SOURCE;
+
+    const char *text = "abcdef";
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_STRING_PREFIXED,
+                    (const uint8_t *) text,
+                    strlen(text));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A fixed-size window reserves every byte whatever the text length, so its trailing NULs are
+// padding and the text renders without them.
+static void test_render_string_fixed_strips_padding(void) {
+    printf("  test_render_string_fixed_strips_padding\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Name", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_UTF8;
+    template.display_fields[0].argument.format.string.has_slice = false;
+
+    uint8_t bytes[] = {'S', 'O', 'L', 0x00, 0x00, 0x00};
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_FIXED, bytes, sizeof(bytes));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(strcmp(get_flat(1)->value, "SOL") == 0);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A window of padding only states that the transaction put no text here. The marker is
+// longer than the window, which is what the capacity of such a field must allow for.
+static void test_render_string_fixed_all_padding_is_empty(void) {
+    printf("  test_render_string_fixed_all_padding_is_empty\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Name", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_ASCII;
+    template.display_fields[0].argument.format.string.has_slice = false;
+
+    uint8_t bytes[] = {0x00, 0x00, 0x00, 0x00};
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_FIXED, bytes, sizeof(bytes));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(strcmp(get_flat(1)->value, "<empty>") == 0);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Only trailing NULs are padding. A NUL between characters ends the string the device draws
+// from, so the screen would show fewer bytes than were signed.
+static void test_render_string_fixed_interior_nul_refused(void) {
+    printf("  test_render_string_fixed_interior_nul_refused\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Name", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_ASCII;
+    template.display_fields[0].argument.format.string.has_slice = false;
+
+    uint8_t bytes[] = {'S', 'O', 0x00, 'L', 0x00};
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_FIXED, bytes, sizeof(bytes));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A prefixed string is sized by the transaction itself, so a trailing NUL is a byte it chose
+// to sign and not padding to drop.
+static void test_render_string_prefixed_trailing_nul_refused(void) {
+    printf("  test_render_string_prefixed_trailing_nul_refused\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Memo", CS_PARAM_TYPE_STRING);
+    template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_ASCII;
+    template.display_fields[0].argument.format.string.has_slice = false;
+
+    uint8_t bytes[] = {'h', 'i', 0x00};
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, bytes, sizeof(bytes));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 static void test_render_string_hex(void) {
     printf("  test_render_string_hex\n");
     mock_mem_reset();
@@ -1933,39 +2095,55 @@ static void test_render_raw_bool_u16_high_byte(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-static void test_render_raw_bytes_fixed_hex(void) {
-    printf("  test_render_raw_bytes_fixed_hex\n");
-    mock_mem_reset();
-    cs_display_renderer_reset();
+// PARAM_RAW renders scalars only. A text or byte-sequence leaf carries its encoding in the
+// type pool, which the resolved leaf does not hold, so such a field is a descriptor error.
+// The value here is the attack it closes: the bytes after the NUL are signed, and a
+// renderer copying them to a C string would draw the transaction as "approved" alone.
+static void test_render_raw_text_and_bytes_refused(void) {
+    printf("  test_render_raw_text_and_bytes_refused\n");
+    const uint8_t kinds[] = {IDL_KIND_STRING_FIXED,
+                             IDL_KIND_STRING_PREFIXED,
+                             IDL_KIND_BYTES_FIXED,
+                             IDL_KIND_BYTES_REMAINDER};
 
-    uint8_t value[] = {0x01, 0x02, 0xAB};
-    cs_instruction_result_t instr;
-    cs_instruction_template_t template;
-    run_raw_leaf(IDL_KIND_BYTES_FIXED, value, sizeof(value), &instr, &template);
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        mock_mem_reset();
+        cs_display_renderer_reset();
 
-    bool survivor = true;
-    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
-    assert_string_equal(get_flat(1)->value, "0102ab");
+        const uint8_t value[] = "approved\0 then DRAIN 999 SOL";
+        cs_instruction_result_t instr;
+        cs_instruction_template_t template;
+        run_raw_leaf(kinds[i], value, sizeof(value) - 1, &instr, &template);
 
-    cs_display_renderer_reset();
-    assert(mock_mem_outstanding() == 0);
+        bool survivor = true;
+        assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+        cs_display_renderer_reset();
+        assert(mock_mem_outstanding() == 0);
+    }
 }
 
-// Raw bytes hex-encode to twice their length, and the value buffer is sized from the leaf,
-// so a long byte string renders whole however wide it is.
-static void test_render_raw_bytes_long(void) {
-    printf("  test_render_raw_bytes_long\n");
+// A hex encoding doubles the byte count, and the value buffer is sized from the leaf, so a
+// long byte string renders whole however wide it is.
+static void test_render_string_hex_long(void) {
+    printf("  test_render_string_hex_long\n");
     const size_t byte_counts[] = {33, 64, 256};
 
     for (size_t i = 0; i < sizeof(byte_counts) / sizeof(byte_counts[0]); i++) {
         mock_mem_reset();
         cs_display_renderer_reset();
 
+        cs_instruction_template_t template;
+        init_argument_template(&template, "Data", CS_PARAM_TYPE_STRING);
+        template.display_fields[0].argument.format.string.encoding = CS_STRING_ENCODING_HEX;
+        template.display_fields[0].argument.format.string.has_slice = false;
+
         uint8_t value[256];
         memset(value, 0xAB, byte_counts[i]);
-        cs_instruction_result_t instr;
-        cs_instruction_template_t template;
-        run_raw_leaf(IDL_KIND_BYTES_REMAINDER, value, byte_counts[i], &instr, &template);
+        RENDER_TEST_RESULT(instr);
+        instr.template = &template;
+        set_field_value(&instr.resolved[0], IDL_KIND_BYTES_REMAINDER, value, byte_counts[i]);
+        instr.resolved_count = 1;
 
         bool survivor = true;
         assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
@@ -3016,7 +3194,14 @@ int main(void) {
     test_render_account_resolves_trusted_name();
     test_render_string_ascii();
     test_render_string_ascii_rejects_nonprintable();
+    test_render_string_white_space_only_refused();
+    test_render_string_empty_slice_window_refused();
+    test_render_string_fixed_strips_padding();
+    test_render_string_fixed_all_padding_is_empty();
+    test_render_string_fixed_interior_nul_refused();
+    test_render_string_prefixed_trailing_nul_refused();
     test_render_string_hex();
+    test_render_string_hex_long();
     test_render_string_base64();
     test_render_string_base64_padding();
     test_render_string_slice_source_bounded();
@@ -3027,8 +3212,7 @@ int main(void) {
     test_render_raw_i128_negative();
     test_render_raw_short_u16_multibyte();
     test_render_raw_bool_u16_high_byte();
-    test_render_raw_bytes_fixed_hex();
-    test_render_raw_bytes_long();
+    test_render_raw_text_and_bytes_refused();
     test_render_raw_f32();
     test_render_raw_f64();
     test_override_account_address();

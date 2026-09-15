@@ -3216,7 +3216,7 @@ def test_bridge_with_constant_field(backend, sol, scenario_navigator, root_pytes
 def test_bridge_raw_scalar_kinds(backend, sol, scenario_navigator, root_pytest_dir):
     """Every RAW scalar kind that format_leaf must render, embedded as CONSTANT
     display fields: signed integers, 128-bit integers, floats, a multi-byte
-    compact-u16, a multi-byte bool and raw bytes-as-hex."""
+    compact-u16 and a multi-byte bool."""
 
     message = _craft_single_instruction_message(sol,
                                                 BRIDGE_PROGRAM_ID,
@@ -3232,7 +3232,6 @@ def test_bridge_raw_scalar_kinds(backend, sol, scenario_navigator, root_pytest_d
         _build_constant_display_field(struct.pack("<d", 1.5), IDL_KIND_F64, "F64"),
         _build_constant_display_field(b'\xac\x02', IDL_KIND_SHORT_U16, "ShortU16"),
         _build_constant_display_field(b'\x00\x01', IDL_KIND_BOOL_U16, "BoolU16"),
-        _build_constant_display_field(b'\xde\xad\xbe\xef', IDL_KIND_BYTES_FIXED, "Bytes"),
     ]
     substructures_hash = _display_fields_hash(*fields)
 
@@ -4846,6 +4845,27 @@ def test_typed_string_utf8_invalid_rejected(backend, sol, bad_bytes):
 
     display_field = _build_string_display_field(TYPED_PATH_STRING, "Memo",
                                                 encoding=STRING_ENCODING_UTF8)
+    _provide_typed_info(sol, _display_fields_hash(display_field))
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_typed_string_leaf_through_param_raw_rejected(backend, sol):
+    """PARAM_RAW renders scalars only. A text leaf carries its encoding in the type pool,
+    which the resolved leaf does not hold, so PARAM_RAW cannot validate it: it would draw the
+    text up to the first NUL and hide every byte the host put after it. The device refuses
+    the preview, and the descriptor must use PARAM_STRING for such a leaf."""
+    text = b"approved\x00 then DRAIN 999 SOL"
+    message = _craft_single_instruction_message(
+        sol, TYPED_PROGRAM_ID,
+        _typed_instruction_data(b'\x11' * 32, 0, 0, text))
+    _begin_session(sol, message)
+
+    display_field = _build_display_field_named(TYPED_PATH_STRING, "Memo")
     _provide_typed_info(sol, _display_fields_hash(display_field))
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 

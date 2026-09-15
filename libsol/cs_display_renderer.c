@@ -125,17 +125,18 @@ static size_t leaf_render_capacity(const idl_resolved_leaf_t *leaf) {
         case IDL_KIND_BOOL_U32:
             return CS_BOOL_TEXT_SIZE;
 
-        case IDL_KIND_BYTES_FIXED:
-        case IDL_KIND_BYTES_REMAINDER:
-            return 2 * leaf->value_size + 1;
-
         case IDL_KIND_PUBKEY_32:
             return base58_capacity(PUBKEY_SIZE);
 
-        case IDL_KIND_STRING_FIXED:
-        case IDL_KIND_STRING_PREFIXED:
         case IDL_KIND_ENUM:
             return leaf->value_size + 1;
+
+        case IDL_KIND_BYTES_FIXED:
+        case IDL_KIND_BYTES_REMAINDER:
+        case IDL_KIND_STRING_FIXED:
+        case IDL_KIND_STRING_PREFIXED:
+            PRINTF("leaf_render_capacity: kind %d is text or bytes, not a scalar\n", leaf->kind);
+            return 0;
 
         default:
             PRINTF("leaf_render_capacity: unsupported kind %d\n", leaf->kind);
@@ -160,7 +161,13 @@ static size_t amount_render_capacity(uint8_t decimals, const char *symbol, const
 // select part of it, so the unsliced size bounds both.
 static size_t string_render_capacity(const cs_format_string_t *string,
                                      const idl_resolved_leaf_t *leaf) {
-    return encoded_capacity(string->encoding, leaf->value_size);
+    size_t needed = encoded_capacity(string->encoding, leaf->value_size);
+    // A fixed-size window holding padding only renders as the empty marker, which is longer
+    // than the text a short window could hold.
+    if (needed > 0 && leaf->kind == IDL_KIND_STRING_FIXED) {
+        needed = larger_capacity(needed, CS_EMPTY_TEXT_SIZE);
+    }
+    return needed;
 }
 
 // Grow a rendered field array by one step.
@@ -524,14 +531,6 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
             }
             return 0;
 
-        case IDL_KIND_BYTES_FIXED:
-        case IDL_KIND_BYTES_REMAINDER:
-            if (encode_hex(leaf->value, leaf->value_size, value_out, value_out_size) < 0) {
-                PRINTF("format_leaf: bytes hex encode failed\n");
-                return -1;
-            }
-            return 0;
-
         case IDL_KIND_PUBKEY_32:
             if (leaf->value_size < PUBKEY_SIZE) {
                 PRINTF("format_leaf: pubkey truncated\n");
@@ -543,15 +542,13 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
             }
             return 0;
 
-        case IDL_KIND_STRING_FIXED:
-        case IDL_KIND_STRING_PREFIXED:
         case IDL_KIND_ENUM: {
-            // ENUM leaves carry the selected variant's display name (a string).
-            // Refuse rather than truncate: a shortened value would misrepresent
-            // what the user is signing.
+            // ENUM leaves carry the selected variant's display name, which the signed
+            // ENUM_VARIANT descriptor supplied. Refuse rather than truncate: a shortened
+            // value would misrepresent what the user is signing.
             if (leaf->value_size >= value_out_size) {
                 PRINTF(
-                    "format_leaf: string value (%u) does not fit buffer "
+                    "format_leaf: enum name (%u) does not fit buffer "
                     "(%u)\n",
                     (unsigned) leaf->value_size,
                     (unsigned) value_out_size);
@@ -561,6 +558,18 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
             value_out[leaf->value_size] = '\0';
             return 0;
         }
+
+        case IDL_KIND_BYTES_FIXED:
+        case IDL_KIND_BYTES_REMAINDER:
+        case IDL_KIND_STRING_FIXED:
+        case IDL_KIND_STRING_PREFIXED:
+            // A text or byte-sequence leaf holds its encoding in the type pool, and the
+            // resolved leaf does not carry it, so this formatter cannot honour it. Copying
+            // the bytes here would also draw a host-chosen NUL as the end of the value and
+            // hide everything the transaction put after it. PARAM_STRING binds an encoding
+            // to the value and validates it, and is the only formatter for these kinds.
+            PRINTF("format_leaf: kind %d is text or bytes, needs PARAM_STRING\n", leaf->kind);
+            return -1;
 
         default:
             PRINTF("format_leaf: unsupported kind %d\n", leaf->kind);
@@ -1107,6 +1116,14 @@ static int compute_string_slice(const cs_format_string_t *string,
         PRINTF("compute_string_slice: unsupported slice_kind %d\n", string->slice_kind);
         return -1;
     }
+    // A window closing over a value that had bytes means the descriptor's window and this
+    // transaction's length disagree. Drawing the label with nothing after it would present a
+    // field that was never rendered as a field the transaction left empty.
+    if (*len_out == 0) {
+        PRINTF("compute_string_slice: window selects no unit of the %u available\n",
+               (unsigned) total_len);
+        return -1;
+    }
     return 0;
 }
 
@@ -1164,29 +1181,84 @@ static int format_source_slice(const idl_resolved_leaf_t *leaf,
     return 0;
 }
 
+// Byte count of a fixed-size string once its trailing NUL padding is removed.
+static size_t text_size_without_padding(const idl_resolved_leaf_t *leaf) {
+    size_t size = leaf->value_size;
+    while (size > 0 && leaf->value[size - 1] == 0) {
+        size--;
+    }
+    PRINTF("text_size_without_padding: %u bytes of %u are text\n",
+           (unsigned) size,
+           (unsigned) leaf->value_size);
+    return size;
+}
+
+// Whether the rendering holds a character a reviewer can see. Spaces and control bytes draw
+// the same picture as an empty row, which would present signed bytes as an absence.
+static bool text_is_visible(const char *text) {
+    for (size_t i = 0; text[i] != '\0'; i++) {
+        if ((uint8_t) text[i] > 0x20 && (uint8_t) text[i] != 0x7F) {
+            return true;
+        }
+    }
+    PRINTF("text_is_visible: rendering holds no visible character\n");
+    return false;
+}
+
+// Whether the encoding reads the bytes as characters rather than re-spelling them.
+static bool encoding_is_text(uint8_t encoding) {
+    if (encoding == CS_STRING_ENCODING_ASCII || encoding == CS_STRING_ENCODING_UTF8) {
+        return true;
+    }
+    PRINTF("encoding_is_text: encoding %d re-spells the bytes\n", encoding);
+    return false;
+}
+
 // PARAM_STRING: render leaf bytes through an encoding, optionally sliced.
 static int format_string(const idl_resolved_leaf_t *leaf,
                          const cs_format_string_t *string,
                          char *value_out,
                          size_t value_out_size) {
+    // A STRING_FIXED leaf reserves its whole window whatever the text length, so its
+    // trailing NULs are padding and not content. They are dropped before anything reads the
+    // bytes as text, because the text encoders refuse a NUL. A prefixed string is sized by
+    // the transaction itself, so its trailing NULs stay and refuse.
+    idl_resolved_leaf_t text;
+    memcpy(&text, leaf, sizeof(text));
+    if (leaf->kind == IDL_KIND_STRING_FIXED && encoding_is_text(string->encoding)) {
+        text.value_size = text_size_without_padding(leaf);
+    }
+
     int status;
-    if (!string->has_slice) {
+    if (text.value_size == 0) {
+        // The window carried padding only, so the transaction stated no text here. The
+        // marker is chosen from the value, never from the outcome of formatting.
+        PRINTF("format_string: fixed-size window holds padding only\n");
+        strlcpy(value_out, "<empty>", value_out_size);
+        status = 0;
+    } else if (!string->has_slice) {
         PRINTF("format_string: no slice, encoding %u bytes encoding=%d\n",
-               (unsigned) leaf->value_size,
+               (unsigned) text.value_size,
                string->encoding);
         status = 0;
         if (encode_string_bytes(string->encoding,
-                                leaf->value,
-                                leaf->value_size,
+                                text.value,
+                                text.value_size,
                                 value_out,
                                 value_out_size) < 0) {
             PRINTF("format_string: whole-value encode failed\n");
             status = -1;
         }
     } else if (string->slice_applies_to == CS_SLICE_APPLIES_TO_SOURCE) {
-        status = format_source_slice(leaf, string, value_out, value_out_size);
+        status = format_source_slice(&text, string, value_out, value_out_size);
     } else {
-        status = format_formatted_slice(leaf, string, value_out, value_out_size);
+        status = format_formatted_slice(&text, string, value_out, value_out_size);
+    }
+    // A value that held bytes and formats to nothing visible has no honest substitute: a
+    // space reads as an empty row, and an empty row says the field had no value.
+    if (status == 0 && !text_is_visible(value_out)) {
+        PRINTF("format_string: formatting produced no visible text\n");
+        status = -1;
     }
     if (status == 0) {
         PRINTF("format_string: rendered value=%s\n", value_out);
