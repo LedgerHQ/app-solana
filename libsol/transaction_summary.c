@@ -394,6 +394,22 @@ int transaction_summary_get_item_amount(size_t item_index, uint64_t *amount) {
     return 0;
 }
 
+int transaction_summary_get_item_pubkey(size_t item_index, const Pubkey **pubkey) {
+    const SummaryItem *item = transaction_summary_find_item(item_index);
+
+    if (item == NULL) {
+        PRINTF("No summary item at index %u\n", item_index);
+        return -1;
+    }
+    if (item->kind != SummaryItemPubkey) {
+        PRINTF("Summary item %u is kind %d, not a pubkey\n", item_index, item->kind);
+        return -1;
+    }
+
+    *pubkey = item->pubkey;
+    return 0;
+}
+
 int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags) {
     const SummaryItem *item;
 

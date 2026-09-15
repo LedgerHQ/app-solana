@@ -122,12 +122,36 @@ static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSAC
     return true;
 }
 
+// Binds the debited token account to the canonical ATA of the signer and the validated mint
+static bool check_swap_source_token_account(size_t item_index, bool is_token_2022) {
+    const Pubkey *source_account = NULL;
+    if (transaction_summary_get_item_pubkey(item_index, &source_account) != 0) {
+        PRINTF("Failed to read the source token account of item %u\n", item_index);
+        return false;
+    }
+
+    // An SPL transfer also accepts a delegate as authority, so the device key alone does not prove
+    // ownership of the debited account. The ATA derivation does.
+    if (!is_signer_associated_token_address(G_command.derivation_path,
+                                            G_command.derivation_path_length,
+                                            g_trusted_info->mint_address,
+                                            source_account->data,
+                                            is_token_2022)) {
+        PRINTF("Source token account is not the canonical ATA of the signer\n");
+        return false;
+    }
+
+    PRINTF("Source token account validated\n");
+    return true;
+}
+
 // Accept token amount + SOL recipient + mint + from + ATA recipient (+ fees)
 static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
                                       size_t num_summary_steps,
                                       bool is_token_2022) {
     bool amount_ok = false;
     bool mint_ok = false;
+    bool source_ata_ok = false;
     bool dest_ata_ok = false;
     bool dest_sol_address_ok = false;
     bool create_token_account_received = false;
@@ -267,8 +291,15 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                     }
                     mint_ok = true;
                 } else if (strcmp(G_transaction_summary_title, "From (token account)") == 0) {
-                    // SRC ACCOUNT
-                    break;
+                    if (!check_swap_source_token_account(i, is_token_2022)) {
+                        PRINTF("check_swap_source_token_account failed\n");
+                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                    SWAP_EC_ERROR_GENERIC,
+                                                    SWAP_EC_APP_SOURCE_ATA_VALIDATION_FAILED,
+                                                    "Source token account mismatch: %s",
+                                                    G_transaction_summary_text);
+                    }
+                    source_ata_ok = true;
                 } else if (strcmp(G_transaction_summary_title, "To (token account)") == 0) {
                     // Destination ATA
                     if (strcmp(g_trusted_info->encoded_token_address, G_transaction_summary_text) !=
@@ -334,20 +365,25 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     }
 
     // All expected elements should have been received and validated
-    PRINTF("amount_ok = %d\nmint_ok = %d\ndest_ata_ok = %d\ndest_sol_address_ok = %d\n",
-           amount_ok,
-           mint_ok,
-           dest_ata_ok,
-           dest_sol_address_ok);
-    if (!amount_ok || !mint_ok || !dest_ata_ok || !dest_sol_address_ok) {
-        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
-                                    SWAP_EC_ERROR_GENERIC,
-                                    SWAP_EC_APP_GENERIC,
-                                    "Missing token fields: amount=%d mint=%d ata=%d sol_addr=%d",
-                                    amount_ok,
-                                    mint_ok,
-                                    dest_ata_ok,
-                                    dest_sol_address_ok);
+    PRINTF(
+        "amount_ok = %d\nmint_ok = %d\nsource_ata_ok = %d\ndest_ata_ok = %d\n"
+        "dest_sol_address_ok = %d\n",
+        amount_ok,
+        mint_ok,
+        source_ata_ok,
+        dest_ata_ok,
+        dest_sol_address_ok);
+    if (!amount_ok || !mint_ok || !source_ata_ok || !dest_ata_ok || !dest_sol_address_ok) {
+        send_swap_error_with_string(
+            ApduReplySolanaSummaryFinalizeFailed,
+            SWAP_EC_ERROR_GENERIC,
+            SWAP_EC_APP_GENERIC,
+            "Missing token fields: amount=%d mint=%d src_ata=%d ata=%d sol_addr=%d",
+            amount_ok,
+            mint_ok,
+            source_ata_ok,
+            dest_ata_ok,
+            dest_sol_address_ok);
     }
 
     // The summed fees must fit in the fee validated by Exchange

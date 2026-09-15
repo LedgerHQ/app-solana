@@ -727,6 +727,13 @@ int print_spl_token_transfer_info(const SplTokenTransferInfo *info,
         summary_item_set_pubkey(item, "Token address", info->mint_account);
     }
 
+    // The swap flow binds the debited account to the signer, so it needs the source in the summary
+    if (print_config->force_full_print) {
+        PRINTF("Source token account print\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey(item, "From (token account)", info->src_account);
+    }
+
     if (print_config->force_full_print || !print_config->user_input_is_ata_or_token_account) {
         PRINTF("Wallet account print\n");
         const char *to_address;

@@ -40,6 +40,14 @@ int scan_header_for_signer(const uint32_t *derivation_path,
                            size_t *signer_index,
                            const MessageHeader *header);
 
+// Whether the token account is the canonical associated token address of the key the derivation
+// path yields, for the given mint. Returns false when the key cannot be derived.
+bool is_signer_associated_token_address(const uint32_t *derivation_path,
+                                        uint32_t derivation_path_length,
+                                        const uint8_t mint_account[PUBKEY_LENGTH],
+                                        const uint8_t token_account[PUBKEY_LENGTH],
+                                        bool is_token_2022);
+
 /**
  * Deserialize derivation path from raw bytes.
  *

@@ -8,6 +8,7 @@
 #include "lib_standard_app/crypto_helpers.h"
 
 #include "utils.h"
+#include "ed25519_helpers.h"
 
 cx_err_t get_public_key(uint8_t publicKeyArray[static PUBKEY_LENGTH],
                         const uint32_t *derivationPath,
@@ -74,6 +75,27 @@ int scan_header_for_signer(const uint32_t *derivation_path,
     }
     PRINTF("scan_header_for_signer: device key signs at index %d\n", (int) *signer_index);
     return 0;
+}
+
+bool is_signer_associated_token_address(const uint32_t *derivation_path,
+                                        uint32_t derivation_path_length,
+                                        const uint8_t mint_account[PUBKEY_LENGTH],
+                                        const uint8_t token_account[PUBKEY_LENGTH],
+                                        bool is_token_2022) {
+    uint8_t signer_pubkey[PUBKEY_LENGTH];
+    cx_err_t cx_err = get_public_key(signer_pubkey, derivation_path, derivation_path_length);
+    if (cx_err != CX_OK) {
+        PRINTF("is_signer_associated_token_address: key derivation failed: %x\n", cx_err);
+        return false;
+    }
+    PRINTF("Derived signer_pubkey = %.*H\n", PUBKEY_LENGTH, signer_pubkey);
+
+    bool is_signer_ata = validate_associated_token_address(signer_pubkey,
+                                                           mint_account,
+                                                           token_account,
+                                                           is_token_2022);
+    PRINTF("token_account is the ATA of the signer: %d\n", is_signer_ata);
+    return is_signer_ata;
 }
 
 int read_derivation_path(const uint8_t *data_buffer,

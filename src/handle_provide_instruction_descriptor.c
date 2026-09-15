@@ -661,21 +661,13 @@ int validate_instruction_using_descriptor(const MessageHeader *header,
             return -1;
         }
 
-        uint8_t signer_pubkey[PUBKEY_SIZE];
-        if (get_public_key(signer_pubkey,
-                           G_command.derivation_path,
-                           G_command.derivation_path_length) != CX_OK) {
-            PRINTF("Error get_public_key for signer\n");
-            return -1;
-        }
-
-        PRINTF("Derivated signer_pubkey = %.*H\n", sizeof(signer_pubkey), signer_pubkey);
         // Ensure our address + the mint == the ata in the TX
-        if (!validate_associated_token_address(signer_pubkey,
-                                               validated_mint_address,
-                                               asset_ata,
-                                               is_token_2022_kind)) {
-            PRINTF("validate_associated_token_address failed\n");
+        if (!is_signer_associated_token_address(G_command.derivation_path,
+                                                G_command.derivation_path_length,
+                                                validated_mint_address,
+                                                asset_ata,
+                                                is_token_2022_kind)) {
+            PRINTF("is_signer_associated_token_address failed\n");
             return -1;
         }
     }

@@ -478,6 +478,52 @@ class TestsSPLTokenCreate:
         assert e.value.status == test_class.signature_refusal_error_code
 
 
+# An SPL transfer accepts a delegate as authority, so the device key can move a token account it
+# does not own. The debited account must be the canonical ATA of the signer.
+class SPLTokenDelegatedSourceTests(SPLTokenTests):
+    def perform_final_tx(self, destination, send_amount, fees, memo):
+        destination_ata = str(
+            get_associated_token_address(
+                Pubkey.from_string(destination),
+                Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR)
+            )
+        )
+
+        # A token account of the same mint owned by somebody else, delegated to the device key
+        delegated_source = get_associated_token_address(
+            Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
+            Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR)
+        )
+
+        transfer_instruction = transfer_checked(
+            TransferCheckedParams(
+                program_id=TOKEN_PROGRAM_ID,
+                source=delegated_source,
+                mint=Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR),
+                dest=Pubkey.from_string(destination_ata),
+                owner=self.sender_public_key,
+                amount=send_amount,
+                decimals=6  # Number of decimals for USDC token
+            )
+        )
+
+        sol = SolanaClient(self.backend)
+        message_data = sol.craft_tx([transfer_instruction], self.sender_public_key)
+        sol.enroll_ata(SOL.USDC_MINT_ADDRESS, destination_ata.encode('utf-8'), destination.encode('utf-8'))
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            pass
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+
+class TestsSPLTokenDelegatedSource:
+    def test_solana_spl_token_refuses_delegated_source(self, backend, exchange_navigation_helper):
+        with pytest.raises(ExceptionRAPDU) as e:
+            test_class = SPLTokenDelegatedSourceTests(backend, exchange_navigation_helper)
+            test_class.run_test("swap_valid_1")
+        assert e.value.status == test_class.signature_refusal_error_code
+
+
 # Wrapped SOL is a token whose ticker is identical to the ticker of the native coin.
 # The asset kind comes from the Exchange parameters, so a wrapped SOL swap must still require an
 # SPL transfer of the wrapped SOL mint.
