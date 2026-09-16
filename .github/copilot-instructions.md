@@ -153,10 +153,11 @@ YOU WRITE TOO MANY COMMENTS AND YOUR COMMENTS ARE TOO DETAILED
 - If a comment is strictly necessary, it can be only one of two kind:
   * ABOVE a function: WHAT it does. Example : "parses a header to ensure no value is duplicate"
   * INSIDE a function: WHY the code is as is and HOW it achieves the goal, placed at the call, line or branch it explains. Example : "loop over inputs and compare with stored descriptors to find the match"
-- Comments are concise and straight to the point using direct syntax. One line is almost always enough.
-- You are FORBIDDEN from putting HOW or WHY in a function header. A header that explains mechanism is misplaced content: move it down to the code it describes. Collecting the body's reasoning into one block above the function is FORBIDDEN.
+- Comments are concise and straight to the point using direct syntax. One line is almost always enough
+- You are FORBIDDEN from putting HOW or WHY in a function header. A header that explains mechanism is misplaced content: move it down to the code it describes. Collecting the body's reasoning into one block above the function is FORBIDDEN
 - Say only what a reader cannot get from the names. "Whether X is valid" above `is_x_valid()` is noise; "Returns -1 when the host omitted the descriptor" is not.
-- Never narrate the work, refer to the conversation, or describe how the code used to be. Comments are permanent and must read true years later, so a fix warrants no comment about the fix: purge the old comment first, then decide independently whether one is needed.
+- Never narrate the work, refer to the conversation, or describe how the code used to be. Comments are permanent and must read true years later, so a fix warrants no comment about the fix: purge the old comment first, then decide independently whether one is needed
+- A patch bugfix does NOT automatically warrant a comment
 
 ### Coding conventions
 
