@@ -958,15 +958,17 @@ static bool read_uint_le(walk_ctx_t *walk, uint8_t kind, uint64_t *out) {
 static int build_path(walk_ctx_t *walk, size_t *out_len) {
     size_t steps = walk->stack_len - 1;
     if (steps > 0xFF) {
-        PRINTF("idl_walker: path depth %d exceeds u8 limit\n", steps);
+        PRINTF("idl_walker: path depth %d exceeds u8 limit\n", (int) steps);
         return -1;
     }
 
     size_t total = 1;
     for (size_t i = 1; i < walk->stack_len; i++) {
         size_t width = walk->stack[i].step_bytes;
-        if (width == 0) {
-            PRINTF("idl_walker: frame at depth %d has no step width\n", i);
+        // The packing loop below shifts the step value by 8 * (width - 1), so a width wider
+        // than the value refuses rather than shifting past the end of the type.
+        if (width == 0 || width > sizeof(uint64_t)) {
+            PRINTF("idl_walker: frame at depth %d has step width %d\n", (int) i, (int) width);
             return -1;
         }
         total += width;
@@ -986,9 +988,10 @@ static int build_path(walk_ctx_t *walk, size_t *out_len) {
     size_t offset = 1;
     for (size_t i = 1; i < walk->stack_len; i++) {
         size_t width = walk->stack[i].step_bytes;
-        size_t value = walk->stack[i].step_value;
-        if (width < sizeof(size_t) && (value >> (width * 8)) != 0) {
-            PRINTF("idl_walker: step value %d overflows width %d\n", value, width);
+        uint64_t value = walk->stack[i].step_value;
+        // A step as wide as the value holds every value, so the check applies below that.
+        if (width < sizeof(uint64_t) && (value >> (width * 8)) != 0) {
+            PRINTF("idl_walker: step value %llu overflows width %d\n", value, (int) width);
             return -1;
         }
         for (size_t byte_i = 0; byte_i < width; byte_i++) {
@@ -1059,8 +1062,10 @@ static int compare_path(walk_ctx_t *walk,
     size_t offset = 1;
     for (size_t i = 1; i < walk->stack_len; i++) {
         size_t width = walk->stack[i].step_bytes;
-        if (width == 0) {
-            PRINTF("idl_walker: frame at depth %d has no step width\n", (int) i);
+        // The request is accumulated into a uint64_t below, so a wider step would drop its
+        // leading bytes and compare a different value than build_path packed.
+        if (width == 0 || width > sizeof(uint64_t)) {
+            PRINTF("idl_walker: frame at depth %d has step width %d\n", (int) i, (int) width);
             return -1;
         }
         if (offset + width > walk->match_paths[slot].path_size) {

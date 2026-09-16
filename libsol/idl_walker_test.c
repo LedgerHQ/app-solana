@@ -1514,6 +1514,80 @@ void test_enum_inline_payload_overruns_data() {
     assert(mock_mem_outstanding() == 0);
 }
 
+// Pool: entry 0 = ENUM(disc U64, total_variants=4, enum_id "sw"),
+//       entry 1 = U8, entry 2 = STRUCT[enum, u8].
+static const uint8_t ENUM_U64_DISC_POOL[] = {
+    0x03,
+    IDL_KIND_ENUM,
+    IDL_KIND_U64,
+    0x00,
+    0x04,
+    0x02,
+    's',
+    'w',          // 0
+    IDL_KIND_U8,  // 1
+    IDL_KIND_STRUCT,
+    0x02,
+    0,
+    1,  // 2
+};
+
+// A U64 discriminator steps eight bytes wide, the widest step any kind produces and wider
+// than a size_t on the device. The inner field must still resolve at that width.
+void test_enum_u64_discriminator_inline_payload() {
+    mock_mem_reset();
+    cs_enum_cache_reset();
+    const uint8_t inline_desc[] = {IDL_KIND_STRUCT, 0x01, IDL_KIND_U32};
+    assert(cs_enum_cache_add(TEST_PROGRAM_ID,
+                             ENUM_ID,
+                             sizeof(ENUM_ID),
+                             1,
+                             "Beta",
+                             strlen("Beta"),
+                             CS_VARIANT_PAYLOAD_INLINE,
+                             inline_desc,
+                             sizeof(inline_desc)) == 0);
+
+    // disc=1 over eight LE bytes, payload u32 LE {DE,AD,BE,EF}, trailing u8=0xAB.
+    const uint8_t data[] = {0x01,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0xDE,
+                            0xAD,
+                            0xBE,
+                            0xEF,
+                            0xAB};
+    const uint8_t enum_path[] = {0x01, 0x00};
+    // The enum's step is the variant index written big-endian over the discriminator's
+    // eight bytes, between the root struct's step and the payload struct's step.
+    const uint8_t inner_u32_path[] =
+        {0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00};
+    const uint8_t trailing_u8_path[] = {0x01, 0x01};
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, enum_path, sizeof(enum_path));
+    tw_add_path(&tw, 1, inner_u32_path, sizeof(inner_u32_path));
+    tw_add_path(&tw, 2, trailing_u8_path, sizeof(trailing_u8_path));
+
+    assert(run_walk_enum(ENUM_U64_DISC_POOL,
+                         sizeof(ENUM_U64_DISC_POOL),
+                         2,
+                         data,
+                         sizeof(data),
+                         &tw) == 0);
+    assert(tw.resolved_count == 3);
+    expect_resolved(&tw, 0, IDL_KIND_ENUM, (const uint8_t *) "Beta", 4);
+    expect_resolved(&tw, 1, IDL_KIND_U32, &data[8], 4);
+    expect_resolved(&tw, 2, IDL_KIND_U8, &data[12], 1);
+
+    cs_enum_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 // =============================================================================
 // Out-of-space injection
 // =============================================================================
@@ -2178,6 +2252,7 @@ int main() {
     RUN_TEST(test_enum_inline_option_fixed_variable_inner_rejected);
     RUN_TEST(test_enum_inline_option_fixed_skip_past_end);
     RUN_TEST(test_enum_inline_payload_overruns_data);
+    RUN_TEST(test_enum_u64_discriminator_inline_payload);
 
     // Out-of-space injection
     RUN_TEST(test_duplicate_paths_all_resolve);
