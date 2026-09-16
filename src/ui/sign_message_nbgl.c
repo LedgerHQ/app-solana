@@ -93,6 +93,17 @@ bool is_text_reviewable(const char *text) {
     return (pages_number <= MAX_REVIEW_TEXT_PAGES);
 }
 
+// Display flags the review applies to every summary item it shows
+enum DisplayFlags review_display_flags(void) {
+    if (N_storage.settings.pubkey_display == PubkeyDisplayLong) {
+        PRINTF("Review displays long pubkeys\n");
+        return DisplayFlagLongPubkeys;
+    } else {
+        PRINTF("Review displays shortened pubkeys\n");
+        return DisplayFlagNone;
+    }
+}
+
 // function called by NBGL to get the G_current_pair indexed by "index"
 // G_current_pair will point at values stored in displayed_slots[]
 // this will enable displaying at most sizeof(displayed_slots) values
@@ -111,14 +122,9 @@ static nbgl_contentTagValue_t *get_review_pair(uint8_t index) {
         // G_command.message_text_start is NULL terminated by construct.
         G_current_pair.value = G_command.message_text_start;
     } else {
-        enum DisplayFlags flags = DisplayFlagNone;
-        if (N_storage.settings.pubkey_display == PubkeyDisplayLong) {
-            flags |= DisplayFlagLongPubkeys;
-        }
-        if (transaction_summary_display_item(index, flags)) {
-            // Should never happen as items were validated during finalization
-            // TODO: investigate how to gracefully handle display errors in NBGL
-            // callbacks
+        if (transaction_summary_display_item(index, review_display_flags())) {
+            // NBGL gives the pair callback no way to report an error, so the flow refused every
+            // item it cannot format before it started the review
             PRINTF("Fatal: transaction_summary_display_item failed for index %d\n", index);
             app_exit();
         }

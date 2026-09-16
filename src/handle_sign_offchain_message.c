@@ -82,6 +82,13 @@ static int setup_offchain_signing_ui(const OffchainMessageHeader *header,
             PRINTF("Error finalizing transaction summary\n");
             return ApduReplySolanaSummaryFinalizeFailed;
         }
+        // The review callback cannot report an error, so it exits the application on a
+        // format failure. Refuse the transaction here instead.
+        if (!transaction_summary_can_display_all_items(num_summary_steps,
+                                                       review_display_flags())) {
+            PRINTF("Error a summary item cannot be displayed\n");
+            return ApduReplySolanaSummaryFinalizeFailed;
+        }
     }
     // else: no items set (user mode + clear signable) - num_summary_steps stays 0
 

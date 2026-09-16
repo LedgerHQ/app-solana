@@ -92,6 +92,8 @@ int transaction_summary_get_item_amount(size_t item_index, uint64_t *amount);
 // Reads the raw pubkey of a pubkey item, so a caller can compare bytes instead of base58 strings
 int transaction_summary_get_item_pubkey(size_t item_index, const Pubkey **pubkey);
 int transaction_summary_finalize(enum SummaryItemKind *item_kinds, size_t *item_kinds_len);
+// Whether every one of the first item_count items fits the display buffers
+bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFlags flags);
 
 typedef enum transaction_type_e {
     // Default

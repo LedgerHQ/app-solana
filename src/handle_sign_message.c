@@ -40,7 +40,12 @@ static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSAC
     }
 
     for (size_t i = 0; i < num_summary_steps; ++i) {
-        transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys);
+        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys) != 0) {
+            PRINTF("Failed to display summary item %u\n", i);
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_INTERNAL,
+                                   SWAP_EC_APP_GENERIC);
+        }
         PRINTF("Item (%d) '%s', '%s'\n",
                kinds[i],
                G_transaction_summary_title,
@@ -177,7 +182,12 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     }
 
     for (size_t i = 0; i < num_summary_steps; ++i) {
-        transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys);
+        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys) != 0) {
+            PRINTF("Failed to display summary item %u\n", i);
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_INTERNAL,
+                                   SWAP_EC_APP_GENERIC);
+        }
         PRINTF("Item (%d) '%s', '%s'\n",
                kinds[i],
                G_transaction_summary_title,
@@ -500,6 +510,13 @@ static int handle_sign_message_ui(void) {
         // check_swap_validity exits back to Exchange on error so this code is unreachable in theory
         os_sched_exit(-1);
     } else {
+        // The review callback cannot report an error, so it exits the application on a
+        // format failure. Refuse the transaction here instead.
+        if (!transaction_summary_can_display_all_items(num_summary_steps,
+                                                       review_display_flags())) {
+            PRINTF("Error a summary item cannot be displayed\n");
+            return ApduReplySolanaSummaryFinalizeFailed;
+        }
         // We have been started from the dashboard, prompt the UI to the user as usual
         start_sign_message_ui(num_summary_steps);
         return 0;

@@ -260,6 +260,32 @@ void test_transaction_summary_display_item() {
         }                                                            \
     } while (0)
 
+void test_transaction_summary_can_display_all_items() {
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds;
+    SummaryItem *item;
+
+    transaction_summary_reset();
+    item = transaction_summary_primary_item();
+    summary_item_set_u64(item, "item", 42);
+    item = transaction_summary_general_item();
+    summary_item_set_token_amount(item, "Amount", 1, "JUP", 6);
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_can_display_all_items(num_kinds, DisplayFlagNone));
+
+    // A decimal count this large does not fit the display buffer
+    summary_item_set_token_amount(item, "Amount", 1, "JUP", 200);
+    assert(!transaction_summary_can_display_all_items(num_kinds, DisplayFlagNone));
+
+    // A date out of the calendar range of the formatter does not fit the display buffer
+    summary_item_set_timestamp(item, "Lockup time", INT64_MAX);
+    assert(!transaction_summary_can_display_all_items(num_kinds, DisplayFlagNone));
+
+    // A count larger than the summary holds is refused
+    assert(!transaction_summary_can_display_all_items(MAX_TRANSACTION_SUMMARY_ITEMS + 1,
+                                                      DisplayFlagNone));
+}
+
 void test_transaction_summary_finalize() {
     enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
@@ -422,6 +448,7 @@ int main() {
     RUN_TEST(test_transaction_summary_item_getters);
     RUN_TEST(test_transaction_summary_update_display_for_item);
     RUN_TEST(test_transaction_summary_display_item);
+    RUN_TEST(test_transaction_summary_can_display_all_items);
     RUN_TEST(test_transaction_summary_finalize);
     RUN_TEST(test_transaction_summary_overflow_fails_finalize);
 

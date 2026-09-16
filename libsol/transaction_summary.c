@@ -415,10 +415,22 @@ int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags)
 
     item = transaction_summary_find_item(item_index);
     if (item == NULL) {
+        PRINTF("No summary item at index %u\n", item_index);
         return 1;
     }
 
     return transaction_summary_update_display_for_item(item, flags);
+}
+
+bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFlags flags) {
+    PRINTF("Checking that the %u summary items can be displayed\n", item_count);
+    for (size_t index = 0; index < item_count; index++) {
+        if (transaction_summary_display_item(index, flags) != 0) {
+            PRINTF("Summary item %u cannot be displayed\n", index);
+            return false;
+        }
+    }
+    return true;
 }
 
 #define SET_IF_USED(item, item_kinds, index) \

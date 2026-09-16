@@ -1,6 +1,7 @@
 #pragma once
 
 #include "os.h"
+#include "sol/transaction_summary.h"
 
 #if defined(TARGET_NANOX) || defined(TARGET_NANOS2)
 #define ICON_HOME      C_home_solana_14px
@@ -32,6 +33,8 @@ void start_sign_message_ui(size_t num_summary_steps);
 void start_blind_sign_tx_ui(size_t num_summary_steps);
 
 bool is_text_reviewable(const char *text);
+
+enum DisplayFlags review_display_flags(void);
 
 void start_sign_offchain_message_ui(bool is_clear_signable,
                                     bool is_ascii,
