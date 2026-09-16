@@ -23,6 +23,11 @@ void print_pubkey(const Pubkey *pubkey) {
 #define DELEGATE         DEST_ACCOUNT
 #define NEW_OWNER        DEST_ACCOUNT
 
+#define MINT_ACCOUNT_BS58     "22222222222222222222222222222222222222222222"
+#define TOKEN_ACCOUNT_BS58    "33333333333333333333333333333333333333333333"
+#define OWNER_ACCOUNT_BS58    "44444444444444444444444444444444444444444444"
+#define MULTISIG_ACCOUNT_BS58 OWNER_ACCOUNT_BS58
+
 void test_parse_spl_token_create_token() {
     uint8_t message[] = {2,
                          0,
@@ -919,6 +924,194 @@ void test_parse_spl_token_thaw_account() {
     assert_pubkey_equal(thaw_account->sign.single.signer, &owner);
 }
 
+// Parses a single authority freeze or thaw message, then checks every displayed item
+static void check_freeze_thaw_display(const uint8_t *message,
+                                      size_t message_length,
+                                      const char *primary_title,
+                                      bool expert_mode) {
+    Parser parser = {message, message_length};
+    PrintConfig print_config;
+    print_config.expert_mode = expert_mode;
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+
+    Instruction instruction;
+    assert(parse_instruction(&parser, &instruction) == 0);
+    assert(instruction_validate(&instruction, &print_config.header) == 0);
+
+    SplTokenInfo info;
+    bool ignore_instruction_info;
+    assert(parse_spl_token_instructions(&instruction,
+                                        &print_config.header,
+                                        &info,
+                                        &ignore_instruction_info) == 0);
+
+    // A signer key other than the authority keeps the "Owner" item displayed in both modes
+    print_config.signer_pubkey = &print_config.header.pubkeys[1];
+
+    transaction_summary_reset();
+    assert(print_spl_token_info(&info, &print_config) == 0);
+
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds;
+    transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(num_kinds == 4);
+
+    assert(transaction_summary_display_item(0, DisplayFlagLongPubkeys) == 0);
+    assert_string_equal(G_transaction_summary_title, primary_title);
+    assert_string_equal(G_transaction_summary_text, TOKEN_ACCOUNT_BS58);
+
+    assert(transaction_summary_display_item(1, DisplayFlagLongPubkeys) == 0);
+    assert_string_equal(G_transaction_summary_title, "Token address");
+    assert_string_equal(G_transaction_summary_text, MINT_ACCOUNT_BS58);
+
+    assert(transaction_summary_display_item(2, DisplayFlagLongPubkeys) == 0);
+    assert_string_equal(G_transaction_summary_title, "Owner");
+    assert_string_equal(G_transaction_summary_text, OWNER_ACCOUNT_BS58);
+}
+
+void test_print_spl_token_freeze_account() {
+    uint8_t message[] = {1,
+                         0,
+                         2,
+                         4,
+                         OWNER_ACCOUNT,
+                         TOKEN_ACCOUNT,
+                         MINT_ACCOUNT,
+                         PROGRAM_ID_SPL_TOKEN,
+                         BLOCKHASH,
+                         1,
+                         3,
+                         3,
+                         1,
+                         2,
+                         0,
+                         1,
+                         10};
+
+    check_freeze_thaw_display(message, sizeof(message), "Freeze token account", false);
+    check_freeze_thaw_display(message, sizeof(message), "Freeze token account", true);
+}
+
+void test_print_spl_token_thaw_account() {
+    uint8_t message[] = {1,
+                         0,
+                         2,
+                         4,
+                         OWNER_ACCOUNT,
+                         TOKEN_ACCOUNT,
+                         MINT_ACCOUNT,
+                         PROGRAM_ID_SPL_TOKEN,
+                         BLOCKHASH,
+                         1,
+                         3,
+                         3,
+                         1,
+                         2,
+                         0,
+                         1,
+                         11};
+
+    check_freeze_thaw_display(message, sizeof(message), "Thaw token account", false);
+    check_freeze_thaw_display(message, sizeof(message), "Thaw token account", true);
+}
+
+void test_print_spl_token_freeze_account_multisig() {
+    uint8_t message[] = {1,
+                         0,
+                         5,
+                         7,
+                         MULTISIG_ACCOUNT,
+                         TOKEN_ACCOUNT,
+                         MINT_ACCOUNT,
+                         SIGNER1,
+                         SIGNER2,
+                         SIGNER3,
+                         PROGRAM_ID_SPL_TOKEN,
+                         BLOCKHASH,
+                         1,
+                         6,
+                         6,
+                         1,
+                         2,
+                         0,
+                         3,
+                         4,
+                         5,
+                         1,
+                         10};
+    Parser parser = {message, sizeof(message)};
+    PrintConfig print_config;
+    print_config.expert_mode = false;
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+
+    Instruction instruction;
+    assert(parse_instruction(&parser, &instruction) == 0);
+    assert(instruction_validate(&instruction, &print_config.header) == 0);
+
+    SplTokenInfo info;
+    bool ignore_instruction_info;
+    assert(parse_spl_token_instructions(&instruction,
+                                        &print_config.header,
+                                        &info,
+                                        &ignore_instruction_info) == 0);
+    assert(info.freeze_account.sign.kind == SplTokenSignKindMulti);
+
+    print_config.signer_pubkey = &print_config.header.pubkeys[3];
+
+    transaction_summary_reset();
+    assert(print_spl_token_info(&info, &print_config) == 0);
+
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds;
+    transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(num_kinds == 5);
+
+    assert(transaction_summary_display_item(1, DisplayFlagLongPubkeys) == 0);
+    assert_string_equal(G_transaction_summary_title, "Token address");
+    assert_string_equal(G_transaction_summary_text, MINT_ACCOUNT_BS58);
+
+    assert(transaction_summary_display_item(2, DisplayFlagLongPubkeys) == 0);
+    assert_string_equal(G_transaction_summary_title, "Owner");
+    assert_string_equal(G_transaction_summary_text, MULTISIG_ACCOUNT_BS58);
+
+    assert(transaction_summary_display_item(3, DisplayFlagLongPubkeys) == 0);
+    assert_string_equal(G_transaction_summary_title, "Signers");
+    assert_string_equal(G_transaction_summary_text, "3");
+}
+
+void test_parse_spl_token_freeze_account_no_authority() {
+    uint8_t message[] = {1,
+                         0,
+                         2,
+                         4,
+                         OWNER_ACCOUNT,
+                         TOKEN_ACCOUNT,
+                         MINT_ACCOUNT,
+                         PROGRAM_ID_SPL_TOKEN,
+                         BLOCKHASH,
+                         1,
+                         3,
+                         2,
+                         1,
+                         2,
+                         1,
+                         10};
+    Parser parser = {message, sizeof(message)};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+
+    Instruction instruction;
+    assert(parse_instruction(&parser, &instruction) == 0);
+    assert(instruction_validate(&instruction, &header) == 0);
+
+    SplTokenInfo info;
+    bool ignore_instruction_info;
+    assert(parse_spl_token_instructions(&instruction, &header, &info, &ignore_instruction_info) !=
+           0);
+}
+
 void test_parse_spl_token_sync_native() {
     uint8_t message[] = {1,
                          0,
@@ -1166,6 +1359,10 @@ int main() {
     RUN_TEST(test_parse_spl_token_freeze_account);
     RUN_TEST(test_parse_spl_token_thaw_account);
     RUN_TEST(test_parse_spl_token_sync_native);
+    RUN_TEST(test_parse_spl_token_freeze_account_no_authority);
+    RUN_TEST(test_print_spl_token_freeze_account);
+    RUN_TEST(test_print_spl_token_thaw_account);
+    RUN_TEST(test_print_spl_token_freeze_account_multisig);
 
     printf("passed\n");
     return 0;

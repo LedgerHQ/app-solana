@@ -7,8 +7,8 @@ from solders.transaction import Transaction
 from solders.hash import Hash
 from solders.message import Message
 from spl.token.constants import TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID
-from spl.token.instructions import transfer_checked, get_associated_token_address, create_associated_token_account
-from spl.token.models import TransferCheckedParams
+from spl.token.instructions import transfer_checked, get_associated_token_address, create_associated_token_account, freeze_account, thaw_account
+from spl.token.models import TransferCheckedParams, FreezeAccountParams, ThawAccountParams
 from solders.instruction import Instruction, AccountMeta
 from solders.system_program import create_account, CreateAccountParams
 from solders.sysvar import RENT
@@ -739,3 +739,46 @@ class TestMultisig:
 
     def test_solana_initialize_multisig_no_signer(self, sol):
         self._check_multisig_not_clear_signed(sol, [], 1)
+
+
+class TestFreezeThaw:
+
+    def _frozen_token_account(self):
+        return get_associated_token_address(Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
+                                            Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
+
+    def test_solana_freeze_account(self, sol, scenario_navigator, root_pytest_dir):
+        freeze_authority = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+
+        instruction = freeze_account(
+            FreezeAccountParams(
+                program_id=TOKEN_PROGRAM_ID,
+                account=self._frozen_token_account(),
+                mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
+                authority=freeze_authority,
+            )
+        )
+
+        message_data = sol.craft_tx([instruction], freeze_authority)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            scenario_navigator.review_approve(path=root_pytest_dir)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+    def test_solana_thaw_account(self, sol, scenario_navigator, root_pytest_dir):
+        freeze_authority = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+
+        instruction = thaw_account(
+            ThawAccountParams(
+                program_id=TOKEN_PROGRAM_ID,
+                account=self._frozen_token_account(),
+                mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
+                authority=freeze_authority,
+            )
+        )
+
+        message_data = sol.craft_tx([instruction], freeze_authority)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            scenario_navigator.review_approve(path=root_pytest_dir)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
