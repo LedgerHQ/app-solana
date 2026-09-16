@@ -245,3 +245,17 @@ class NavigationHelper:
 
     def reject_choice(self):
         self._choice_action(NavInsID.USE_CASE_CHOICE_REJECT)
+
+    # Dismiss the initial warning page, then approve a review that ends on a spinner.
+    # Ragger has no scenario that combines a warning page and a post validation spinner.
+    # The warning sub-directory matches the path the ragger scenarios build.
+    def dismiss_warning_and_approve_with_spinner(self, spinner_text: str):
+        if self._backend.firmware.is_nano:
+            raise NotImplementedError("Transaction Check warnings are not shown on Nano devices")
+        self._navigator.navigate_and_compare(self._root_pytest_dir,
+                                             self.snapshots_dir_name + "/warning",
+                                             [NavInsID.USE_CASE_CHOICE_REJECT],
+                                             screen_change_after_last_instruction=False)
+        self._scenario_navigator.review_approve_with_spinner(spinner_text=spinner_text,
+                                                             path=self._root_pytest_dir,
+                                                             test_name=self.snapshots_dir_name)

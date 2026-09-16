@@ -232,7 +232,11 @@ static void start_blind_signing_ui(const char *review_title, const char *confirm
 #ifdef HAVE_TRANSACTION_CHECKS
     if (G_operation_type == TYPE_TRANSACTION) {
         PRINTF("Applying transaction check report to blind signing review\n");
-        apply_transaction_check_report(&G_warning);
+        apply_transaction_check_report(&G_warning,
+                                       G_command.message,
+                                       G_command.message_length,
+                                       G_command.derivation_path,
+                                       G_command.derivation_path_length);
     }
 #endif
     nbgl_useCaseAdvancedReview(G_operation_type,
@@ -252,7 +256,11 @@ static void start_message_signing_review(void) {
 #ifdef HAVE_TRANSACTION_CHECKS
     if (G_operation_type == TYPE_TRANSACTION) {
         PRINTF("Applying transaction check report to transaction review\n");
-        apply_transaction_check_report(&G_warning);
+        apply_transaction_check_report(&G_warning,
+                                       G_command.message,
+                                       G_command.message_length,
+                                       G_command.derivation_path,
+                                       G_command.derivation_path_length);
     }
 #endif
     const char *review_title = NULL;
@@ -492,7 +500,23 @@ int ui_clear_signing_review(void) {
         }
     }
 
+    const cs_transaction_t *cs_transaction = cs_transaction_get();
+    if (cs_transaction == NULL) {
+        PRINTF("ui_clear_signing_review: no captured transaction\n");
+        return -1;
+    }
+
     explicit_bzero(&G_warning, sizeof(nbgl_warning_t));
+#ifdef HAVE_TRANSACTION_CHECKS
+    PRINTF("Applying transaction check report to clear signing review\n");
+    // The prompt APDU carries no payload: the report is validated against the transaction
+    // and the derivation path captured when the session opened.
+    apply_transaction_check_report(&G_warning,
+                                   cs_transaction->transaction,
+                                   cs_transaction->transaction_size,
+                                   cs_transaction->derivation_path,
+                                   cs_transaction->derivation_path_length);
+#endif
     init_review_content(TYPE_TRANSACTION, flat_count, false);
     G_content.callback = cs_get_review_pair;
 
@@ -519,29 +543,34 @@ int ui_clear_signing_review(void) {
             PRINTF("finish_title truncated: intent '%s' too long\n", instruction->intent);
             return -1;
         }
-        nbgl_useCaseReview(TYPE_TRANSACTION,
-                           &G_content,
-                           &ICON_SIGN_MENU,
-                           review_title,
-                           NULL,
+        nbgl_useCaseAdvancedReview(TYPE_TRANSACTION,
+                                   &G_content,
+                                   &ICON_SIGN_MENU,
+                                   review_title,
+                                   NULL,
 #ifdef SCREEN_SIZE_WALLET
-                           finish_title,
+                                   maybe_warning_confirmation(finish_title),
 #else
-                           NULL,
+                                   NULL,
 #endif
-                           ui_signing_review_choice);
+                                   NULL,
+                                   &G_warning,
+                                   ui_signing_review_choice);
     } else {
-        nbgl_useCaseReview(TYPE_TRANSACTION,
-                           &G_content,
-                           &ICON_SIGN_MENU,
-                           "Review transaction",
-                           NULL,
+        nbgl_useCaseAdvancedReview(TYPE_TRANSACTION,
+                                   &G_content,
+                                   &ICON_SIGN_MENU,
+                                   "Review transaction",
+                                   NULL,
 #ifdef SCREEN_SIZE_WALLET
-                           "Sign transaction on the Solana network?",
+                                   maybe_warning_confirmation(
+                                       "Sign transaction on the Solana network?"),
 #else
-                           NULL,
+                                   NULL,
 #endif
-                           ui_signing_review_choice);
+                                   NULL,
+                                   &G_warning,
+                                   ui_signing_review_choice);
     }
     return 0;
 }

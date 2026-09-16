@@ -1,6 +1,8 @@
 import hashlib
 import struct
 
+import base58
+
 import pytest
 
 from ragger.error import ExceptionRAPDU
@@ -1187,6 +1189,59 @@ def test_bridge_walks_instruction(backend, sol, scenario_navigator, root_pytest_
 
     with sol.send_prompt_ui_display():
         scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+SOLANA_MAINNET_CHAIN_ID = 900
+
+
+@pytest.mark.parametrize('risk', ["benign", "threat"])
+def test_bridge_transaction_check(backend, sol, scenario_navigator, navigation_helper,
+                                  root_pytest_dir, test_name, risk):
+    """The Transaction Check verdict reaches the generic clear signing review: a benign
+    report shows the no threat indication, a malicious one opens the warning page first."""
+    if backend.device.is_nano:
+        pytest.skip("Transaction Check not supported on Nano devices")
+
+    navigation_helper.test_name = test_name + f"_{risk}"
+    navigation_helper.enable_transaction_check()
+
+    message = _craft_single_instruction_message(sol,
+                                                BRIDGE_PROGRAM_ID,
+                                                _bridge_instruction_data(1000, 5_000_000))
+    sol.provide_transaction_check(address=base58.b58encode(
+                                      sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)),
+                                  tx_hash=hashlib.sha256(message).digest(),
+                                  chain_id=SOLANA_MAINNET_CHAIN_ID,
+                                  risk=0 if risk == "benign" else 2,
+                                  category=0,
+                                  tiny_url="https://ledger.com/tx")
+
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+
+    with sol.send_prompt_ui_display():
+        if risk == "benign":
+            scenario_navigator.review_approve_with_spinner(
+                spinner_text="Signing",
+                path=root_pytest_dir,
+                test_name=navigation_helper.snapshots_dir_name)
+        else:
+            navigation_helper.dismiss_warning_and_approve_with_spinner(spinner_text="Signing")
 
     assert sol.get_async_response().status == 0x9000
     _wipe_session(sol)
