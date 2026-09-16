@@ -1908,12 +1908,15 @@ static int register_account_reset(uint8_t apdu_type, const uint8_t *tlv, size_t 
     return rc;
 }
 
-// Check one VALUE that may carry an argument path. Returns 0, -1 on a path the pool refuses.
-static int check_stored_value_path(const cs_stored_value_t *value, bool iteration_allowed) {
+// Check one VALUE that may carry an argument path. Returns 0, -1 on a path the descriptor
+// refuses.
+static int check_stored_value_path(const uint8_t program_id[PUBKEY_SIZE],
+                                   const cs_stored_value_t *value,
+                                   bool iteration_allowed) {
     if (value->source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
         return 0;
     }
-    if (idl_path_check(value->payload, value->payload_size, iteration_allowed) != 0) {
+    if (idl_path_check(program_id, value->payload, value->payload_size, iteration_allowed) != 0) {
         PRINTF("substructure: stored value path %.*H names no value\n",
                (int) value->payload_size,
                value->payload);
@@ -1929,7 +1932,8 @@ static int check_template_paths_inner(const cs_instruction_template_t *template)
         if (template->display_fields[f].source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
             continue;
         }
-        if (idl_path_check(template->display_fields[f].argument.path,
+        if (idl_path_check(template->program_id,
+                           template->display_fields[f].argument.path,
                            template->display_fields[f].argument.path_size,
                            true) != 0) {
             PRINTF("substructure: display field %d path names no value\n", (int) f);
@@ -1938,12 +1942,14 @@ static int check_template_paths_inner(const cs_instruction_template_t *template)
     }
     for (size_t p = 0; p < template->port_count; p++) {
         if (template->ports[p].amount.has_value &&
-            check_stored_value_path(&template->ports[p].amount.value, false) != 0) {
+            check_stored_value_path(template->program_id, &template->ports[p].amount.value, false) !=
+                0) {
             PRINTF("substructure: port %d amount path refused\n", (int) p);
             return -1;
         }
         if (template->ports[p].has_token && template->ports[p].token.has_value &&
-            check_stored_value_path(&template->ports[p].token.value, false) != 0) {
+            check_stored_value_path(template->program_id, &template->ports[p].token.value, false) !=
+                0) {
             PRINTF("substructure: port %d token path refused\n", (int) p);
             return -1;
         }
@@ -1951,25 +1957,30 @@ static int check_template_paths_inner(const cs_instruction_template_t *template)
     for (size_t r = 0; r < template->account_reset_count; r++) {
         if (template->account_resets[r].has_reset_value &&
             template->account_resets[r].reset_value.has_value &&
-            check_stored_value_path(&template->account_resets[r].reset_value.value, false) != 0) {
+            check_stored_value_path(template->program_id,
+                                    &template->account_resets[r].reset_value.value,
+                                    false) != 0) {
             PRINTF("substructure: reset %d value path refused\n", (int) r);
             return -1;
         }
         if (template->account_resets[r].has_token &&
             template->account_resets[r].token.has_value &&
-            check_stored_value_path(&template->account_resets[r].token.value, false) != 0) {
+            check_stored_value_path(template->program_id,
+                                    &template->account_resets[r].token.value,
+                                    false) != 0) {
             PRINTF("substructure: reset %d token path refused\n", (int) r);
             return -1;
         }
     }
     for (size_t h = 0; h < template->hide_rule_count; h++) {
-        if (check_stored_value_path(&template->hide_rules[h].target, false) != 0) {
+        if (check_stored_value_path(template->program_id, &template->hide_rules[h].target, false) !=
+            0) {
             PRINTF("substructure: hide rule %d target path refused\n", (int) h);
             return -1;
         }
     }
     if (template->has_owner_assoc &&
-        check_stored_value_path(&template->owner_assoc_owner, false) != 0) {
+        check_stored_value_path(template->program_id, &template->owner_assoc_owner, false) != 0) {
         PRINTF("substructure: owner assoc path refused\n");
         return -1;
     }

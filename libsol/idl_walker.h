@@ -8,6 +8,10 @@
 // output array. The pool descriptor is owned by the idl_pool module (provide
 // before walking, reset after). The walker is stateless across calls.
 //
+// Every requested path is read against the pool and the variant descriptors
+// before the walk starts, and one that can name no value aborts it (returns
+// -1): see idl_path.h.
+//
 // Enum (IDL_KIND_ENUM) entries are decoded against the enum-variant cache
 // (cs_enum_cache): the discriminator selects a variant, whose display name is
 // emitted as the enum leaf and whose PAYLOAD_KIND drives cursor advancement —

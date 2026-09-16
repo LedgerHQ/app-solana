@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "idl_walker.h"
+#include "idl_inline.h"
 #include "idl_path.h"
 #include "idl_pool.h"
 #include "cs_enum_cache.h"
@@ -309,14 +310,6 @@ typedef struct frame_s {
     size_t enum_variant_index;
 } frame_t;
 
-// One node on the inline-span work stack (see inline_span). `children_left`
-// counts embedded child descriptors still to consume; `is_zeroable` flags an
-// OPTION_ZEROABLE whose trailing sentinel is consumed after its child.
-typedef struct span_frame_s {
-    uint16_t children_left;
-    bool is_zeroable;
-} span_frame_t;
-
 // One node on the inline data-size work stack (see inline_static_data_size).
 // Accumulates the static serialized DATA size of an inline subtree. `kind` is 0
 // for the virtual root; `multiplier` scales an ARRAY_FIXED child; `own` holds a
@@ -355,8 +348,7 @@ typedef struct walk_ctx_s {
     size_t stack_len;
     size_t stack_cap;
 
-    span_frame_t *span_stack;  // reusable scratch for inline_span (grows on demand)
-    size_t span_cap;
+    idl_inline_scratch_t inline_scratch;  // reusable work stack of the inline reader
 
     size_frame_t *size_stack;  // reusable scratch for inline_static_data_size (grows on demand)
     size_t size_cap;
@@ -433,302 +425,8 @@ static void select_child(const idl_pool_entry_t *entry,
 // Inline type descriptors (enum variant INLINE payloads)
 // =============================================================================
 //
-// An INLINE variant payload is a self-contained, kind-prefixed type descriptor
-// with the same per-kind header bytes as an IDL_TYPE_POOL entry, except that
-// child types are embedded sequentially in place of the pool's u8 ref indices.
-// The functions below let the walker descend such a descriptor without a pool.
-
-// Decode just the metadata header of the inline node at `ptr`, reporting its
-// kind, the header byte count (excluding embedded children and any trailing
-// sentinel), the number of embedded child descriptors, and whether it is an
-// OPTION_ZEROABLE (whose sentinel trails its child). Returns 0 on success, -1
-// on a truncated or unknown header.
-static int inline_header_len(const uint8_t *ptr,
-                             const uint8_t *end,
-                             uint8_t *out_kind,
-                             size_t *out_header_len,
-                             uint8_t *out_child_count,
-                             bool *out_is_zeroable) {
-    if (ptr == NULL || ptr >= end) {
-        PRINTF("idl_walker: inline header read from null or past end\n");
-        return -1;
-    }
-    uint8_t kind = ptr[0];
-    size_t header_len;
-    uint8_t child_count = 0;
-    bool is_zeroable = false;
-
-    switch (kind) {
-        case IDL_KIND_U8:
-        case IDL_KIND_U16:
-        case IDL_KIND_U32:
-        case IDL_KIND_U64:
-        case IDL_KIND_U128:
-        case IDL_KIND_I8:
-        case IDL_KIND_I16:
-        case IDL_KIND_I32:
-        case IDL_KIND_I64:
-        case IDL_KIND_I128:
-        case IDL_KIND_F32:
-        case IDL_KIND_F64:
-        case IDL_KIND_SHORT_U16:
-        case IDL_KIND_BOOL_U8:
-        case IDL_KIND_BOOL_U16:
-        case IDL_KIND_BOOL_U32:
-        case IDL_KIND_PUBKEY_32:
-        case IDL_KIND_BYTES_REMAINDER:
-            header_len = 1;
-            break;
-        case IDL_KIND_BYTES_FIXED:
-            header_len = 3;
-            break;
-        case IDL_KIND_STRING_FIXED:
-            header_len = 4;
-            break;
-        case IDL_KIND_STRING_PREFIXED:
-            header_len = 3;
-            break;
-        case IDL_KIND_STRUCT:
-        case IDL_KIND_TUPLE:
-            if (ptr + 2 > end) {
-                PRINTF("idl_walker: inline struct/tuple header truncated\n");
-                return -1;
-            }
-            child_count = ptr[1];
-            header_len = 2;
-            break;
-        case IDL_KIND_OPTION_DYNAMIC:
-        case IDL_KIND_OPTION_FIXED:
-            child_count = 1;
-            header_len = 2;
-            break;
-        case IDL_KIND_OPTION_ZEROABLE:
-            child_count = 1;
-            is_zeroable = true;
-            header_len = 1;
-            break;
-        case IDL_KIND_ARRAY_FIXED:
-            child_count = 1;
-            header_len = 3;
-            break;
-        case IDL_KIND_ARRAY_PREFIXED:
-            child_count = 1;
-            header_len = 2;
-            break;
-        case IDL_KIND_ARRAY_REMAINDER:
-        case IDL_KIND_OPTION_REMAINDER:
-            child_count = 1;
-            header_len = 1;
-            break;
-        case IDL_KIND_ENUM:
-            if (ptr + 5 > end) {
-                PRINTF("idl_walker: inline enum header truncated\n");
-                return -1;
-            }
-            header_len = 5 + (size_t) ptr[4];
-            break;
-        case IDL_KIND_HIDDEN_PREFIX:
-        case IDL_KIND_HIDDEN_SUFFIX:
-            child_count = 2;
-            header_len = 1;
-            break;
-        default:
-            PRINTF("idl_walker: inline unknown kind 0x%02x\n", kind);
-            return -1;
-    }
-
-    if (ptr + header_len > end) {
-        PRINTF("idl_walker: inline header of kind 0x%02x truncated\n", kind);
-        return -1;
-    }
-
-    *out_kind = kind;
-    *out_header_len = header_len;
-    *out_child_count = child_count;
-    *out_is_zeroable = is_zeroable;
-    return 0;
-}
-
-// Compute the byte length of the single inline type subtree rooted at `ptr`
-// (its header, all embedded children, and any trailing sentinel). Iterative,
-// backed by the reusable per-walk span stack. Returns 0 on success and writes
-// *out_span, or -1 on a truncated/unknown descriptor or allocator failure.
-static int inline_span(walk_ctx_t *walk, const uint8_t *ptr, const uint8_t *end, size_t *out_span) {
-    if (ptr == NULL) {
-        PRINTF("idl_walker: inline span over null descriptor\n");
-        return -1;
-    }
-    const uint8_t *cur = ptr;
-    size_t depth = 0;
-
-    // Seed with a virtual parent that expects exactly one subtree (the root).
-    if (walk->span_cap == 0) {
-        walk->span_stack = APP_MEM_ALLOC(8 * sizeof(span_frame_t));
-        if (walk->span_stack == NULL) {
-            PRINTF("idl_walker: span stack allocation failed\n");
-            return -1;
-        }
-        walk->span_cap = 8;
-    }
-    walk->span_stack[depth].children_left = 1;
-    walk->span_stack[depth].is_zeroable = false;
-    depth++;
-
-    while (depth > 0) {
-        span_frame_t *top = &walk->span_stack[depth - 1];
-        if (top->children_left == 0) {
-            if (top->is_zeroable) {
-                if (cur >= end) {
-                    PRINTF("idl_walker: inline zeroable sentinel length past end\n");
-                    return -1;
-                }
-                uint8_t sentinel_len = *cur;
-                cur++;
-                if (cur + sentinel_len > end) {
-                    PRINTF("idl_walker: inline zeroable sentinel past end\n");
-                    return -1;
-                }
-                cur += sentinel_len;
-            }
-            depth--;
-            if (depth > 0) {
-                walk->span_stack[depth - 1].children_left--;
-            }
-            continue;
-        }
-
-        uint8_t kind;
-        size_t header_len;
-        uint8_t child_count;
-        bool is_zeroable;
-        if (inline_header_len(cur, end, &kind, &header_len, &child_count, &is_zeroable) != 0) {
-            return -1;
-        }
-        cur += header_len;
-
-        if (depth == walk->span_cap) {
-            size_t new_cap = walk->span_cap + IDL_WALK_STACK_STEP;
-            span_frame_t *grown = APP_MEM_REALLOC(walk->span_stack, new_cap * sizeof(span_frame_t));
-            if (grown == NULL) {
-                PRINTF("idl_walker: span stack growth failed\n");
-                return -1;
-            }
-            walk->span_stack = grown;
-            walk->span_cap = new_cap;
-        }
-        walk->span_stack[depth].children_left = child_count;
-        walk->span_stack[depth].is_zeroable = is_zeroable;
-        depth++;
-    }
-
-    *out_span = (size_t) (cur - ptr);
-    return 0;
-}
-
-// Parse the inline node at `ptr` into `out` (mirroring the pool entry fields
-// the walker reads) and report its header byte count in *header_len. Embedded
-// children start at `ptr + *header_len`; they are NOT referenced through
-// `out->refs`. Returns 0 on success, -1 on a truncated/unknown descriptor.
-static int parse_inline_header(walk_ctx_t *walk,
-                               const uint8_t *ptr,
-                               const uint8_t *end,
-                               idl_pool_entry_t *out,
-                               size_t *header_len) {
-    if (ptr == NULL) {
-        PRINTF("idl_walker: inline header parse over null descriptor\n");
-        return -1;
-    }
-    uint8_t kind;
-    uint8_t child_count;
-    bool is_zeroable;
-    if (inline_header_len(ptr, end, &kind, header_len, &child_count, &is_zeroable) != 0) {
-        return -1;
-    }
-
-    memset(out, 0, sizeof(*out));
-    out->kind = kind;
-    out->ref_count = child_count;
-
-    switch (kind) {
-        case IDL_KIND_BYTES_FIXED:
-            out->fixed_size = ((uint16_t) ptr[1] << 8) | (uint16_t) ptr[2];
-            break;
-        case IDL_KIND_STRING_FIXED:
-            out->fixed_size = ((uint16_t) ptr[1] << 8) | (uint16_t) ptr[2];
-            out->encoding = ptr[3];
-            break;
-        case IDL_KIND_STRING_PREFIXED:
-            out->len_kind = ptr[1];
-            out->encoding = ptr[2];
-            break;
-        case IDL_KIND_OPTION_DYNAMIC:
-        case IDL_KIND_OPTION_FIXED:
-            out->flag_kind = ptr[1];
-            break;
-        case IDL_KIND_ARRAY_FIXED:
-            out->fixed_size = ((uint16_t) ptr[1] << 8) | (uint16_t) ptr[2];
-            break;
-        case IDL_KIND_ARRAY_PREFIXED:
-            out->len_kind = ptr[1];
-            break;
-        case IDL_KIND_ENUM:
-            out->disc_kind = ptr[1];
-            out->total_variants = ((uint16_t) ptr[2] << 8) | (uint16_t) ptr[3];
-            out->enum_id_len = ptr[4];
-            out->enum_id = ptr + 5;
-            break;
-        case IDL_KIND_OPTION_ZEROABLE: {
-            // The sentinel trails the (single) inner subtree; skip the inner
-            // descriptor to locate it.
-            size_t inner_span;
-            if (inline_span(walk, ptr + 1, end, &inner_span) != 0) {
-                return -1;
-            }
-            const uint8_t *sentinel_len_ptr = ptr + 1 + inner_span;
-            if (sentinel_len_ptr >= end) {
-                PRINTF("idl_walker: inline zeroable sentinel length past end\n");
-                return -1;
-            }
-            out->sentinel_len = *sentinel_len_ptr;
-            out->sentinel = sentinel_len_ptr + 1;
-            if (out->sentinel + out->sentinel_len > end) {
-                PRINTF("idl_walker: inline zeroable sentinel past end\n");
-                return -1;
-            }
-            break;
-        }
-        default:
-            // Primitives, PUBKEY, BYTES_REMAINDER, STRUCT/TUPLE, remainder
-            // arrays/options, and hidden wrappers carry no extra metadata the
-            // walker needs beyond kind and child count.
-            break;
-    }
-    return 0;
-}
-
-// Locate the `dci`-th embedded child descriptor within an inline aggregate
-// whose children begin at `children_base`, by skipping the spans of the
-// preceding children. Returns 0 and writes *out on success, -1 on error.
-static int inline_child_ptr(walk_ctx_t *walk,
-                            const uint8_t *children_base,
-                            const uint8_t *end,
-                            size_t dci,
-                            const uint8_t **out) {
-    const uint8_t *cur = children_base;
-    for (size_t k = 0; k < dci; k++) {
-        size_t span;
-        if (inline_span(walk, cur, end, &span) != 0) {
-            return -1;
-        }
-        cur += span;
-    }
-    if (cur >= end) {
-        PRINTF("idl_walker: inline child %d past end of payload\n", dci);
-        return -1;
-    }
-    *out = cur;
-    return 0;
-}
+// The nodes of such a payload are read through the idl_inline module. What
+// follows is the data footprint the walk needs on top of them.
 
 // Static serialized DATA size of the inline type subtree rooted at `ptr`
 // (bounded by `end`): the number of instruction-data bytes it occupies once
@@ -815,7 +513,7 @@ static int inline_static_data_size(walk_ctx_t *walk,
         size_t header_len;
         uint8_t child_count;
         bool is_zeroable;
-        if (inline_header_len(cur, end, &kind, &header_len, &child_count, &is_zeroable) != 0) {
+        if (idl_inline_header(cur, end, &kind, &header_len, &child_count, &is_zeroable) != 0) {
             return -1;
         }
         const uint8_t *header_start = cur;
@@ -1369,7 +1067,7 @@ static int push_inline_frame(walk_ctx_t *walk,
                              size_t step_bytes) {
     idl_pool_entry_t header;
     size_t header_len;
-    if (parse_inline_header(walk, ptr, end, &header, &header_len) != 0) {
+    if (idl_inline_parse(&walk->inline_scratch, ptr, end, &header, &header_len) != 0) {
         PRINTF("idl_walker: push_inline_frame header parse failed\n");
         return -1;
     }
@@ -1431,7 +1129,8 @@ static int step_children(walk_ctx_t *walk,
             select_child_inline(frame->kind, frame->child_i, &dci, &step_val);
             const uint8_t *inline_end = frame->source.inline_descriptor.end;
             const uint8_t *child_ptr;
-            if (inline_child_ptr(walk, children_base, inline_end, dci, &child_ptr) != 0) {
+            if (idl_inline_child(&walk->inline_scratch, children_base, inline_end, dci,
+                                 &child_ptr) != 0) {
                 return -1;
             }
             frame->child_i++;
@@ -1467,11 +1166,11 @@ static int walk_top(walk_ctx_t *walk) {
     const uint8_t *children_base = NULL;
     if (frame->is_inline) {
         size_t header_len;
-        if (parse_inline_header(walk,
-                                frame->source.inline_descriptor.ptr,
-                                frame->source.inline_descriptor.end,
-                                &inline_entry,
-                                &header_len) != 0) {
+        if (idl_inline_parse(&walk->inline_scratch,
+                             frame->source.inline_descriptor.ptr,
+                             frame->source.inline_descriptor.end,
+                             &inline_entry,
+                             &header_len) != 0) {
             return -1;
         }
         entry = &inline_entry;
@@ -1880,6 +1579,19 @@ int idl_walker_run(const uint8_t *data,
         return -1;
     }
 
+    // Judged here, where the variant cache holds every variant this transaction selects.
+    // Mid-walk a path the descriptor can never produce is indistinguishable from a
+    // container that stated it holds nothing, and the slot would simply stay empty.
+    for (size_t i = 0; i < match_count; i++) {
+        if (idl_path_check(program_id,
+                           match_paths[i].path,
+                           match_paths[i].path_size,
+                           match_paths[i].allow_iteration) != 0) {
+            PRINTF("idl_walker_run: requested path %d names no value\n", (int) i);
+            return -1;
+        }
+    }
+
     uint8_t entry_count = idl_pool_count();
     uint8_t root_index = idl_pool_root_index();
     PRINTF(
@@ -1946,7 +1658,7 @@ int idl_walker_run(const uint8_t *data,
     APP_MEM_FREE(walk.key_scratch);
     APP_MEM_FREE(walk.path);
     APP_MEM_FREE(walk.stack);
-    APP_MEM_FREE(walk.span_stack);
+    idl_inline_scratch_release(&walk.inline_scratch);
     APP_MEM_FREE(walk.size_stack);
     APP_MEM_FREE(fixed_sizes);
     PRINTF("idl_walker_run: finished with result=%d (cursor=%d, data_size=%d)\n",

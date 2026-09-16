@@ -390,7 +390,11 @@ When the digest completes, every argument path the template carries is read agai
 IDL type pool, and the template is refused when one of them can name no value: a step out of
 range of its parent, a path ending on a container, a literal element index under an array
 whose count comes from the transaction, or an iterate-all step anywhere but on a display
-field. Such a path is a descriptor the device could only drop mid-walk, where it would be
+field. A step that descends into an enum variant is read against the `ENUM_VARIANT`
+descriptor the session holds for that variant, down to the same rules, and a variant that
+carries no type descriptor names no field at all. The wallet may stream a variant after the
+substructures that address it, so the reading runs again at finalize, before the walk. Such
+a path is a descriptor the device could only drop mid-walk, where it would be
 indistinguishable from a container that stated it holds nothing.
 
 | _Substructure type_ | _Value_ |

@@ -4352,6 +4352,83 @@ def test_enum_inline_variant_inner_field(backend, sol, scenario_navigator, root_
     _wipe_session(sol)
 
 
+def test_enum_variant_inner_field_out_of_range_refused(backend, sol):
+    """A step past the fields the variant descriptor declares names a value for no data at
+    all. The device judges it against that descriptor and refuses, instead of dropping the
+    field as the absence an untaken branch would state."""
+    inline_desc = bytes([0x20, 0x01, 0x01])  # STRUCT child_count=1, child U8
+
+    data = ENUM_DISCRIMINATOR + bytes([1]) + bytes([0x42])
+    message = _craft_single_instruction_message(sol, ENUM_PROGRAM_ID, data)
+    _begin_session(sol, message)
+
+    enum_field = _build_enum_display_field(ENUM_PATH, "Route")
+    # Field 7 of the one-field inline payload struct.
+    inner_path = bytes([3, 1, 1, 7])
+    inner_field = _build_display_field_named(inner_path, "Inner")
+    substructures_hash = _display_fields_hash(enum_field, inner_field)
+
+    sol.provide_instruction_info(
+        program_id=ENUM_PROGRAM_ID,
+        discriminator=ENUM_DISCRIMINATOR,
+        operation_type="Swap",
+        program_name="SwapDex",
+        substructures_hash=substructures_hash,
+        idl_type_pool=_enum_pool_empty(),
+        idl_root_type=0,
+    )
+
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, enum_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, inner_field)
+    sol.provide_enum_variant(
+        program_id=ENUM_PROGRAM_ID,
+        enum_id=ENUM_ID,
+        variant_index=1,
+        variant_name="Orca",
+        payload_kind=0x02,  # INLINE
+        variant_payload=inline_desc,
+    )
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_enum_variant_inner_field_out_of_range_refused_at_ingest(backend, sol):
+    """The same path, with the variant descriptor already streamed: the substructure that
+    carries it is refused as it is ingested."""
+    inline_desc = bytes([0x20, 0x01, 0x01])  # STRUCT child_count=1, child U8
+
+    data = ENUM_DISCRIMINATOR + bytes([1]) + bytes([0x42])
+    message = _craft_single_instruction_message(sol, ENUM_PROGRAM_ID, data)
+    _begin_session(sol, message)
+
+    inner_field = _build_display_field_named(bytes([3, 1, 1, 7]), "Inner")
+    sol.provide_instruction_info(
+        program_id=ENUM_PROGRAM_ID,
+        discriminator=ENUM_DISCRIMINATOR,
+        operation_type="Swap",
+        program_name="SwapDex",
+        substructures_hash=_display_fields_hash(inner_field),
+        idl_type_pool=_enum_pool_empty(),
+        idl_root_type=0,
+    )
+    sol.provide_enum_variant(
+        program_id=ENUM_PROGRAM_ID,
+        enum_id=ENUM_ID,
+        variant_index=1,
+        variant_name="Orca",
+        payload_kind=0x02,  # INLINE
+        variant_payload=inline_desc,
+    )
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, inner_field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
 def test_enum_skip_inner_true_accepted(backend, sol):
     """SKIP_INNER=1 on a PARAM_ENUM is accepted: the walker still consumes the
     INLINE payload bytes and, with no inner display field, only the variant name

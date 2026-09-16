@@ -575,9 +575,9 @@ void test_array_prefixed_empty_is_absent() {
     assert(tw.parent_visited[0] == true);
 }
 
-// A struct walks every child it declares, so a path below one that matched nothing is a
-// descriptor that disagrees with the instruction data.
-void test_struct_field_out_of_range_is_unreached() {
+// A step naming a struct field the descriptor does not declare names a value for no
+// instruction data at all, so the walk refuses the request before it reads a byte.
+void test_struct_field_out_of_range_refuses() {
     const uint8_t pool[] = {
         IDL_KIND_U8,  // 0
         IDL_KIND_STRUCT,
@@ -594,9 +594,7 @@ void test_struct_field_out_of_range_is_unreached() {
 
     test_walk_t tw = {0};
     tw_add_path(&tw, 0, path, sizeof(path));
-    assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
-    assert(tw.value_count[0] == 0);
-    assert(tw.parent_visited[0] == false);
+    assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == -1);
 }
 
 // An array of arrays iterates every combination, the outer index first.
@@ -1105,7 +1103,7 @@ void test_enum_inline_struct_payload() {
 
 // INLINE payload with a nested aggregate: STRUCT{ STRUCT{ U8, U16 }, U8 }.
 // Reaching the second field requires skipping the whole nested-struct
-// descriptor span, exercising inline_span over an aggregate.
+// descriptor span, exercising the inline reader over an aggregate.
 void test_enum_inline_nested_payload() {
     mock_mem_reset();
     cs_enum_cache_reset();
@@ -1330,14 +1328,14 @@ void test_enum_inline_option_fixed_aggregate_inner() {
         // disc, flag=0, 3 inner padding bytes, field1 u8=0x77, trailing=0xAB.
         const uint8_t data[] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x77, 0xAB};
         test_walk_t tw = {0};
-        tw_add_path(&tw, 1, field1_u8_path, sizeof(field1_u8_path));
-        tw_add_path(&tw, 2, trailing_u8_path, sizeof(trailing_u8_path));
+        tw_add_path(&tw, 0, field1_u8_path, sizeof(field1_u8_path));
+        tw_add_path(&tw, 1, trailing_u8_path, sizeof(trailing_u8_path));
         assert(
             run_walk_enum(ENUM_STRUCT_POOL, sizeof(ENUM_STRUCT_POOL), 2, data, sizeof(data), &tw) ==
             0);
         assert(tw.resolved_count == 2);
-        expect_resolved(&tw, 1, IDL_KIND_U8, &data[5], 1);
-        expect_resolved(&tw, 2, IDL_KIND_U8, &data[6], 1);
+        expect_resolved(&tw, 0, IDL_KIND_U8, &data[5], 1);
+        expect_resolved(&tw, 1, IDL_KIND_U8, &data[6], 1);
     }
     cs_enum_cache_reset();
     assert(mock_mem_outstanding() == 0);
@@ -1369,14 +1367,14 @@ void test_enum_inline_option_fixed_aggregate_inner() {
     {
         const uint8_t data[] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x77, 0xAB};
         test_walk_t tw = {0};
-        tw_add_path(&tw, 1, field1_u8_path, sizeof(field1_u8_path));
-        tw_add_path(&tw, 2, trailing_u8_path, sizeof(trailing_u8_path));
+        tw_add_path(&tw, 0, field1_u8_path, sizeof(field1_u8_path));
+        tw_add_path(&tw, 1, trailing_u8_path, sizeof(trailing_u8_path));
         assert(
             run_walk_enum(ENUM_STRUCT_POOL, sizeof(ENUM_STRUCT_POOL), 2, data, sizeof(data), &tw) ==
             0);
         assert(tw.resolved_count == 2);
-        expect_resolved(&tw, 1, IDL_KIND_U8, &data[5], 1);
-        expect_resolved(&tw, 2, IDL_KIND_U8, &data[6], 1);
+        expect_resolved(&tw, 0, IDL_KIND_U8, &data[5], 1);
+        expect_resolved(&tw, 1, IDL_KIND_U8, &data[6], 1);
     }
     cs_enum_cache_reset();
     assert(mock_mem_outstanding() == 0);
@@ -1413,14 +1411,14 @@ void test_enum_inline_option_fixed_empty_struct_inner() {
         // disc=1, flag=0, no inner bytes, field1 u8=0x77, trailing=0xAB.
         const uint8_t data[] = {0x01, 0x00, 0x77, 0xAB};
         test_walk_t tw = {0};
-        tw_add_path(&tw, 1, field1_u8_path, sizeof(field1_u8_path));
-        tw_add_path(&tw, 2, trailing_u8_path, sizeof(trailing_u8_path));
+        tw_add_path(&tw, 0, field1_u8_path, sizeof(field1_u8_path));
+        tw_add_path(&tw, 1, trailing_u8_path, sizeof(trailing_u8_path));
         assert(
             run_walk_enum(ENUM_STRUCT_POOL, sizeof(ENUM_STRUCT_POOL), 2, data, sizeof(data), &tw) ==
             0);
         assert(tw.resolved_count == 2);
-        expect_resolved(&tw, 1, IDL_KIND_U8, &data[2], 1);
-        expect_resolved(&tw, 2, IDL_KIND_U8, &data[3], 1);
+        expect_resolved(&tw, 0, IDL_KIND_U8, &data[2], 1);
+        expect_resolved(&tw, 1, IDL_KIND_U8, &data[3], 1);
     }
     cs_enum_cache_reset();
     assert(mock_mem_outstanding() == 0);
@@ -2279,15 +2277,13 @@ void test_array_prefixed_single_zero_width_element() {
     pool_buf[0] = 2;
     memcpy(pool_buf + 1, pool, sizeof(pool));
 
+    // An empty element offers no leaf, and a path naming one is refused before the walk,
+    // so the walk runs here with nothing to match and only the progress guard on trial.
     const uint8_t data[] = {0x01};
-    const uint8_t path0[] = {0x01, 0xFF, 0xFF};
 
     test_walk_t tw = {0};
-    tw_add_path(&tw, 0, path0, sizeof(path0));
     assert(run_walk(pool_buf, sizeof(pool_buf), 1, data, sizeof(data), &tw) == 0);
-    // The element is walked but has no leaf to offer, so the slot stays empty.
     assert(tw.resolved_count == 0);
-    assert(tw.value_count[0] == 0);
 }
 
 void test_error_array_remainder_zero_progress() {
@@ -2328,7 +2324,7 @@ int main() {
     RUN_TEST(test_error_literal_index_under_host_counted_array);
     RUN_TEST(test_error_iterate_all_where_one_value_is_read);
     RUN_TEST(test_array_prefixed_empty_is_absent);
-    RUN_TEST(test_struct_field_out_of_range_is_unreached);
+    RUN_TEST(test_struct_field_out_of_range_refuses);
     RUN_TEST(test_nested_iterate_all);
     RUN_TEST(test_array_remainder);
 
