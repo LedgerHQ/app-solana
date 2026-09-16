@@ -1639,6 +1639,106 @@ static void test_render_account_resolves_trusted_name(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// An address field whose path lands on a longer byte leaf is refused: rendering its first
+// 32 bytes would show an address while the tail stays unseen and signed.
+static void test_render_account_rejects_oversized_leaf(void) {
+    printf("  test_render_account_rejects_oversized_leaf\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Owner", CS_PARAM_TYPE_ACCOUNT);
+
+    uint8_t bytes[64];
+    memset(bytes, 0x42, sizeof(bytes));
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, bytes, sizeof(bytes));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The leaf is the right length but not the public-key type, so it names no address.
+static void test_render_account_rejects_non_pubkey_kind(void) {
+    printf("  test_render_account_rejects_non_pubkey_kind\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Owner", CS_PARAM_TYPE_ACCOUNT);
+
+    uint8_t bytes[32];
+    memset(bytes, 0x42, sizeof(bytes));
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_BYTES_FIXED, bytes, sizeof(bytes));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A cached name sitting on the same bytes does not make a non-pubkey leaf an address: the
+// name is not looked up and the field is refused.
+static void test_render_trusted_name_rejects_non_pubkey_kind(void) {
+    printf("  test_render_trusted_name_rejects_non_pubkey_kind\n");
+    mock_mem_reset();
+    cs_trusted_name_cache_reset();
+    cs_display_renderer_reset();
+
+    uint8_t bytes[32];
+    memset(bytes, 0x42, sizeof(bytes));
+    assert(add_trusted_name(bytes, "CODE", TN_TYPE_TOKEN) == 0);
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
+    template.display_fields[0]
+        .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
+
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_FIXED, bytes, sizeof(bytes));
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    cs_trusted_name_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A public-key leaf must carry exactly 32 bytes.
+static void test_render_account_rejects_short_pubkey(void) {
+    printf("  test_render_account_rejects_short_pubkey\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    cs_instruction_template_t template;
+    init_argument_template(&template, "Owner", CS_PARAM_TYPE_ACCOUNT);
+
+    uint8_t bytes[32];
+    memset(bytes, 0x42, sizeof(bytes));
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, bytes, 31);
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 static void test_render_string_ascii(void) {
     printf("  test_render_string_ascii\n");
     mock_mem_reset();
@@ -3284,6 +3384,10 @@ int main(void) {
     test_render_trusted_name_type_not_allowed();
     test_render_trusted_name_unconstrained_mask();
     test_render_account_resolves_trusted_name();
+    test_render_account_rejects_oversized_leaf();
+    test_render_account_rejects_non_pubkey_kind();
+    test_render_trusted_name_rejects_non_pubkey_kind();
+    test_render_account_rejects_short_pubkey();
     test_render_string_ascii();
     test_render_string_substitutes_undrawable();
     test_render_string_cannot_forge_empty_marker();

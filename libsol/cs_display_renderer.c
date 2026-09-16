@@ -64,10 +64,28 @@ static size_t base58_capacity(size_t byte_count) {
     return (byte_count * 138) / 100 + 2;
 }
 
+// Whether the leaf is a 32-byte public key.
+static bool leaf_is_pubkey(const idl_resolved_leaf_t *leaf) {
+    if (leaf->value == NULL) {
+        PRINTF("leaf_is_pubkey: leaf carries no value\n");
+        return false;
+    }
+    if (leaf->kind != IDL_KIND_PUBKEY_32) {
+        PRINTF("leaf_is_pubkey: kind 0x%02x is not a public key\n", leaf->kind);
+        return false;
+    }
+    if (leaf->value_size != PUBKEY_SIZE) {
+        PRINTF("leaf_is_pubkey: value_size=%u is not 32\n", (unsigned) leaf->value_size);
+        return false;
+    }
+    return true;
+}
+
 // Bytes the trusted name cached for a 32-byte address needs, or 0 when the address has no
 // cached name or the leaf is not an address.
 static size_t trusted_name_capacity(const idl_resolved_leaf_t *leaf) {
-    if (leaf->value == NULL || leaf->value_size < PUBKEY_SIZE) {
+    if (!leaf_is_pubkey(leaf)) {
+        PRINTF("trusted_name_capacity: leaf is no address, no name to size\n");
         return 0;
     }
     const cs_trusted_name_t *entry = cs_trusted_name_cache_find(leaf->value);
@@ -750,7 +768,8 @@ static bool resolve_trusted_name(const idl_resolved_leaf_t *leaf,
                                  uint8_t allowed_types_mask,
                                  char *value_out,
                                  size_t value_out_size) {
-    if (leaf->value_size < PUBKEY_SIZE) {
+    if (!leaf_is_pubkey(leaf)) {
+        PRINTF("resolve_trusted_name: leaf is no address, no name looked up\n");
         return false;
     }
     const cs_trusted_name_t *entry = cs_trusted_name_cache_find(leaf->value);
@@ -777,8 +796,8 @@ static bool resolve_trusted_name(const idl_resolved_leaf_t *leaf,
 
 // ACCOUNT_PATH: full base58 address.
 static int format_account(const idl_resolved_leaf_t *leaf, char *value_out, size_t value_out_size) {
-    if (leaf->value_size < PUBKEY_SIZE) {
-        PRINTF("format_account: value too short (%u < 32)\n", (unsigned) leaf->value_size);
+    if (!leaf_is_pubkey(leaf)) {
+        PRINTF("format_account: leaf is no address\n");
         return -1;
     }
     if (encode_base58(leaf->value, PUBKEY_SIZE, value_out, value_out_size) != 0) {
@@ -795,8 +814,8 @@ static int format_account_short(const idl_resolved_leaf_t *leaf,
                                 size_t value_out_size) {
     char full[BASE58_PUBKEY_LENGTH];
 
-    if (leaf->value_size < PUBKEY_SIZE) {
-        PRINTF("format_account_short: value too short (%u < 32)\n", (unsigned) leaf->value_size);
+    if (!leaf_is_pubkey(leaf)) {
+        PRINTF("format_account_short: leaf is no address\n");
         return -1;
     }
     if (encode_base58(leaf->value, PUBKEY_SIZE, full, sizeof(full)) != 0) {
@@ -823,8 +842,8 @@ static int format_trusted_name(const idl_resolved_leaf_t *leaf,
                                const cs_format_trusted_name_t *format,
                                char *value_out,
                                size_t value_out_size) {
-    if (leaf->value_size < PUBKEY_SIZE) {
-        PRINTF("format_trusted_name: value too short (%u < 32)\n", (unsigned) leaf->value_size);
+    if (!leaf_is_pubkey(leaf)) {
+        PRINTF("format_trusted_name: leaf is no address\n");
         return -1;
     }
 
