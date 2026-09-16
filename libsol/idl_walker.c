@@ -27,6 +27,8 @@
 // Fixed-size table sentinels (see compute_fixed_sizes).
 #define FS_UNKNOWN  (SIZE_MAX)
 #define FS_VARIABLE (SIZE_MAX - 1)
+// Largest size that stays distinct from both sentinels.
+#define FS_MAX      (SIZE_MAX - 2)
 
 // Width in bytes of a fixed-width numeric/pubkey primitive, or 0 if `kind` is
 // not such a primitive.
@@ -57,6 +59,28 @@ static size_t fixed_primitive_width(uint8_t kind) {
         default:
             return 0;
     }
+}
+
+// Adds `addend` to *total, which must be FS_MAX or less. Returns -1 when the
+// sum would reach the sentinels.
+static int add_fixed_size(size_t *total, size_t addend) {
+    if (addend > FS_MAX - *total) {
+        PRINTF("idl_walker: fixed size sum overflow, %d + %d\n", *total, addend);
+        return -1;
+    }
+    *total += addend;
+    return 0;
+}
+
+// Multiplies *total by `multiplier`. *total must be FS_MAX or less. Returns -1
+// when the product would reach the sentinels.
+static int multiply_fixed_size(size_t *total, size_t multiplier) {
+    if (*total != 0 && multiplier > FS_MAX / *total) {
+        PRINTF("idl_walker: fixed size product overflow, %d * %d\n", *total, multiplier);
+        return -1;
+    }
+    *total *= multiplier;
+    return 0;
 }
 
 // Try to determine the static serialized size of pool entry `idx` from the
@@ -102,7 +126,12 @@ static bool try_static_size(uint8_t idx, const size_t *sizes, size_t *out) {
                     *out = FS_VARIABLE;
                     return true;
                 }
-                total += child_size;
+                if (add_fixed_size(&total, child_size) != 0) {
+                    PRINTF("idl_walker: entry %d struct/tuple size overflow, marking variable\n",
+                           idx);
+                    *out = FS_VARIABLE;
+                    return true;
+                }
             }
             *out = total;
             return true;
@@ -117,7 +146,13 @@ static bool try_static_size(uint8_t idx, const size_t *sizes, size_t *out) {
                 *out = FS_VARIABLE;
                 return true;
             }
-            *out = (size_t) entry->fixed_size * child_size;
+            size_t total = child_size;
+            if (multiply_fixed_size(&total, entry->fixed_size) != 0) {
+                PRINTF("idl_walker: entry %d array size overflow, marking variable\n", idx);
+                *out = FS_VARIABLE;
+                return true;
+            }
+            *out = total;
             return true;
         }
 
@@ -130,7 +165,13 @@ static bool try_static_size(uint8_t idx, const size_t *sizes, size_t *out) {
                 *out = FS_VARIABLE;
                 return true;
             }
-            *out = fixed_primitive_width(entry->flag_kind) + child_size;
+            size_t total = fixed_primitive_width(entry->flag_kind);
+            if (add_fixed_size(&total, child_size) != 0) {
+                PRINTF("idl_walker: entry %d option size overflow, marking variable\n", idx);
+                *out = FS_VARIABLE;
+                return true;
+            }
+            *out = total;
             return true;
         }
 
@@ -154,7 +195,13 @@ static bool try_static_size(uint8_t idx, const size_t *sizes, size_t *out) {
                 *out = FS_VARIABLE;
                 return true;
             }
-            *out = skip_size + inner_size;
+            size_t total = skip_size;
+            if (add_fixed_size(&total, inner_size) != 0) {
+                PRINTF("idl_walker: entry %d hidden size overflow, marking variable\n", idx);
+                *out = FS_VARIABLE;
+                return true;
+            }
+            *out = total;
             return true;
         }
 
@@ -736,13 +783,17 @@ static int inline_static_data_size(walk_ctx_t *walk,
             }
             size_t node_size;
             if (top->kind == IDL_KIND_ARRAY_FIXED) {
-                if (top->acc != 0 && top->multiplier > SIZE_MAX / top->acc) {
+                node_size = top->acc;
+                if (multiply_fixed_size(&node_size, top->multiplier) != 0) {
                     PRINTF("idl_walker: inline ARRAY_FIXED size overflow\n");
                     return -1;
                 }
-                node_size = top->multiplier * top->acc;
             } else if (top->kind == IDL_KIND_OPTION_FIXED) {
-                node_size = top->own + top->acc;
+                node_size = top->own;
+                if (add_fixed_size(&node_size, top->acc) != 0) {
+                    PRINTF("idl_walker: inline OPTION_FIXED size overflow\n");
+                    return -1;
+                }
             } else {
                 // virtual root, STRUCT, TUPLE, OPTION_ZEROABLE, HIDDEN_*
                 node_size = top->acc;
@@ -752,7 +803,10 @@ static int inline_static_data_size(walk_ctx_t *walk,
                 *out = node_size;
                 return 0;
             }
-            walk->size_stack[depth - 1].acc += node_size;
+            if (add_fixed_size(&walk->size_stack[depth - 1].acc, node_size) != 0) {
+                PRINTF("idl_walker: inline aggregate size overflow\n");
+                return -1;
+            }
             walk->size_stack[depth - 1].children_left--;
             continue;
         }
@@ -794,12 +848,19 @@ static int inline_static_data_size(walk_ctx_t *walk,
         // including an empty STRUCT/TUPLE (child_count 0), whose data footprint
         // is zero and must not be read as a fixed-size header field.
         if (primitive_width != 0) {
-            top->acc += primitive_width;
+            if (add_fixed_size(&top->acc, primitive_width) != 0) {
+                PRINTF("idl_walker: inline primitive size overflow\n");
+                return -1;
+            }
             top->children_left--;
             continue;
         }
         if (kind == IDL_KIND_BYTES_FIXED || kind == IDL_KIND_STRING_FIXED) {
-            top->acc += ((size_t) header_start[1] << 8) | (size_t) header_start[2];
+            if (add_fixed_size(&top->acc,
+                               ((size_t) header_start[1] << 8) | (size_t) header_start[2]) != 0) {
+                PRINTF("idl_walker: inline fixed-length leaf size overflow\n");
+                return -1;
+            }
             top->children_left--;
             continue;
         }

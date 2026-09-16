@@ -1489,6 +1489,58 @@ void test_enum_inline_option_fixed_skip_past_end() {
     assert(mock_mem_outstanding() == 0);
 }
 
+// An inline OPTION_FIXED whose inner members sum past the size_t range must not
+// wrap into a small skip. Sixteen members of 2^60 bytes are exactly 2^64.
+void test_enum_inline_option_fixed_size_overflow() {
+    // STRUCT{ OPTION_FIXED(flag U8, STRUCT{ 16 x ARRAY_FIXED(32768)^4 of U8 }) }
+    const uint8_t array_chain[] = {
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        IDL_KIND_U8,
+    };
+    uint8_t inline_desc[6 + 16 * sizeof(array_chain)];
+    size_t n = 0;
+    inline_desc[n++] = IDL_KIND_STRUCT;
+    inline_desc[n++] = 0x01;
+    inline_desc[n++] = IDL_KIND_OPTION_FIXED;
+    inline_desc[n++] = IDL_KIND_U8;
+    inline_desc[n++] = IDL_KIND_STRUCT;
+    inline_desc[n++] = 0x10;
+    for (size_t i = 0; i < 16; i++) {
+        memcpy(inline_desc + n, array_chain, sizeof(array_chain));
+        n += sizeof(array_chain);
+    }
+    assert(n == sizeof(inline_desc));
+
+    mock_mem_reset();
+    cs_enum_cache_reset();
+    assert(cs_enum_cache_add(TEST_PROGRAM_ID,
+                             ENUM_ID,
+                             sizeof(ENUM_ID),
+                             1,
+                             "Beta",
+                             strlen("Beta"),
+                             CS_VARIANT_PAYLOAD_INLINE,
+                             inline_desc,
+                             sizeof(inline_desc)) == 0);
+    const uint8_t data[] = {0x01, 0x00, 0xAB};
+    test_walk_t tw = {0};
+    assert(run_walk_enum(ENUM_STRUCT_POOL, sizeof(ENUM_STRUCT_POOL), 2, data, sizeof(data), &tw) ==
+           -1);
+    cs_enum_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 // An INLINE payload whose fields overrun the instruction data returns -1.
 void test_enum_inline_payload_overruns_data() {
     mock_mem_reset();
@@ -1881,6 +1933,96 @@ void test_option_fixed_forward_reference() {
     assert(tw.resolved_count == 0);
 }
 
+// A chain of ARRAY_FIXED counts whose product passes the size_t range must not
+// wrap into a small skip. 32768^4 * 16 is exactly 2^64.
+void test_option_fixed_array_size_overflow() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        0,  // 1
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        1,  // 2
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        2,  // 3
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        3,  // 4
+        IDL_KIND_ARRAY_FIXED,
+        0x00,
+        0x10,
+        4,  // 5
+        IDL_KIND_OPTION_FIXED,
+        IDL_KIND_U8,
+        5,  // 6
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 7;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x00};
+    test_walk_t tw = {0};
+    assert(run_walk(pool_buf, sizeof(pool_buf), 6, data, sizeof(data), &tw) == -1);
+}
+
+// A STRUCT whose children sum past the size_t range must not wrap into a small
+// skip. Sixteen members of 2^60 bytes are exactly 2^64.
+void test_option_fixed_struct_size_overflow() {
+    const uint8_t pool[] = {
+        IDL_KIND_U8,  // 0
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        0,  // 1
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        1,  // 2
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        2,  // 3
+        IDL_KIND_ARRAY_FIXED,
+        0x80,
+        0x00,
+        3,  // 4
+        IDL_KIND_STRUCT,
+        0x10,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,  // 5
+        IDL_KIND_OPTION_FIXED,
+        IDL_KIND_U8,
+        5,  // 6
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 7;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x00};
+    test_walk_t tw = {0};
+    assert(run_walk(pool_buf, sizeof(pool_buf), 6, data, sizeof(data), &tw) == -1);
+}
+
 void test_option_zeroable_empty_sentinel() {
     const uint8_t pool[] = {
         IDL_KIND_U8,  // 0
@@ -2207,6 +2349,8 @@ int main() {
     RUN_TEST(test_option_fixed_struct_variable_child_fails);
     RUN_TEST(test_option_fixed_array_variable_child_fails);
     RUN_TEST(test_option_fixed_hidden_variable_child_fails);
+    RUN_TEST(test_option_fixed_array_size_overflow);
+    RUN_TEST(test_option_fixed_struct_size_overflow);
     RUN_TEST(test_option_zeroable_empty_sentinel);
     RUN_TEST(test_option_zeroable_sentinel_longer_than_data);
 
@@ -2251,6 +2395,7 @@ int main() {
     RUN_TEST(test_enum_inline_option_fixed_empty_struct_inner);
     RUN_TEST(test_enum_inline_option_fixed_variable_inner_rejected);
     RUN_TEST(test_enum_inline_option_fixed_skip_past_end);
+    RUN_TEST(test_enum_inline_option_fixed_size_overflow);
     RUN_TEST(test_enum_inline_payload_overruns_data);
     RUN_TEST(test_enum_u64_discriminator_inline_payload);
 
