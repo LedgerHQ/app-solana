@@ -1093,6 +1093,30 @@ static void test_reset_scope_discriminator_admits(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// An empty prefix in the list admits every instruction of the scoped program. The entry
+// carries a NULL data pointer, which the compare must not hand to memcmp.
+static void test_reset_scope_empty_discriminator_admits(void) {
+    printf("  test_reset_scope_empty_discriminator_admits\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_wrap_chain(&create, &transfer, &wrap);
+    uint8_t other_prefix[2] = {0xEE, 0xFF};
+    cs_reset_discriminator_t discriminators[2] = {
+        {other_prefix, sizeof(other_prefix)},
+        {NULL, 0},
+    };
+    item_set_last_reset_scope(&create, PROGRAM_TOKEN, discriminators, 2);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[2] == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // The consumer's instruction data starts with none of the scoped prefixes.
 static void test_reset_scope_discriminator_mismatch_refused(void) {
     printf("  test_reset_scope_discriminator_mismatch_refused\n");
@@ -4153,6 +4177,7 @@ int main(void) {
     test_reset_scope_program_mismatch_refused();
     test_reset_scope_program_only_admits();
     test_reset_scope_discriminator_admits();
+    test_reset_scope_empty_discriminator_admits();
     test_reset_scope_discriminator_mismatch_refused();
     test_reset_scope_does_not_vouch_for_a_foreign_survivor();
     test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor();

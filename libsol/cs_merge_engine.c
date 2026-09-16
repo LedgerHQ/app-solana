@@ -1206,6 +1206,11 @@ static bool reset_scope_admits(const cs_reset_scope_t *scope,
     // Otherwise the consumer's data has to begin with one of the listed prefixes; the
     // list is alternatives, so the first match settles it.
     for (size_t d = 0; d < scope->discriminator_count; d++) {
+        // An empty prefix matches every instruction, and keeps NULL out of memcmp.
+        if (scope->discriminators[d].size == 0) {
+            PRINTF("reset_scope_admits: empty discriminator %d matches\n", (int) d);
+            return true;
+        }
         if (consumer->instruction_data_size >= scope->discriminators[d].size &&
             memcmp(consumer->instruction_data,
                    scope->discriminators[d].data,
