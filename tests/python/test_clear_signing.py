@@ -652,6 +652,24 @@ def test_token_account_state_challenge_consumed(backend):
     assert exc_info.value.status == ErrorType.INVALID_TOKEN_ACCOUNT_STATE
 
 
+def test_token_account_state_challenge_rolled_on_session_reset(backend):
+    sol = SolanaClient(backend)
+    _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
+    challenge = sol.get_challenge()
+    _wipe_session(sol)
+
+    _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_token_account_state(
+            challenge=challenge,
+            account_address=b'\x11' * 32,
+            mint=b'\x22' * 32,
+            owner=b'\x33' * 32,
+            pre_balance=0,
+        )
+    assert exc_info.value.status == ErrorType.INVALID_TOKEN_ACCOUNT_STATE
+
+
 # ── ALT_RESOLUTION ───────────────────────────────────────────────────────────
 
 def test_alt_resolution_valid(backend):

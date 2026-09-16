@@ -146,12 +146,15 @@ Coding patterns described here are more important than uniformity cross applicat
 
 ### Commenting
 
-- Every comment is one of two kinds, and each has exactly one place:
+YOU WRITE TOO MANY COMMENTS AND YOUR COMMENTS ARE TOO DETAILED
+
+- The default number of comment in a snippet is ZERO, A comment is an EXCEPTION and its content shall stay the BARE MINIMUM
+- A comment that can become false when code elsewhere changes MUST NOT EXIST
+- If a comment is strictly necessary, it can be only one of two kind:
   * ABOVE a function: WHAT it does. Example : "parses a header to ensure no value is duplicate"
   * INSIDE a function: WHY the code is as is and HOW it achieves the goal, placed at the call, line or branch it explains. Example : "loop over inputs and compare with stored descriptors to find the match"
 - Comments are concise and straight to the point using direct syntax. One line is almost always enough.
 - You are FORBIDDEN from putting HOW or WHY in a function header. A header that explains mechanism is misplaced content: move it down to the code it describes. Collecting the body's reasoning into one block above the function is FORBIDDEN.
-- Length follows content; never pick a length first. A helper whose name nearly says it needs one line. A real contract or a genuine subtlety needs two or three. If a comment reads as an essay, split it and move the parts to the code they belong to.
 - Say only what a reader cannot get from the names. "Whether X is valid" above `is_x_valid()` is noise; "Returns -1 when the host omitted the descriptor" is not.
 - Never narrate the work, refer to the conversation, or describe how the code used to be. Comments are permanent and must read true years later, so a fix warrants no comment about the fix: purge the old comment first, then decide independently whether one is needed.
 
@@ -210,6 +213,7 @@ This includes but is not limited to:
 
 ## Review
 A review request means the tests already passed, do NOT run them unless absolutely certain something is wrong
+When reviewing, stay aware of comments hygiene
 
 ## Audit
 

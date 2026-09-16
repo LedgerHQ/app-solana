@@ -11,11 +11,14 @@
 #include "idl_pool.h"
 #include "apdu.h"
 #include "app_mem_utils.h"
+#include "handle_get_challenge.h"
 
 static cs_transaction_t *G_cs_transaction;
 
 void cs_session_reset(void) {
+    PRINTF("cs_session_reset: dropping session and rolling the challenge\n");
     cs_transaction_reset();
+    roll_challenge();
     G_cs_session_state = CS_SESSION_IDLE;
 }
 
