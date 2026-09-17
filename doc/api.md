@@ -7,6 +7,8 @@
   FINALIZE GENERIC CLEAR SIGNING, PROMPT UI DISPLAY) and its descriptor commands
   (PROVIDE INSTRUCTION INFO / INSTRUCTION SUBSTRUCTURE / ENUM VARIANT /
   TOKEN ACCOUNT STATE / ALT RESOLUTION / TRUSTED NAME)
+- Add the "Full instruction display" setting, which turns off the merge engine's collapse
+  and hide stages. GET APP CONFIGURATION does not report it.
 
 ## 1.4.0
 
@@ -578,6 +580,12 @@ every instruction whose template carries an `ACCOUNT_SCHEMA`: the account count 
 without the field leaves the account list unconstrained. It finally runs the merge engine and
 preformats the review in RAM. It displays nothing. Requires `STREAMING`, and moves the
 session to `FINALIZED`._
+
+_The merge engine reads the device's "Full instruction display" setting here. When the
+setting is on, the engine skips the collapse and the hide stage, so every instruction the
+user can review keeps a screen of its own and each display field names the accounts its own
+instruction declares. An instruction declaring no `OPERATION_TYPE` reaches no screen either
+way._
 
 ##### Command
 

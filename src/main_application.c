@@ -227,6 +227,7 @@ void nv_app_state_init() {
         storage.settings.tx_check_enable = 0;
         storage.settings.tx_check_opt_in = 0;
 #endif
+        storage.settings.full_instruction_display = FullInstructionDisplayDisabled;
         storage.initialized = 0x01;
         nvm_write((void *) &N_storage, (void *) &storage, sizeof(internalStorage_t));
     }

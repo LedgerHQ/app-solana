@@ -4142,6 +4142,134 @@ static void test_declared_hidden_instruction_covers_nothing(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// ============================================================================
+// Full instruction display
+// ============================================================================
+
+// Build a context that asks for every reviewable instruction on its own screen.
+static void context_init_full_instruction_display(test_context_t *ctx,
+                                                  const uint8_t *device_signer) {
+    context_init(ctx, device_signer);
+    ctx->context.full_instruction_display = true;
+}
+
+// The chain of test_exact_relay_collapses_and_propagates, which keeps both screens.
+static void test_full_display_keeps_an_exact_relay(void) {
+    printf("  test_full_display_keeps_an_exact_relay\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init_full_instruction_display(&ctx, SIGNER_DEVICE);
+
+    test_item_t a;
+    test_item_t b;
+    item_init(&a);
+    item_init(&b);
+    item_add_port(&a, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&a, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&b, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&b, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[2] = {a.result, b.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    // No leg was repointed, so the second instruction still names the account the value
+    // reached it through rather than the source the collapse would have propagated.
+    assert(items[1].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The wrap chain of test_symbolic_junction_collapses, which keeps all three screens.
+static void test_full_display_keeps_a_symbolic_junction(void) {
+    printf("  test_full_display_keeps_a_symbolic_junction\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init_full_instruction_display(&ctx, SIGNER_DEVICE);
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_wrap_chain(&create, &transfer, &wrap);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, &ctx.context, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(survivors[2] == true);
+    // The transfer's output leg names neither the mint the wrap produced nor its token
+    // domain: it is the leg the descriptor declared.
+    assert(items[1].resolved_ports[1].account == ACCT_JUNCTION);
+    assert(items[1].resolved_ports[1].mint == NULL);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The pair of test_hide_created_in_transaction_hides, which keeps both screens.
+static void test_full_display_keeps_a_hidden_instruction(void) {
+    printf("  test_full_display_keeps_a_hidden_instruction\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init_full_instruction_display(&ctx, SIGNER_DEVICE);
+
+    test_item_t creator;
+    test_item_t hidden;
+    item_init(&creator);
+    item_init(&hidden);
+    item_add_creation_port(&creator, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
+    item_add_hide_rule(&hidden, 0, CS_HIDE_CONDITION_CREATED_IN_TRANSACTION, ACCT_JUNCTION);
+
+    cs_instruction_result_t items[2] = {creator.result, hidden.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An instruction declaring no intent has no screen to reach, whatever the user asked to see.
+static void test_full_display_still_drops_an_intent_less_instruction(void) {
+    printf("  test_full_display_still_drops_an_intent_less_instruction\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init_full_instruction_display(&ctx, SIGNER_DEVICE);
+
+    test_item_t empty;
+    item_init(&empty);
+    empty.template.operation_type = NULL;
+    item_clear_ports(&empty);
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&empty.result, 1, &ctx.context, &survivor) == 0);
+    assert(survivor == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The Annotate stage still runs, so a port the descriptor excluded draws nothing.
+static void test_full_display_still_excludes_an_inactive_port(void) {
+    printf("  test_full_display_still_excludes_an_inactive_port\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init_full_instruction_display(&ctx, SIGNER_DEVICE);
+
+    test_item_t item;
+    item_init(&item);
+    item_add_port(&item, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_mint(&item, 0, MINT_Y);
+    // The port is active only for MINT_X, and it resolved to MINT_Y.
+    uint8_t stream[33] = {CS_ACTIVE_WHEN_MINT_PREDICATE};
+    memcpy(&stream[1], MINT_X, 32);
+    item_set_port_active_when(&item, 0, stream, sizeof(stream));
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&item.result, 1, &ctx.context, &survivor) == 0);
+    assert(survivor == true);
+    assert(item.result.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
+    assert(cs_port_is_active(&item.result.resolved_ports[0]) == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
 int main(void) {
     printf("cs_merge_engine_test\n");
     test_no_ports_all_survive();
@@ -4287,6 +4415,12 @@ int main(void) {
     test_declared_hidden_instruction_still_stops_the_scan();
     test_declared_hidden_instruction_reset_still_admits();
     test_declared_hidden_instruction_covers_nothing();
+
+    test_full_display_keeps_an_exact_relay();
+    test_full_display_keeps_a_symbolic_junction();
+    test_full_display_keeps_a_hidden_instruction();
+    test_full_display_still_drops_an_intent_less_instruction();
+    test_full_display_still_excludes_an_inactive_port();
     printf("  All passed!\n");
     return 0;
 }

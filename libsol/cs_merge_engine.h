@@ -37,6 +37,11 @@
 // the guards above. A pinned instruction is never dropped this way, since its empty port list
 // records what went unread rather than what does not happen.
 //
+// Under full instruction display the collapse and the hide stage do not run, so every
+// instruction the user can review reaches a screen of its own with its own endpoints. Annotate
+// still runs, since a port the descriptor excluded describes no movement whatever the user asked
+// to see, and intent-less instructions are still dropped, since they declare no intent to draw.
+//
 // Output is a caller-provided bool array: survivors[i] == true means
 // walked_instructions[i] should be rendered.
 
@@ -165,8 +170,9 @@ typedef struct cs_owner_binding_s {
     const uint8_t *owner;
 } cs_owner_binding_t;
 
-// Facts about the transaction as a whole, which no single instruction result carries.
-// Read by the Annotate and Hide stages to evaluate the shared condition vocabulary.
+// What one merge run needs besides the instruction results: the transaction-wide facts the
+// Annotate and Hide stages evaluate their shared condition vocabulary against, and the display
+// option the user set on the device.
 typedef struct cs_merge_context_s {
     const MessageHeader *header;  // signer set and account keys
     // The device user's own signing key, derived from the session derivation path. isSigner
@@ -175,6 +181,9 @@ typedef struct cs_merge_context_s {
     const uint8_t *device_signer;
     const cs_owner_binding_t *owner_bindings;
     size_t owner_binding_count;
+    // The user asked for every reviewable instruction on its own screen, so the collapse and
+    // the hide stage are skipped.
+    bool full_instruction_display;
 } cs_merge_context_t;
 
 // Whether a port contributes a leg and a screen line, which only an ACTIVE port does.

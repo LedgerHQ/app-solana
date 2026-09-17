@@ -107,6 +107,11 @@ enum DisplayMode {
     DisplayModeExpert = 1,
 };
 
+enum FullInstructionDisplay {
+    FullInstructionDisplayDisabled = 0,
+    FullInstructionDisplayEnabled = 1,
+};
+
 typedef struct AppSettings {
     uint8_t allow_blind_sign;
     uint8_t pubkey_display;
@@ -115,6 +120,7 @@ typedef struct AppSettings {
     uint8_t tx_check_enable;
     uint8_t tx_check_opt_in;
 #endif
+    uint8_t full_instruction_display;
 } AppSettings;
 
 typedef struct internalStorage_t {

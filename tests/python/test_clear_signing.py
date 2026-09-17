@@ -2854,6 +2854,69 @@ def test_cs_symbolic_junction_collapse_rejected(backend, sol, scenario_navigator
     _wipe_session(sol)
 
 
+# ── Full instruction display ──────────────────────────────────────────────────
+#
+# The setting turns off the two stages that take instructions out of the review.
+# Each test below is the same fixture as the test it mirrors, with the setting on.
+
+
+def test_cs_full_instruction_display_shows_the_whole_chain(backend, sol, scenario_navigator,
+                                                           navigation_helper, root_pytest_dir):
+    """The fixture of test_cs_symbolic_junction_collapses, which folds the wrap into the
+    transfer and reviews two instructions. With full instruction display the collapse does
+    not run, so all three reach a screen and the transfer names the junction it pays rather
+    than the token the wrap produced."""
+    navigation_helper.enable_full_instruction_display()
+
+    _begin_session(sol, _craft_chain_message(sol))
+    _provide_chain(sol, reset=_build_account_reset(account_index=CHAIN_SLOT_JUNCTION,
+                                                  require_zero=False))
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_full_instruction_display_shows_a_hidden_instruction(backend, sol, scenario_navigator,
+                                                                navigation_helper,
+                                                                root_pytest_dir):
+    """The fixture of test_cs_hide_rule_hides_instruction, where the only instruction is
+    hidden and PROMPT UI DISPLAY reports CLEAR_SIGNING_INCOMPLETE. With full instruction
+    display the hide stage does not run, so the instruction keeps its screen and the review
+    goes through."""
+    navigation_helper.enable_full_instruction_display()
+
+    message = _craft_single_instruction_message(sol,
+                                                BRIDGE_PROGRAM_ID,
+                                                _bridge_instruction_data(1000, 5_000_000))
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    hide_rule = _build_hide_rule(target_account_index=0)
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)])
+
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
 @pytest.mark.parametrize("constant_width", [3, 5, 16])
 def test_cs_amount_constant_odd_width_rejected(backend, sol, constant_width):
     """An AMOUNT_VALUE CONSTANT carries no kind of its own, so its byte count is the

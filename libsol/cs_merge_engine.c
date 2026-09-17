@@ -3160,30 +3160,46 @@ static int merge_engine_run_inner(cs_instruction_result_t *walked_instructions,
                                   const guarded_account_list_t *guarded_accounts,
                                   const cs_merge_context_t *context,
                                   bool *survivors) {
+    // A run given no transaction facts asks for no display option either.
+    bool full_instruction_display = (context != NULL) && context->full_instruction_display;
+    PRINTF("merge_engine_run_inner: full_instruction_display=%d\n", full_instruction_display);
+
     // Annotate first: excluding a port changes the balances the next pass reads and the
-    // junctions the scan meets, so it has to settle the port set before either runs.
+    // junctions the scan meets, so it has to settle the port set before either runs. It runs
+    // under full instruction display too: a port the descriptor excluded moves nothing
+    // whatever the user asked to see.
     if (annotate_ports(walked_instructions, count, context) != 0) {
         PRINTF("merge_engine_run_inner: port annotation failed\n");
         return -1;
     }
-    // The order of the next two is forced. Balances have to settle before the scan, because
-    // whether a leg reads as a number decides which rule its junction takes; the safe-account
-    // set has to exist before the first guard runs.
-    resolve_balance_amounts(walked_instructions, count, scratch);
-    build_safe_accounts(walked_instructions, count, scratch);
-    run_merge_scan(walked_instructions, count, scratch, guarded_accounts);
+    if (full_instruction_display) {
+        // The balance pass and the safe-account set serve the scan alone, so they go with it.
+        PRINTF("merge_engine_run_inner: full instruction display, no collapse\n");
+    } else {
+        // The order of the next two is forced. Balances have to settle before the scan, because
+        // whether a leg reads as a number decides which rule its junction takes; the
+        // safe-account set has to exist before the first guard runs.
+        resolve_balance_amounts(walked_instructions, count, scratch);
+        build_safe_accounts(walked_instructions, count, scratch);
+        run_merge_scan(walked_instructions, count, scratch, guarded_accounts);
+    }
 
     // Intent-less instructions drop out here and not before the scan, so the passes above
-    // still read their writable accounts and their ACCOUNT_RESETs.
+    // still read their writable accounts and their ACCOUNT_RESETs. They drop out under full
+    // instruction display as well: an instruction declaring no intent has no screen to reach.
     for (size_t i = 0; i < count; i++) {
         survivors[i] = !scratch->states[i].consumed &&
                        !instruction_is_intent_less(&walked_instructions[i]);
         PRINTF("merge_engine_run_inner: instruction %d survives=%d\n", (int) i, survivors[i]);
     }
 
-    // Hide last, over survivors only: a HIDE_RULE reasons about the post-merge account set,
-    // and a merged-away instruction has no screen to remove.
-    apply_hide_rules(walked_instructions, count, context, scratch, survivors);
+    if (full_instruction_display) {
+        PRINTF("merge_engine_run_inner: full instruction display, no hide\n");
+    } else {
+        // Hide last, over survivors only: a HIDE_RULE reasons about the post-merge account set,
+        // and a merged-away instruction has no screen to remove.
+        apply_hide_rules(walked_instructions, count, context, scratch, survivors);
+    }
     return 0;
 }
 

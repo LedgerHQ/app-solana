@@ -8,6 +8,9 @@ from ragger.backend import BackendInterface
 REFUSAL_SCREEN_TICKS = 30
 # The application names the refused item, transactions and offchain messages share this flow
 REFUSAL_SCREEN_TEXT = "(Transaction|Message) rejected"
+# Switches the settings menu shows on a Nano, one per page. Transaction Check is not one of
+# them, the application builds it for wallet screens only.
+NANO_SETTINGS_SWITCHES = 4
 
 class NavigationHelper:
     def __init__(self, backend: BackendInterface, navigator: Navigator, scenario_navigator: NavigateWithScenario, test_name: str, root_pytest_dir: str):
@@ -148,8 +151,8 @@ class NavigationHelper:
         seq += [NavInsID.RIGHT_CLICK] * (n - 1)
         # enable
         seq += [NavInsID.BOTH_CLICK]
-        # go back to "back" screen
-        seq += [NavInsID.RIGHT_CLICK] * (4 - n)
+        # go back to "back" screen, which comes after the last switch
+        seq += [NavInsID.RIGHT_CLICK] * (NANO_SETTINGS_SWITCHES + 1 - n)
         # back to main menu
         seq += [NavInsID.BOTH_CLICK]
         # back to dashboard
@@ -209,9 +212,15 @@ class NavigationHelper:
                                              nav,
                                              screen_change_before_first_instruction=False)
 
-    def enable_transaction_check(self, has_opt_in_modal: bool = True, suffix: str = ""):
+    def enable_full_instruction_display(self, suffix: str = ""):
         if self._backend.firmware.is_nano:
-            raise NotImplementedError("Transaction Check setting is not available on Nano devices")
+            nav = self._enable_nano_option_n(4)
+        elif self._backend.firmware is Firmware.STAX:
+            # Stax fits three switches per page, so this one opens page 2
+            nav = [NavInsID.USE_CASE_HOME_SETTINGS,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavIns(NavInsID.TOUCH, (348,132)),
+                   NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
         else:
             if self._backend.firmware is Firmware.APEX_P:
                 coordinates = (263,193)
@@ -219,16 +228,42 @@ class NavigationHelper:
                 coordinates = (348,251)
             nav = [NavInsID.USE_CASE_HOME_SETTINGS,
                    NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavIns(NavInsID.TOUCH, coordinates),
+                   NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
+        self._navigator.navigate_and_compare(self._root_pytest_dir,
+                                             self._test_name + "_enable_fid" + suffix,
+                                             nav,
+                                             screen_change_before_first_instruction=False)
+
+    def enable_transaction_check(self, has_opt_in_modal: bool = True, suffix: str = ""):
+        if self._backend.firmware.is_nano:
+            raise NotImplementedError("Transaction Check setting is not available on Nano devices")
+
+        if self._backend.firmware is Firmware.STAX:
+            # Stax fits three switches per page, so Transaction Check shares page 2, below
+            # the two-line row of the full instruction display switch
+            nav = [NavInsID.USE_CASE_HOME_SETTINGS,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavIns(NavInsID.TOUCH, (348,382))]
+        else:
+            # Two switches per page push Transaction Check onto page 3
+            if self._backend.firmware is Firmware.APEX_P:
+                coordinates = (262,98)
+            else:
+                coordinates = (250,150)
+            nav = [NavInsID.USE_CASE_HOME_SETTINGS,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
                    NavIns(NavInsID.TOUCH, coordinates)]
 
-            if has_opt_in_modal:
-                # Opt-in consent screen appears on first toggle —
-                # tap "Yes, enable" then dismiss the success status
-                nav += [NavInsID.USE_CASE_CHOICE_CONFIRM,
-                        NavInsID.USE_CASE_STATUS_DISMISS]
+        if has_opt_in_modal:
+            # Opt-in consent screen appears on first toggle —
+            # tap "Yes, enable" then dismiss the success status
+            nav += [NavInsID.USE_CASE_CHOICE_CONFIRM,
+                    NavInsID.USE_CASE_STATUS_DISMISS]
 
-            # Exit settings
-            nav += [NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
+        # Exit settings
+        nav += [NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
 
         self._navigator.navigate_and_compare(self._root_pytest_dir,
                                              self._test_name + "_enable_tc" + suffix,

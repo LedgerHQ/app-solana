@@ -1534,10 +1534,14 @@ static uint16_t finalize_cs_run(const cs_transaction_t *cs_tx,
         PRINTF("finalize cs: device signer derivation failed\n");
         return ApduReplySolanaInvalidGenericPreview;
     }
-    cs_merge_context_t context = {.header = &header,
-                                  .device_signer = device_signer.data,
-                                  .owner_bindings = owner_map->bindings,
-                                  .owner_binding_count = owner_map->count};
+    cs_merge_context_t context = {
+        .header = &header,
+        .device_signer = device_signer.data,
+        .owner_bindings = owner_map->bindings,
+        .owner_binding_count = owner_map->count,
+        .full_instruction_display = (N_storage.settings.full_instruction_display ==
+                                     FullInstructionDisplayEnabled)};
+    PRINTF("finalize cs: full_instruction_display=%d\n", context.full_instruction_display);
     if (cs_merge_engine_run(walked_instructions, walked_instructions_count, &context, survivors) !=
         0) {
         PRINTF("finalize cs: merge engine failed\n");

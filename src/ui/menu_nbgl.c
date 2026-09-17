@@ -44,6 +44,7 @@ enum {
     BLIND_SIGNING_IDX = 0,
     PUBLIC_KEY_LENGTH_IDX,
     DISPLAY_MODE_IDX,
+    FULL_INSTRUCTION_DISPLAY_IDX,
 #ifdef HAVE_TRANSACTION_CHECKS
     TRANSACTION_CHECKS_IDX,
 #endif
@@ -55,6 +56,7 @@ enum {
     BLIND_SIGNING_TOKEN = FIRST_USER_TOKEN,
     PUBLIC_KEY_LENGTH_TOKEN,
     DISPLAY_MODE_TOKEN,
+    FULL_INSTRUCTION_DISPLAY_TOKEN,
 #ifdef HAVE_TRANSACTION_CHECKS
     TRANSACTION_CHECKS_TOKEN,
 #endif
@@ -100,6 +102,15 @@ static void settings_controls_callback(int token, uint8_t index, int page) {
             new_setting = (G_switches[DISPLAY_MODE_IDX].initState != ON_STATE);
             G_switches[DISPLAY_MODE_IDX].initState = (nbgl_state_t) new_setting;
             nvm_write((void *) &N_storage.settings.display_mode, &new_setting, sizeof(new_setting));
+            break;
+        case FULL_INSTRUCTION_DISPLAY_TOKEN:
+            // Write in NVM the opposite of what the current toggle is
+            new_setting = (G_switches[FULL_INSTRUCTION_DISPLAY_IDX].initState != ON_STATE);
+            G_switches[FULL_INSTRUCTION_DISPLAY_IDX].initState = (nbgl_state_t) new_setting;
+            nvm_write((void *) &N_storage.settings.full_instruction_display,
+                      &new_setting,
+                      sizeof(new_setting));
+            PRINTF("Toggling full instruction display to %d\n", new_setting);
             break;
 #ifdef HAVE_TRANSACTION_CHECKS
         case TRANSACTION_CHECKS_TOKEN:
@@ -159,6 +170,24 @@ static void ui_main_menu(uint8_t page) {
         G_switches[DISPLAY_MODE_IDX].initState = OFF_STATE;
     } else {
         G_switches[DISPLAY_MODE_IDX].initState = ON_STATE;
+    }
+
+#ifdef SCREEN_SIZE_WALLET
+    G_switches[FULL_INSTRUCTION_DISPLAY_IDX].text = "Full instruction display";
+    G_switches[FULL_INSTRUCTION_DISPLAY_IDX].subText = "Show every instruction separately";
+#else
+    // The wallet strings overflow a Nano page, which then renders empty
+    G_switches[FULL_INSTRUCTION_DISPLAY_IDX].text = "Full instructions";
+    G_switches[FULL_INSTRUCTION_DISPLAY_IDX].subText = "Show all instructions";
+#endif
+    G_switches[FULL_INSTRUCTION_DISPLAY_IDX].token = FULL_INSTRUCTION_DISPLAY_TOKEN;
+#ifdef HAVE_PIEZO_SOUND
+    G_switches[FULL_INSTRUCTION_DISPLAY_IDX].tuneId = TUNE_TAP_CASUAL;
+#endif
+    if (N_storage.settings.full_instruction_display == FullInstructionDisplayDisabled) {
+        G_switches[FULL_INSTRUCTION_DISPLAY_IDX].initState = OFF_STATE;
+    } else {
+        G_switches[FULL_INSTRUCTION_DISPLAY_IDX].initState = ON_STATE;
     }
 
 #ifdef HAVE_TRANSACTION_CHECKS
