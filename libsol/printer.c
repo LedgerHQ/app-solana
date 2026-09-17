@@ -8,11 +8,12 @@
 // max amount is max uint64 scaled down: "18446744073.709551615"
 #define AMOUNT_MAX_SIZE 22
 
-int print_token_amount(uint64_t amount,
-                       const char *const asset,
-                       uint8_t decimals,
-                       char *out,
-                       const size_t out_length) {
+static int print_token_amount_internal(uint64_t amount,
+                                       const char *const asset,
+                                       uint8_t decimals,
+                                       char *out,
+                                       const size_t out_length) {
+    // The guard keeps the cast below value preserving
     BAIL_IF(out_length > INT_MAX);
     uint64_t dVal = amount;
     const int outlen = (int) out_length;
@@ -62,11 +63,25 @@ int print_token_amount(uint64_t amount,
     return 0;
 }
 
-int print_signed_token_amount(int64_t amount,
-                              const char *const asset,
-                              uint8_t decimals,
-                              char *out,
-                              size_t out_length) {
+int print_token_amount(uint64_t amount,
+                       const char *const asset,
+                       uint8_t decimals,
+                       char *out,
+                       const size_t out_length) {
+    int status = print_token_amount_internal(amount, asset, decimals, out, out_length);
+    // The digits are written before the overflow is found, so the output holds no terminator
+    if (status != 0 && out_length > 0) {
+        PRINTF("Erasing the partially printed token amount\n");
+        memset(out, 0, out_length);
+    }
+    return status;
+}
+
+static int print_signed_token_amount_internal(int64_t amount,
+                                              const char *const asset,
+                                              uint8_t decimals,
+                                              char *out,
+                                              size_t out_length) {
     BAIL_IF(out_length < 1);
     uint64_t magnitude = (uint64_t) amount;
     if (amount < 0) {
@@ -77,7 +92,21 @@ int print_signed_token_amount(int64_t amount,
         out++;
         out_length--;
     }
-    return print_token_amount(magnitude, asset, decimals, out, out_length);
+    return print_token_amount_internal(magnitude, asset, decimals, out, out_length);
+}
+
+int print_signed_token_amount(int64_t amount,
+                              const char *const asset,
+                              uint8_t decimals,
+                              char *out,
+                              size_t out_length) {
+    int status = print_signed_token_amount_internal(amount, asset, decimals, out, out_length);
+    // The sign is written apart from the magnitude, so the whole buffer is erased here
+    if (status != 0 && out_length > 0) {
+        PRINTF("Erasing the partially printed signed token amount\n");
+        memset(out, 0, out_length);
+    }
+    return status;
 }
 
 int print_amount(uint64_t amount, char *out, size_t out_length) {

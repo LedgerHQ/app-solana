@@ -48,6 +48,20 @@ void test_print_token_amount() {
     assert_string_equal(printed, "18446744073709551615 TST");
 }
 
+void test_print_token_amount_failure_terminates() {
+    char printed[26];
+
+    // The scaling zeroes alone fill the buffer, so the overflow is found after every byte is
+    // written
+    memset(printed, 'A', sizeof(printed));
+    assert(print_token_amount(1, "TST", 255, printed, sizeof(printed)) != 0);
+    assert_string_equal(printed, "");
+
+    memset(printed, 'A', sizeof(printed));
+    assert(print_token_amount(UINT64_MAX, "TOO_LONG_SYMBOL", 0, printed, sizeof(printed)) != 0);
+    assert_string_equal(printed, "");
+}
+
 void test_print_signed_token_amount() {
     char printed[26];
 
@@ -72,6 +86,19 @@ void test_print_signed_token_amount() {
     // The sign takes one byte of the buffer: what fits unsigned can overflow signed.
     assert(print_signed_token_amount(INT64_MIN, NULL, 0, printed, 21) == 1);
     assert(print_signed_token_amount(0, NULL, 0, printed, 0) == 1);
+}
+
+void test_print_signed_token_amount_failure_terminates() {
+    char printed[26];
+
+    memset(printed, 'A', sizeof(printed));
+    assert(print_signed_token_amount(-1, NULL, 255, printed, sizeof(printed)) != 0);
+    assert_string_equal(printed, "");
+
+    // The sign is written before the magnitude, so a failure must also erase it
+    memset(printed, 'A', sizeof(printed));
+    assert(print_signed_token_amount(INT64_MIN, NULL, 0, printed, 21) != 0);
+    assert_string_equal(printed, "");
 }
 
 void test_print_sized_string() {
@@ -452,7 +479,9 @@ int main() {
     RUN_TEST(test_encode_base58);
     RUN_TEST(test_print_amount);
     RUN_TEST(test_print_token_amount);
+    RUN_TEST(test_print_token_amount_failure_terminates);
     RUN_TEST(test_print_signed_token_amount);
+    RUN_TEST(test_print_signed_token_amount_failure_terminates);
     RUN_TEST(test_print_sized_string);
     RUN_TEST(test_print_string);
     RUN_TEST(test_print_indexed_title);
