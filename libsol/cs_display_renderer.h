@@ -21,8 +21,9 @@ typedef struct cs_rendered_field_s {
 
 // One instruction group: intent, optional program, and rendered fields.
 typedef struct cs_display_instruction_s {
-    char *intent;
-    char *program;  // NULL for native programs
+    // Borrowed from the matched template, which outlives this output.
+    const char *intent;
+    char *program;  // heap; NULL for native programs
     cs_rendered_field_t *fields;
     size_t field_count;
     size_t field_capacity;

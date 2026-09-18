@@ -306,7 +306,6 @@ void cs_display_renderer_reset(void) {
     PRINTF("cs_display_renderer_reset\n");
     for (size_t i = 0; i < G_cs_display_renderer.instruction_count; i++) {
         cs_display_instruction_t *instruction = &G_cs_display_renderer.instructions[i];
-        APP_MEM_FREE_AND_NULL((void **) &instruction->intent);
         APP_MEM_FREE_AND_NULL((void **) &instruction->program);
         free_rendered_fields(&instruction->fields, instruction->field_count);
     }
@@ -1508,15 +1507,11 @@ static int render_instruction_header(cs_display_instruction_t *display_instructi
                                      const cs_instruction_result_t *instruction) {
     // An instruction with no intent declares no port, or ingest would have refused the
     // descriptor, and the merge engine drops it. One arriving here is a sequencing bug.
-    if (cs_instruction_template_is_hidden(instruction->template)) {
+    if (instruction->template->operation_type == NULL) {
         PRINTF("render_instruction_header: intent-less instruction reached the renderer\n");
         return -1;
     }
-    display_instruction->intent = duplicate_string(instruction->template->operation_type);
-    if (display_instruction->intent == NULL) {
-        PRINTF("render_instruction_header: intent allocation failed\n");
-        return -1;
-    }
+    display_instruction->intent = instruction->template->operation_type;
     PRINTF("render_instruction_header: intent=%s\n", display_instruction->intent);
 
     // Program field: skip for native programs
@@ -1923,26 +1918,138 @@ static int render_run(cs_display_instruction_t *display_instruction,
     return status;
 }
 
-// Render every field of one instruction, in declaration order. Returns 0, -1 on error.
-static int render_instruction_fields(cs_display_instruction_t *display_instruction,
-                                     const cs_instruction_result_t *instruction) {
+// One of the three renderings a field takes.
+typedef enum cs_field_step_kind_e {
+    CS_FIELD_STEP_ABSENT,
+    CS_FIELD_STEP_RUN,
+    CS_FIELD_STEP_SINGLE,
+} cs_field_step_kind_t;
+
+// Classify the step that starts at `field` and report the field index that follows it.
+static cs_field_step_kind_t field_step(const cs_instruction_result_t *instruction,
+                                       size_t field,
+                                       size_t *next_field) {
+    cs_field_step_kind_t kind;
+    if (instruction->resolved[field].value_count == 0) {
+        PRINTF("field_step: field=%u resolved no value\n", (unsigned) field);
+        kind = CS_FIELD_STEP_ABSENT;
+        *next_field = field + 1;
+    } else if (field_iterates(instruction, field)) {
+        kind = CS_FIELD_STEP_RUN;
+        *next_field = iteration_run_end(instruction, field);
+        PRINTF("field_step: field=%u opens a run ending at %u\n",
+               (unsigned) field,
+               (unsigned) *next_field);
+    } else {
+        PRINTF("field_step: field=%u renders one line\n", (unsigned) field);
+        kind = CS_FIELD_STEP_SINGLE;
+        *next_field = field + 1;
+    }
+    return kind;
+}
+
+// Total lines the fields of one instruction render. Returns 0, -1 on an unclassified step.
+static int count_rendered_fields(const cs_instruction_result_t *instruction, size_t *total) {
+    *total = 0;
     size_t field = 0;
     int status = 0;
     while (field < instruction->resolved_count && status == 0) {
-        if (instruction->resolved[field].value_count == 0) {
-            // A path that descends through an absent option, an empty array or a variant the
-            // discriminator did not select reaches no leaf. The transaction says the value is
-            // not there, so the field does not exist here and is left out.
-            PRINTF("render_instruction_fields: field=%u absent, not displayed\n",
-                   (unsigned) field);
-            field++;
-        } else if (field_iterates(instruction, field)) {
-            size_t run_end = iteration_run_end(instruction, field);
-            status = render_run(display_instruction, instruction, field, run_end);
-            field = run_end;
+        size_t next_field = 0;
+        // The same classifier the render walk uses, so the two cannot disagree.
+        switch (field_step(instruction, field, &next_field)) {
+            case CS_FIELD_STEP_ABSENT:
+                break;
+
+            case CS_FIELD_STEP_RUN:
+                for (size_t f = field; f < next_field; f++) {
+                    *total += instruction->resolved[f].value_count;
+                }
+                break;
+
+            case CS_FIELD_STEP_SINGLE:
+                (*total)++;
+                break;
+
+            default:
+                PRINTF("count_rendered_fields: unclassified step at field=%u\n",
+                       (unsigned) field);
+                status = -1;
+                break;
+        }
+        // Held back on failure so the walk cannot restart from the unset index.
+        if (status == 0) {
+            field = next_field;
+        }
+    }
+    PRINTF("count_rendered_fields: status=%i total=%u\n", status, (unsigned) *total);
+    return status;
+}
+
+// Allocate the field array of one instruction. Returns 0, -1 on a second reservation or on
+// allocation failure.
+static int reserve_field_capacity(cs_display_instruction_t *display_instruction, size_t wanted) {
+    int status = 0;
+    if (display_instruction->fields != NULL || display_instruction->field_capacity != 0) {
+        PRINTF("reserve_field_capacity: the instruction already holds a field array\n");
+        status = -1;
+    } else if (wanted == 0) {
+        PRINTF("reserve_field_capacity: the instruction renders no field\n");
+    } else {
+        cs_rendered_field_t *initial = NULL;
+        if (!APP_MEM_CALLOC((void **) &initial, wanted * sizeof(*initial))) {
+            PRINTF("reserve_field_capacity: %u slots failed\n", (unsigned) wanted);
+            status = -1;
         } else {
-            status = render_field(display_instruction, instruction, field, 0, 0, 1);
-            field++;
+            display_instruction->fields = initial;
+            display_instruction->field_capacity = wanted;
+        }
+    }
+    return status;
+}
+
+// Render every field of one instruction, in declaration order. Returns 0, -1 on error.
+static int render_instruction_fields(cs_display_instruction_t *display_instruction,
+                                     const cs_instruction_result_t *instruction) {
+    size_t wanted = 0;
+    if (count_rendered_fields(instruction, &wanted) != 0) {
+        PRINTF("render_instruction_fields: field count failed\n");
+        return -1;
+    }
+    // Counted first so the array comes as one block rather than a series of growth steps.
+    if (reserve_field_capacity(display_instruction, wanted) != 0) {
+        PRINTF("render_instruction_fields: field array reservation failed\n");
+        return -1;
+    }
+    PRINTF("render_instruction_fields: rendering %u field(s)\n",
+           (unsigned) instruction->resolved_count);
+    size_t field = 0;
+    int status = 0;
+    while (field < instruction->resolved_count && status == 0) {
+        size_t next_field = 0;
+        switch (field_step(instruction, field, &next_field)) {
+            case CS_FIELD_STEP_ABSENT:
+                // A path that descends through an absent option, an empty array or a variant
+                // the discriminator did not select reaches no leaf. The transaction says the
+                // value is not there, so the field does not exist here and is left out.
+                break;
+
+            case CS_FIELD_STEP_RUN:
+                status = render_run(display_instruction, instruction, field, next_field);
+                break;
+
+            case CS_FIELD_STEP_SINGLE:
+                status = render_field(display_instruction, instruction, field, 0, 0, 1);
+                break;
+
+            default:
+                PRINTF("render_instruction_fields: unclassified step at field=%u\n",
+                       (unsigned) field);
+                status = -1;
+                break;
+        }
+        // Held back on failure so the log below names the field that failed.
+        if (status == 0) {
+            field = next_field;
         }
     }
     if (status != 0) {

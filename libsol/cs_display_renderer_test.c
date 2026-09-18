@@ -261,12 +261,12 @@ static void test_alloc_failure(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// The intent builds fully, then the field array allocation fails: the run
-// returns -1 keeping the partial instruction, which the session teardown frees.
-static void test_partial_alloc_failure(void) {
-    printf("  test_partial_alloc_failure\n");
-    mock_mem_reset();
-    cs_display_renderer_reset();
+// Every allocation after the instruction array, failed in turn: the run refuses, the partial
+// group it had already built is retained for the session teardown, and the teardown releases
+// it whole. The sweep ends at the budget that lets the render finish, so an allocation added
+// to the render path is covered without a bound to update here.
+static void test_oom_at_each_alloc_site(void) {
+    printf("  test_oom_at_each_alloc_site\n");
     init_dummy_template();
 
     uint8_t value[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};
@@ -275,40 +275,34 @@ static void test_partial_alloc_failure(void) {
     set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
     instr.resolved_count = 1;
 
-    // instruction array(1), intent dup(2) succeed; the 3rd allocation (field
-    // array) fails.
-    mock_mem_fail_after(2);
-    bool survivor = true;
-    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
-    // The intent built before the failure is retained, not self-dropped.
-    assert(cs_display_renderer_flat_count() == 1);
+    // Well past what one single-field instruction takes. Reaching it means the run never
+    // completed, and the sweep would otherwise spin.
+    const int budget_limit = 32;
+    int budget = 1;
+    bool completed = false;
+    while (!completed) {
+        assert(budget < budget_limit);
+        mock_mem_reset();
+        cs_display_renderer_reset();
 
-    // The session teardown releases the partial table with no leak.
-    cs_display_renderer_reset();
-    assert(mock_mem_outstanding() == 0);
-}
+        mock_mem_fail_after(budget);
+        bool survivor = true;
+        completed = (cs_display_renderer_run(&instr, 1, &survivor) == 0);
+        if (!completed) {
+            // The instruction and its intent are in place before any allocation past the
+            // first, so the group is retained rather than self-dropped.
+            assert(cs_display_renderer_flat_count() >= 1);
+        }
 
-// An allocation failure during the intent string: the run fails, the partial
-// instruction is retained for the session teardown.
-static void test_shrink_failure(void) {
-    printf("  test_shrink_failure\n");
-    mock_mem_reset();
-    cs_display_renderer_reset();
-    init_dummy_template();
-
-    uint8_t value[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};
-    RENDER_TEST_RESULT(instr);
-    instr.template = &G_dummy_template;
-    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
-    instr.resolved_count = 1;
-
-    // instruction array(1) succeeds; the 2nd allocation (intent string) fails.
-    mock_mem_fail_after(1);
-    bool survivor = true;
-    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
-
-    cs_display_renderer_reset();
-    assert(mock_mem_outstanding() == 0);
+        // Fault injection off, and the counter left alone, so the teardown cannot fail while
+        // it releases the partial group and a block it keeps still shows.
+        mock_mem_fail_after(-1);
+        cs_display_renderer_reset();
+        assert(mock_mem_outstanding() == 0);
+        budget++;
+    }
+    // More than one allocation, or the sweep only failed the instruction array.
+    assert(budget > 2);
 }
 
 static void test_header_value_with_program_name(void) {
@@ -3338,8 +3332,7 @@ int main(void) {
     test_render_absent_field_is_omitted();
     test_render_empty_input();
     test_alloc_failure();
-    test_partial_alloc_failure();
-    test_shrink_failure();
+    test_oom_at_each_alloc_site();
     test_header_value_with_program_name();
     test_header_value_fallback_to_program_address();
     test_render_mixed_argument_and_account_fields();
