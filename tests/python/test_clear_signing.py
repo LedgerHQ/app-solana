@@ -126,6 +126,7 @@ TOKEN_KIND_NULL = 0x02
 TOKEN_KIND_NATIVE = 0x03
 OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID = 0x00
 OPTIONAL_ACCOUNT_STRATEGY_OMITTED = 0x01
+PARAM_ACCOUNT_TAG_STRATEGY = 0x02
 HIDE_RULE_TAG_VERSION = 0x00
 HIDE_RULE_TAG_SUBSTRUCT_TYPE = 0x01
 HIDE_RULE_TAG_RULE_SET_INDEX = 0x02
@@ -273,6 +274,35 @@ def _build_account_display_field(account_index: int, name: str) -> bytes:
             + format_tlv(DISPLAY_FIELD_TAG_NAME, name)
             + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_RAW)
             + format_tlv(DISPLAY_FIELD_TAG_PARAM, param_raw))
+
+
+def _build_param_account_constant_field(address: bytes, name: str) -> bytes:
+    """A DISPLAY_FIELD with PARAM_ACCOUNT over an address embedded in the descriptor."""
+    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
+                 + format_tlv(ValueTag.PAYLOAD, address))
+    param = (format_tlv(PARAM_TAG_VERSION, 1)
+             + format_tlv(PARAM_TAG_VALUE, value_tlv))
+    return (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
+            + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
+            + format_tlv(DISPLAY_FIELD_TAG_NAME, name)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_ACCOUNT)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
+
+
+def _build_param_account_slot_field(account_index: int, name: str, *,
+                                    optional_account_strategy: int = None) -> bytes:
+    """A DISPLAY_FIELD with PARAM_ACCOUNT naming one slot of the accounts array."""
+    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
+                 + format_tlv(ValueTag.PAYLOAD, bytes([account_index])))
+    param = (format_tlv(PARAM_TAG_VERSION, 1)
+             + format_tlv(PARAM_TAG_VALUE, value_tlv))
+    if optional_account_strategy is not None:
+        param += format_tlv(PARAM_ACCOUNT_TAG_STRATEGY, optional_account_strategy)
+    return (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
+            + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
+            + format_tlv(DISPLAY_FIELD_TAG_NAME, name)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_ACCOUNT)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
 
 
 def _build_constant_display_field(data: bytes, kind: int, name: str) -> bytes:
@@ -1459,23 +1489,28 @@ def _build_native_token_value() -> bytes:
     return format_tlv(TOKEN_VALUE_TAG_KIND, TOKEN_KIND_NATIVE)
 
 
-def _build_value_flow_port(*, account_index: int, amount_path: bytes,
+def _build_value_flow_port(*, account_index, amount_path: bytes,
                            value_kind: int = PORT_VALUE_KIND_NATIVE,
-                           direction: int = PORT_DIRECTION_OUTPUT) -> bytes:
-    """A VALUE_FLOW_PORT: one account candidate, a NUMERIC amount read from an
-    ARGUMENT_PATH leaf, and a native value kind naming lamports."""
+                           direction: int = PORT_DIRECTION_OUTPUT,
+                           optional_account_strategy: int = None) -> bytes:
+    """A VALUE_FLOW_PORT: a NUMERIC amount read from an ARGUMENT_PATH leaf and a native
+    value kind naming lamports. `account_index` is one slot or an ordered candidate list."""
+    candidates = account_index if isinstance(account_index, list) else [account_index]
     amount_value = (format_tlv(AMOUNT_VALUE_TAG_KIND, AMOUNT_KIND_NUMERIC)
                     + format_tlv(AMOUNT_VALUE_TAG_VALUE,
                                  format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
                                  + format_tlv(ValueTag.PAYLOAD, amount_path)))
     payload = (format_tlv(VFP_TAG_VERSION, 1)
                + format_tlv(VFP_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT)
-               + format_tlv(VFP_TAG_DIRECTION, direction)
-               + format_tlv(VFP_TAG_ACCOUNT_INDEX, account_index)
-               + format_tlv(VFP_TAG_VALUE_KIND, value_kind)
-               + format_tlv(VFP_TAG_AMOUNT_VALUE, amount_value))
+               + format_tlv(VFP_TAG_DIRECTION, direction))
+    for candidate in candidates:
+        payload += format_tlv(VFP_TAG_ACCOUNT_INDEX, candidate)
+    payload += (format_tlv(VFP_TAG_VALUE_KIND, value_kind)
+                + format_tlv(VFP_TAG_AMOUNT_VALUE, amount_value))
     if value_kind == PORT_VALUE_KIND_NATIVE:
         payload += format_tlv(VFP_TAG_TOKEN_VALUE, _build_native_token_value())
+    if optional_account_strategy is not None:
+        payload += format_tlv(VFP_TAG_STRATEGY, optional_account_strategy)
     return payload
 
 
@@ -1518,23 +1553,29 @@ def _build_constant_amount_port(*, account_index: int, amount: int, direction: i
 
 
 def _build_resolve_token_port(*, account_index: int, amount_path: bytes,
-                              token_account_index: int,
-                              direction: int = PORT_DIRECTION_OUTPUT) -> bytes:
+                              token_account_index: int = None,
+                              direction: int = PORT_DIRECTION_OUTPUT,
+                              optional_account_strategy: int = None) -> bytes:
     """A VALUE_FLOW_PORT whose SPL-token mint is RESOLVE-kind: read from an account
-    index and mapped through the transaction's binding map at finalize."""
+    index and mapped through the transaction's binding map at finalize. Without ACCOUNT the
+    token reference is the port's own account."""
     amount_value = (format_tlv(AMOUNT_VALUE_TAG_KIND, AMOUNT_KIND_NUMERIC)
                     + format_tlv(AMOUNT_VALUE_TAG_VALUE,
                                  format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
                                  + format_tlv(ValueTag.PAYLOAD, amount_path)))
-    token_value = (format_tlv(TOKEN_VALUE_TAG_KIND, TOKEN_KIND_RESOLVE)
-                   + format_tlv(TOKEN_VALUE_TAG_ACCOUNT, token_account_index))
-    return (format_tlv(VFP_TAG_VERSION, 1)
-            + format_tlv(VFP_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT)
-            + format_tlv(VFP_TAG_DIRECTION, direction)
-            + format_tlv(VFP_TAG_ACCOUNT_INDEX, account_index)
-            + format_tlv(VFP_TAG_VALUE_KIND, PORT_VALUE_KIND_SPL_TOKEN)
-            + format_tlv(VFP_TAG_AMOUNT_VALUE, amount_value)
-            + format_tlv(VFP_TAG_TOKEN_VALUE, token_value))
+    token_value = format_tlv(TOKEN_VALUE_TAG_KIND, TOKEN_KIND_RESOLVE)
+    if token_account_index is not None:
+        token_value += format_tlv(TOKEN_VALUE_TAG_ACCOUNT, token_account_index)
+    payload = (format_tlv(VFP_TAG_VERSION, 1)
+               + format_tlv(VFP_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT)
+               + format_tlv(VFP_TAG_DIRECTION, direction)
+               + format_tlv(VFP_TAG_ACCOUNT_INDEX, account_index)
+               + format_tlv(VFP_TAG_VALUE_KIND, PORT_VALUE_KIND_SPL_TOKEN)
+               + format_tlv(VFP_TAG_AMOUNT_VALUE, amount_value)
+               + format_tlv(VFP_TAG_TOKEN_VALUE, token_value))
+    if optional_account_strategy is not None:
+        payload += format_tlv(VFP_TAG_STRATEGY, optional_account_strategy)
+    return payload
 
 
 def _build_hide_rule(*, target_account_index: int, condition: int = HIDE_CONDITION_IS_SIGNER,
@@ -3993,7 +4034,7 @@ def test_token_amount_argument_path_token_rejected(backend):
 
 
 def test_bridge_account_param_type(backend, sol, scenario_navigator, root_pytest_dir):
-    """ACCOUNT_PATH source: displays as base58 short form (7..7)."""
+    """ACCOUNT_PATH source: displays the base58 address."""
     destination_pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     message = _craft_instruction_with_accounts(
         sol,
@@ -5062,8 +5103,9 @@ def test_typed_unit_signed_negative_prefix(backend, sol, scenario_navigator, roo
     _wipe_session(sol)
 
 
-def test_typed_account_short_form(backend, sol, scenario_navigator, root_pytest_dir):
-    """PARAM_ACCOUNT: a 32-byte argument leaf renders as a base58 short address."""
+def test_typed_account_argument(backend, sol, scenario_navigator, root_pytest_dir):
+    """PARAM_ACCOUNT over a 32-byte argument leaf shows the same address form as a slot of
+    the accounts array."""
     pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     message = _craft_single_instruction_message(
         sol, TYPED_PROGRAM_ID,
@@ -5351,8 +5393,8 @@ def test_trusted_name_resolves_and_displays(backend, sol, scenario_navigator, ro
 
 def test_trusted_name_type_not_allowed_shows_address(backend, sol, scenario_navigator,
                                                      root_pytest_dir):
-    """When the cached name's type is outside the field's allow-list, the device
-    falls back to the short base58 address rather than showing the name."""
+    """When the cached name's type is outside the field's allow-list, the device shows the
+    base58 address rather than the name."""
     named_address = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     message = _craft_single_instruction_message(
         sol, TYPED_PROGRAM_ID,
@@ -5616,6 +5658,40 @@ def test_alt_loaded_account_without_resolution_refused(backend, sol):
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.finalize_generic_clear_signing()
     assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+
+
+@pytest.mark.parametrize("strategy", [OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID,
+                                      OPTIONAL_ACCOUNT_STRATEGY_OMITTED])
+def test_alt_loaded_optional_slot_without_resolution_refused(backend, sol, strategy):
+    """An unattested ALT-loaded slot holds an unknown address, not an absent one. Declaring
+    it optional must not make it unset, under either strategy."""
+    sender = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+    message = _craft_v0_message_with_alt(
+        sender, ALT_PROGRAM_ID, ALT_DISCRIMINATOR,
+        instruction_account_indexes=bytes([2]),
+        alt_table_address=ALT_TABLE_ADDRESS,
+        alt_writable_entries=[ALT_ENTRY_INDEX],
+        alt_readonly_entries=[],
+    )
+    _begin_session(sol, message)
+
+    display_field = _build_param_account_slot_field(0, "Delegate",
+                                                    optional_account_strategy=strategy)
+    sol.provide_instruction_info(
+        program_id=ALT_PROGRAM_ID,
+        discriminator=ALT_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="AltProg",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=ALT_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
 
 
 def test_alt_truncated_section_refused(backend, sol):
@@ -6107,6 +6183,268 @@ def test_cs_account_path_accepted_by_param_account(backend, sol, scenario_naviga
     with sol.send_prompt_ui_display():
         scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
     assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def _provide_optional_slot_fields(sol, message: bytes, *display_fields: bytes):
+    """Open a session over `message` and stream PARAM_ACCOUNT display fields."""
+    _begin_session(sol, message)
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(*display_fields),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    for display_field in display_fields:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+
+
+def test_cs_param_account_unset_program_id_slot_hidden(backend, sol, scenario_navigator,
+                                                       root_pytest_dir):
+    """Under the PROGRAM_ID strategy a slot holding the program id names no account, so the
+    review shows the kept field only. The program id has a name of its own, which the
+    reviewer must not see against an account the transaction does not carry."""
+    account_pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_instruction_with_readonly_accounts(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000),
+        extra_accounts=[BRIDGE_PROGRAM_ID, account_pubkey])
+
+    unset_field = _build_param_account_slot_field(
+        1, "Destination Override",
+        optional_account_strategy=OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID)
+    kept_field = _build_param_account_slot_field(2, "Destination")
+    _provide_optional_slot_fields(sol, message, unset_field, kept_field)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_param_account_unset_omitted_slot_hidden(backend, sol, scenario_navigator,
+                                                    root_pytest_dir):
+    """Under the OMITTED strategy the program leaves the slot off the account list, so an
+    index past the end names no account and its field is not displayed."""
+    account_pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_instruction_with_readonly_accounts(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000),
+        extra_accounts=[account_pubkey])
+
+    unset_field = _build_param_account_slot_field(
+        5, "Destination Override",
+        optional_account_strategy=OPTIONAL_ACCOUNT_STRATEGY_OMITTED)
+    kept_field = _build_param_account_slot_field(1, "Destination")
+    _provide_optional_slot_fields(sol, message, unset_field, kept_field)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_param_account_out_of_range_under_program_id_refused(backend, sol):
+    """The PROGRAM_ID strategy keeps every declared slot present, so a short account list
+    means the descriptor and the deployed program disagree. Reading that as unset would let
+    a program upgrade switch display fields off."""
+    account_pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_instruction_with_readonly_accounts(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000),
+        extra_accounts=[account_pubkey])
+
+    display_field = _build_param_account_slot_field(
+        5, "Destination Override",
+        optional_account_strategy=OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID)
+    _provide_optional_slot_fields(sol, message, display_field)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_cs_param_account_constant_address_displayed(backend, sol, scenario_navigator,
+                                                     root_pytest_dir):
+    """A PARAM_ACCOUNT value is pubkey-resolving, so the address can come from the descriptor
+    itself. The review shows it as an address, not as raw bytes."""
+    address = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_single_instruction_message(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000))
+
+    display_field = _build_param_account_constant_field(address, "Fee account")
+    _provide_optional_slot_fields(sol, message, display_field)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_param_account_constant_wrong_size_refused(backend, sol):
+    """A descriptor-embedded PARAM_ACCOUNT value that is not 32 bytes long is no address."""
+    message = _craft_single_instruction_message(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000))
+    _begin_session(sol, message)
+
+    display_field = _build_param_account_constant_field(bytes(16), "Fee account")
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
+@pytest.mark.parametrize("case", ["argument_path_value", "unknown_strategy_value"])
+def test_cs_param_account_strategy_refused_at_ingest(backend, sol, case):
+    """Two descriptors the device cannot honour: the tag over a value that is no slot of the
+    accounts array, and a strategy the device does not know."""
+    message = _craft_single_instruction_message(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000))
+    _begin_session(sol, message)
+
+    if case == "argument_path_value":
+        value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
+                     + format_tlv(ValueTag.PAYLOAD, BRIDGE_PATH_U32))
+        strategy = OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID
+    else:
+        value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
+                     + format_tlv(ValueTag.PAYLOAD, bytes([1])))
+        strategy = 0x02
+    param = (format_tlv(PARAM_TAG_VERSION, 1)
+             + format_tlv(PARAM_TAG_VALUE, value_tlv)
+             + format_tlv(PARAM_ACCOUNT_TAG_STRATEGY, strategy))
+    display_field = (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
+                     + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
+                     + format_tlv(DISPLAY_FIELD_TAG_NAME, "Destination")
+                     + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_ACCOUNT)
+                     + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
+
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
+def test_cs_port_unset_account_deactivates_the_port(backend, sol):
+    """A port whose only account is an unset optional slot moves no value. The device goes
+    on with the review instead of refusing, the way it does for an ACTIVE_WHEN miss."""
+    message = _craft_instruction_with_readonly_accounts(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(1000, 5_000_000),
+        extra_accounts=[BRIDGE_PROGRAM_ID])
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    port = _build_value_flow_port(
+        account_index=1, amount_path=BRIDGE_PATH_U64,
+        optional_account_strategy=OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID)
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)])
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_unset_port_with_resolve_mint_deactivates(backend, sol):
+    """A port whose token identity is the mint of its own account, over an optional slot the
+    transaction left unset. The port declares no leg, so the device demands no mint for it.
+    The host sends no descriptor describing that slot either."""
+    message = _craft_instruction_with_readonly_accounts(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(1000, 5_000_000),
+        extra_accounts=[BRIDGE_PROGRAM_ID])
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    port = _build_resolve_token_port(
+        account_index=1, amount_path=BRIDGE_PATH_U64,
+        optional_account_strategy=OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID)
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)])
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    _wipe_session(sol)
+
+
+@pytest.mark.parametrize("strategy,expected_status", [
+    (OPTIONAL_ACCOUNT_STRATEGY_OMITTED, 0x9000),
+    (None, ErrorType.INVALID_GENERIC_PREVIEW),
+])
+def test_cs_port_candidate_list_skips_only_a_declared_optional(backend, sol, strategy,
+                                                               expected_status):
+    """An optional account supersedes a default one. The tag's presence is what makes the
+    first candidate skippable. Without it the same out-of-range index is a refusal."""
+    account_pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_instruction_with_readonly_accounts(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(1000, 5_000_000),
+        extra_accounts=[account_pubkey])
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    port = _build_value_flow_port(account_index=[5, 1], amount_path=BRIDGE_PATH_U64,
+                                  optional_account_strategy=strategy)
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)])
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
+
+    if expected_status == 0x9000:
+        assert sol.finalize_generic_clear_signing().status == 0x9000
+    else:
+        with pytest.raises(ExceptionRAPDU) as exc_info:
+            sol.finalize_generic_clear_signing()
+        assert exc_info.value.status == expected_status
     _wipe_session(sol)
 
 

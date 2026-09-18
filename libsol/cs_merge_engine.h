@@ -71,7 +71,9 @@ enum cs_port_activation {
 // values mirror the descriptor port in cs_value_flow_port_t. Borrowed pointers
 // reference the buffered transaction / ALT cache / token-account cache / template.
 typedef struct cs_resolved_port_s {
-    bool resolved;  // account candidate resolved to a concrete pubkey
+    // False only for a slot the descriptor declared optional and the transaction left
+    // unset; any other unreachable address refuses before the merge.
+    bool resolved;
     uint8_t activation;  // enum cs_port_activation, written by the Annotate stage
     const uint8_t *account;    // resolved port account, or NULL
     uint8_t account_index;     // accounts-array slot `account` resolved to

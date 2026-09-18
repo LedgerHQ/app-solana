@@ -51,6 +51,34 @@ static bool param_raw_handle_ignore(const tlv_data_t *data, param_raw_out_t *out
 
 DEFINE_TLV_PARSER(PARAM_RAW_TAGS, NULL, parse_param_raw)
 
+// ---- PARAM_ACCOUNT parser ---------------------------------------------------
+// OPTIONAL_ACCOUNT_STRATEGY (0x02) collides in tag number with PARAM_RAW's KIND,
+// so PARAM_ACCOUNT needs its own tag set.
+
+typedef struct param_account_out_s {
+    TLV_reception_t received_tags;
+    buffer_t value;
+    uint8_t optional_account_strategy;
+} param_account_out_t;
+
+static bool param_account_handle_value(const tlv_data_t *data, param_account_out_t *out) {
+    out->value = data->value;
+    return true;
+}
+
+static bool param_account_handle_strategy(const tlv_data_t *data, param_account_out_t *out) {
+    return get_uint8_t_from_tlv_data(data, &out->optional_account_strategy);
+}
+
+// clang-format off
+#define PARAM_ACCOUNT_TAGS(X) \
+    X(0x00, PARAM_ACCOUNT_TAG_VERSION,  NULL,                          ENFORCE_UNIQUE_TAG) \
+    X(0x01, PARAM_ACCOUNT_TAG_VALUE,    param_account_handle_value,    ENFORCE_UNIQUE_TAG) \
+    X(0x02, PARAM_ACCOUNT_TAG_STRATEGY, param_account_handle_strategy, ENFORCE_UNIQUE_TAG)
+// clang-format on
+
+DEFINE_TLV_PARSER(PARAM_ACCOUNT_TAGS, NULL, parse_param_account)
+
 // ---- PARAM_ENUM parser ------------------------------------------------------
 // Used for ARGUMENT_PATH with CS_PARAM_TYPE_ENUM. SKIP_INNER (0x02) collides in
 // tag number with PARAM_RAW's KIND, so PARAM_ENUM needs its own tag set rather
@@ -487,12 +515,11 @@ static int extract_value(const buffer_t *value_buf, cs_value_t *out) {
     return 0;
 }
 
-// Register an ACCOUNT_PATH value as an account display field, always rendered as
-// a short-form base58 address. Returns 0 on success, -1 on a malformed payload.
-// Only the formatters that describe an address accept one: a numeric or text formatter
-// over an account would render something its own label does not describe, so those refuse
-// rather than fall back to this.
-static int register_account_path_value(const cs_value_t *value, const char *field_name) {
+// Register an ACCOUNT_PATH value as an account display field.
+// Returns 0 on success, -1 on a malformed payload.
+static int register_account_path_value(const cs_value_t *value,
+                                       const char *field_name,
+                                       const uint8_t *optional_account_strategy) {
     // The payload is the single-byte index into the instruction accounts. An
     // account is shown as its address, so the calling param's declared type and
     // format parameters do not apply and are not consulted here.
@@ -500,12 +527,14 @@ static int register_account_path_value(const cs_value_t *value, const char *fiel
         PRINTF("substructure: ACCOUNT_PATH payload size %d != 1\n", value->payload.size);
         return -1;
     }
-    if (cs_instruction_template_add_account_field(value->payload.ptr[0], field_name) != 0) {
+    if (cs_instruction_template_add_account_field(value->payload.ptr[0],
+                                                  field_name,
+                                                  optional_account_strategy) != 0) {
         return -1;
     }
     PRINTF("substructure: registered account field index=%d name=%s\n",
            value->payload.ptr[0],
-           field_name ? field_name : "(none)");
+           field_name);
     return 0;
 }
 
@@ -536,9 +565,9 @@ static int register_param_raw(const display_field_out_t *display_field, const ch
         PRINTF("substructure: registered RAW argument path %.*H name=%s\n",
                value.payload.size,
                value.payload.ptr,
-               field_name ? field_name : "(none)");
+               field_name);
     } else if (value.source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
-        if (register_account_path_value(&value, field_name) != 0) {
+        if (register_account_path_value(&value, field_name, NULL) != 0) {
             return -1;
         }
     } else if (value.source == CS_VALUE_SOURCE_CONSTANT) {
@@ -549,13 +578,14 @@ static int register_param_raw(const display_field_out_t *display_field, const ch
         if (cs_instruction_template_add_constant_field(value.payload.ptr,
                                                        value.payload.size,
                                                        kind,
+                                                       CS_PARAM_TYPE_RAW,
                                                        field_name) != 0) {
             return -1;
         }
         PRINTF("substructure: registered constant field kind=%d size=%d name=%s\n",
                kind,
                value.payload.size,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
         PRINTF("substructure: PARAM_RAW source %d not supported\n", value.source);
         return -1;
@@ -602,7 +632,7 @@ static int register_param_enum(const display_field_out_t *display_field, const c
         PRINTF("substructure: registered ENUM path %.*H name=%s\n",
                value.payload.size,
                value.payload.ptr,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
         PRINTF("substructure: PARAM_ENUM requires an ARGUMENT path, got %d\n", value.source);
         return -1;
@@ -648,7 +678,7 @@ static int register_param_amount(const display_field_out_t *display_field, const
                value.payload.size,
                value.payload.ptr,
                decimals,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
         PRINTF("substructure: PARAM_AMOUNT requires an ARGUMENT path, got %d\n", value.source);
         return -1;
@@ -756,7 +786,7 @@ static int register_param_token_amount(const display_field_out_t *display_field,
                value.payload.size,
                value.payload.ptr,
                format.mint_source,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
         PRINTF("substructure: PARAM_TOKEN_AMOUNT requires an ARGUMENT path, got %d\n",
                value.source);
@@ -828,7 +858,7 @@ static int register_param_datetime(const display_field_out_t *display_field,
                value.payload.size,
                value.payload.ptr,
                ticks_per_second,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
         PRINTF("substructure: PARAM_DATETIME requires an ARGUMENT path, got %d\n", value.source);
         return -1;
@@ -894,7 +924,7 @@ static int register_param_unit(const display_field_out_t *display_field, const c
             param.symbol.ptr,
             decimals,
             prefix,
-            field_name ? field_name : "(none)");
+            field_name);
     } else {
         PRINTF("substructure: PARAM_UNIT requires an ARGUMENT path, got %d\n", value.source);
         return -1;
@@ -1044,7 +1074,7 @@ static int register_param_string(const display_field_out_t *display_field, const
                value.payload.ptr,
                format.encoding,
                format.has_slice,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
         PRINTF("substructure: PARAM_STRING requires an ARGUMENT path, got %d\n", value.source);
         return -1;
@@ -1088,7 +1118,7 @@ static int register_param_trusted_name(const display_field_out_t *display_field,
         return -1;
     }
     if (value.source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
-        if (register_account_path_value(&value, field_name) != 0) {
+        if (register_account_path_value(&value, field_name, NULL) != 0) {
             return -1;
         }
     } else if (value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
@@ -1111,7 +1141,7 @@ static int register_param_trusted_name(const display_field_out_t *display_field,
                value.payload.size,
                value.payload.ptr,
                format.allowed_types_mask,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
         PRINTF("substructure: PARAM_TRUSTED_NAME requires ARGUMENT or ACCOUNT path, got %d\n",
                value.source);
@@ -1120,21 +1150,86 @@ static int register_param_trusted_name(const display_field_out_t *display_field,
     return 0;
 }
 
-// Register a PARAM_ACCOUNT or PARAM_DURATION display field. Both reuse the PARAM_RAW
-// envelope (VERSION + VALUE) and carry no extra format parameters; only the resulting
-// param_type differs. `accepts_account` says whether this formatter describes an address,
-// which PARAM_ACCOUNT does and PARAM_DURATION does not.
-static int register_param_plain_argument(const display_field_out_t *display_field,
-                                         const char *field_name,
-                                         uint8_t param_type,
-                                         bool accepts_account) {
+// Register a PARAM_ACCOUNT display field. Its VALUE must resolve to a 32-byte address.
+static int register_param_account(const display_field_out_t *display_field,
+                                  const char *field_name) {
+    param_account_out_t param = {0};
+    if (!parse_param_account(&display_field->param, &param, &param.received_tags)) {
+        PRINTF("substructure: PARAM_ACCOUNT parsing failed\n");
+        return -1;
+    }
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_ACCOUNT_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_ACCOUNT missing VALUE\n");
+        return -1;
+    }
+    const uint8_t *strategy = NULL;
+    if (TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_ACCOUNT_TAG_STRATEGY)) {
+        if (param.optional_account_strategy != CS_OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID &&
+            param.optional_account_strategy != CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED) {
+            PRINTF("substructure: PARAM_ACCOUNT unknown OPTIONAL_ACCOUNT_STRATEGY %d\n",
+                   param.optional_account_strategy);
+            return -1;
+        }
+        strategy = &param.optional_account_strategy;
+    }
+
+    cs_value_t value;
+    if (extract_value(&param.value, &value) != 0) {
+        return -1;
+    }
+    // Only a slot of the accounts array can be left unset.
+    if (strategy != NULL && value.source != CS_VALUE_SOURCE_ACCOUNT_PATH) {
+        PRINTF("substructure: PARAM_ACCOUNT strategy on value source %d\n", value.source);
+        return -1;
+    }
+    if (value.source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
+        if (register_account_path_value(&value, field_name, strategy) != 0) {
+            return -1;
+        }
+    } else if (value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+        if (cs_instruction_template_add_display_path(value.payload.ptr,
+                                                     value.payload.size,
+                                                     CS_PARAM_TYPE_ACCOUNT,
+                                                     field_name) != 0) {
+            return -1;
+        }
+        PRINTF("substructure: registered PARAM_ACCOUNT path %.*H name=%s\n",
+               value.payload.size,
+               value.payload.ptr,
+               field_name);
+    } else if (value.source == CS_VALUE_SOURCE_CONSTANT) {
+        if (value.payload.size != PUBKEY_SIZE) {
+            PRINTF("substructure: PARAM_ACCOUNT constant size %d != 32\n", value.payload.size);
+            return -1;
+        }
+        if (cs_instruction_template_add_constant_field(value.payload.ptr,
+                                                       value.payload.size,
+                                                       IDL_KIND_PUBKEY_32,
+                                                       CS_PARAM_TYPE_ACCOUNT,
+                                                       field_name) != 0) {
+            return -1;
+        }
+        PRINTF("substructure: registered PARAM_ACCOUNT constant %.*H name=%s\n",
+               value.payload.size,
+               value.payload.ptr,
+               field_name);
+    } else {
+        PRINTF("substructure: PARAM_ACCOUNT rejects value source %d\n", value.source);
+        return -1;
+    }
+    return 0;
+}
+
+// Register a PARAM_DURATION display field. It reuses the PARAM_RAW envelope.
+static int register_param_duration(const display_field_out_t *display_field,
+                                   const char *field_name) {
     param_raw_out_t param = {0};
     if (!parse_param_raw(&display_field->param, &param, &param.received_tags)) {
-        PRINTF("substructure: plain PARAM (type %d) parsing failed\n", param_type);
+        PRINTF("substructure: PARAM_DURATION parsing failed\n");
         return -1;
     }
     if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_RAW_TAG_VALUE)) {
-        PRINTF("substructure: plain PARAM (type %d) missing VALUE\n", param_type);
+        PRINTF("substructure: PARAM_DURATION missing VALUE\n");
         return -1;
     }
 
@@ -1142,24 +1237,19 @@ static int register_param_plain_argument(const display_field_out_t *display_fiel
     if (extract_value(&param.value, &value) != 0) {
         return -1;
     }
-    if (value.source == CS_VALUE_SOURCE_ACCOUNT_PATH && accepts_account) {
-        if (register_account_path_value(&value, field_name) != 0) {
-            return -1;
-        }
-    } else if (value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+    if (value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
         if (cs_instruction_template_add_display_path(value.payload.ptr,
                                                      value.payload.size,
-                                                     param_type,
+                                                     CS_PARAM_TYPE_DURATION,
                                                      field_name) != 0) {
             return -1;
         }
-        PRINTF("substructure: registered param_type %d path %.*H name=%s\n",
-               param_type,
+        PRINTF("substructure: registered PARAM_DURATION path %.*H name=%s\n",
                value.payload.size,
                value.payload.ptr,
-               field_name ? field_name : "(none)");
+               field_name);
     } else {
-        PRINTF("substructure: param_type %d rejects value source %d\n", param_type, value.source);
+        PRINTF("substructure: PARAM_DURATION rejects value source %d\n", value.source);
         return -1;
     }
     return 0;
@@ -1186,19 +1276,13 @@ static int dispatch_display_field(const display_field_out_t *display_field,
             return register_param_datetime(display_field, field_name);
 
         case CS_PARAM_TYPE_DURATION:
-            return register_param_plain_argument(display_field,
-                                                 field_name,
-                                                 CS_PARAM_TYPE_DURATION,
-                                                 false);
+            return register_param_duration(display_field, field_name);
 
         case CS_PARAM_TYPE_UNIT:
             return register_param_unit(display_field, field_name);
 
         case CS_PARAM_TYPE_ACCOUNT:
-            return register_param_plain_argument(display_field,
-                                                 field_name,
-                                                 CS_PARAM_TYPE_ACCOUNT,
-                                                 true);
+            return register_param_account(display_field, field_name);
 
         case CS_PARAM_TYPE_STRING:
             return register_param_string(display_field, field_name);
@@ -1221,19 +1305,15 @@ static int register_display_field(uint8_t apdu_type, const uint8_t *tlv, size_t 
     }
 
     char *field_name = NULL;
-    if (display_field.name.size > 0) {
-        if (!APP_MEM_CALLOC((void **) &field_name, display_field.name.size + 1)) {
-            PRINTF("substructure: field name allocation failed\n");
-            return -1;
-        }
-        memcpy(field_name, display_field.name.ptr, display_field.name.size);
+    if (!APP_MEM_CALLOC((void **) &field_name, display_field.name.size + 1)) {
+        PRINTF("substructure: field name allocation failed\n");
+        return -1;
     }
+    memcpy(field_name, display_field.name.ptr, display_field.name.size);
 
     int result = dispatch_display_field(&display_field, field_name);
 
-    if (field_name != NULL) {
-        APP_MEM_FREE_AND_NULL((void **) &field_name);
-    }
+    APP_MEM_FREE_AND_NULL((void **) &field_name);
     return result;
 }
 
@@ -1610,7 +1690,6 @@ static int value_flow_port_build_and_add(uint8_t apdu_type,
         port.active_when = (uint8_t *) parsed->active_when.ptr;
         port.active_when_size = parsed->active_when.size;
     }
-    port.optional_account_strategy = CS_OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID;
     if (TLV_CHECK_RECEIVED_TAGS(parsed->received_tags, VFP_TAG_STRATEGY)) {
         if (parsed->optional_account_strategy != CS_OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID &&
             parsed->optional_account_strategy != CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED) {
@@ -1618,6 +1697,7 @@ static int value_flow_port_build_and_add(uint8_t apdu_type,
                    parsed->optional_account_strategy);
             return -1;
         }
+        port.has_optional_account_strategy = true;
         port.optional_account_strategy = parsed->optional_account_strategy;
     }
 
@@ -1625,9 +1705,10 @@ static int value_flow_port_build_and_add(uint8_t apdu_type,
         PRINTF("substructure: add_port failed\n");
         return -1;
     }
-    PRINTF("substructure: registered VALUE_FLOW_PORT direction=%d candidates=%d\n",
+    PRINTF("substructure: registered VALUE_FLOW_PORT direction=%d candidates=%d optional=%d\n",
            port.direction,
-           (int) port.candidate_count);
+           (int) port.candidate_count,
+           (int) port.has_optional_account_strategy);
     return 0;
 }
 

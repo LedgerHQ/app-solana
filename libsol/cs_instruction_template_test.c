@@ -297,7 +297,7 @@ static void test_add_field_name_variants(void) {
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].name == NULL);
 
-    assert(cs_instruction_template_add_account_field(1, "Owner") == 0);
+    assert(cs_instruction_template_add_account_field(1, "Owner", NULL) == 0);
     assert(builder->display_field_count == 2);
     assert(builder->display_fields[1].name != NULL);
     assert(strcmp(builder->display_fields[1].name, "Owner") == 0);
@@ -602,11 +602,34 @@ static void test_add_account_field(void) {
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    assert(cs_instruction_template_add_account_field(3, "Destination") == 0);
+    assert(cs_instruction_template_add_account_field(3, "Destination", NULL) == 0);
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_ACCOUNT_PATH);
     assert(builder->display_fields[0].account.index == 3);
     assert(strcmp(builder->display_fields[0].name, "Destination") == 0);
+    assert(builder->display_fields[0].account.has_optional_account_strategy == false);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A declared strategy stays on the field it belongs to.
+static void test_add_account_field_optional_strategy(void) {
+    printf("  test_add_account_field_optional_strategy\n");
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+
+    uint8_t omitted = CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED;
+    assert(cs_instruction_template_add_account_field(4, "Override", &omitted) == 0);
+    assert(cs_instruction_template_add_account_field(5, "Destination", NULL) == 0);
+    assert(builder->display_field_count == 2);
+    assert(builder->display_fields[0].account.has_optional_account_strategy == true);
+    assert(builder->display_fields[0].account.optional_account_strategy ==
+           CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED);
+    assert(builder->display_fields[1].account.has_optional_account_strategy == false);
 
     cs_instruction_template_table_reset();
     assert(mock_mem_outstanding() == 0);
@@ -617,7 +640,7 @@ static void test_add_account_field_no_builder(void) {
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
-    assert(cs_instruction_template_add_account_field(0, "Test") == -1);
+    assert(cs_instruction_template_add_account_field(0, "Test", NULL) == -1);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -630,12 +653,12 @@ static void test_mixed_display_fields_order(void) {
     assert(builder != NULL);
 
     // Add ACCOUNT_PATH first, then ARGUMENT_PATH, then ACCOUNT_PATH again
-    assert(cs_instruction_template_add_account_field(2, "Owner") == 0);
+    assert(cs_instruction_template_add_account_field(2, "Owner", NULL) == 0);
     const uint8_t path[] = {0x20, 0x01};
     assert(
         cs_instruction_template_add_display_path(path, sizeof(path), CS_PARAM_TYPE_RAW, "Amount") ==
         0);
-    assert(cs_instruction_template_add_account_field(0, "Recipient") == 0);
+    assert(cs_instruction_template_add_account_field(0, "Recipient", NULL) == 0);
 
     assert(builder->display_field_count == 3);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_ACCOUNT_PATH);
@@ -658,13 +681,17 @@ static void test_add_constant_field(void) {
     assert(builder != NULL);
 
     const uint8_t data[] = {0x63, 0x00, 0x00, 0x00};  // u32 LE = 99
-    assert(cs_instruction_template_add_constant_field(data, sizeof(data), IDL_KIND_U32, "Fee") ==
-           0);
+    assert(cs_instruction_template_add_constant_field(data,
+                                                      sizeof(data),
+                                                      IDL_KIND_U32,
+                                                      CS_PARAM_TYPE_RAW,
+                                                      "Fee") == 0);
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_CONSTANT);
     assert(builder->display_fields[0].constant.data_size == 4);
     assert(memcmp(builder->display_fields[0].constant.data, data, sizeof(data)) == 0);
     assert(builder->display_fields[0].constant.kind == IDL_KIND_U32);
+    assert(builder->display_fields[0].constant.param_type == CS_PARAM_TYPE_RAW);
     assert(strcmp(builder->display_fields[0].name, "Fee") == 0);
 
     cs_instruction_template_table_reset();
@@ -677,7 +704,11 @@ static void test_add_constant_field_no_builder(void) {
     cs_instruction_template_table_reset();
 
     const uint8_t data[] = {0x01};
-    assert(cs_instruction_template_add_constant_field(data, sizeof(data), IDL_KIND_U8, "X") == -1);
+    assert(cs_instruction_template_add_constant_field(data,
+                                                      sizeof(data),
+                                                      IDL_KIND_U8,
+                                                      CS_PARAM_TYPE_RAW,
+                                                      "X") == -1);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -690,7 +721,8 @@ static void test_add_constant_field_empty(void) {
     assert(builder != NULL);
 
     const uint8_t data[] = {0x01};
-    assert(cs_instruction_template_add_constant_field(data, 0, IDL_KIND_U8, NULL) == -1);
+    assert(cs_instruction_template_add_constant_field(data, 0, IDL_KIND_U8, CS_PARAM_TYPE_RAW,
+                                                      NULL) == -1);
     assert(builder->display_field_count == 0);
 
     cs_instruction_template_table_reset();
@@ -708,8 +740,11 @@ static void test_add_constant_field_alloc_fail(void) {
     const uint8_t data[] = {0x01, 0x02, 0x03};
     // The name copy (second allocation) fails: the data copy must be freed, no field stored.
     mock_mem_fail_after(1);
-    assert(cs_instruction_template_add_constant_field(data, sizeof(data), IDL_KIND_U8, "Fee") ==
-           -1);
+    assert(cs_instruction_template_add_constant_field(data,
+                                                      sizeof(data),
+                                                      IDL_KIND_U8,
+                                                      CS_PARAM_TYPE_RAW,
+                                                      "Fee") == -1);
     assert(builder->display_field_count == 0);
 
     mock_mem_fail_after(-1);
@@ -733,8 +768,9 @@ static void test_mixed_all_sources_order(void) {
     assert(cs_instruction_template_add_constant_field(constant_data,
                                                       sizeof(constant_data),
                                                       IDL_KIND_U16,
+                                                      CS_PARAM_TYPE_RAW,
                                                       "Version") == 0);
-    assert(cs_instruction_template_add_account_field(5, "Authority") == 0);
+    assert(cs_instruction_template_add_account_field(5, "Authority", NULL) == 0);
 
     assert(builder->display_field_count == 3);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_ARGUMENT_PATH);
@@ -909,6 +945,7 @@ int main(void) {
     test_set_idl_type_pool_no_builder();
     test_alloc_failure_on_idl_pool();
     test_add_account_field();
+    test_add_account_field_optional_strategy();
     test_add_account_field_no_builder();
     test_mixed_display_fields_order();
     test_add_constant_field();

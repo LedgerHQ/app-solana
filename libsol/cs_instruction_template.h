@@ -145,11 +145,11 @@ typedef struct cs_format_trusted_name_s {
 //     Only ARGUMENT_PATH fields carry a `param_type` (how to format the value)
 //     and optional format parameters (decimals, token mint source, etc.).
 //   - ACCOUNT_PATH  (source == 0x01): the field value is the pubkey at
-//     `account.index` in the instruction's accounts array. Always rendered as
-//     a short-form base58 address.
+//     `account.index` in the instruction's accounts array.
 //   - CONSTANT      (source == 0x02): the field value is embedded directly in
-//     the descriptor. `constant.data`/`constant.data_size` hold the raw bytes
-//     and `constant.kind` the IDL kind for formatting via format_leaf.
+//     the descriptor. `constant.data`/`constant.data_size` hold the raw bytes,
+//     `constant.kind` the IDL kind and `constant.param_type` the formatter the
+//     declaring param asked for.
 // All share the same array so streaming order equals display order.
 typedef struct cs_display_field_s {
     uint8_t source;
@@ -170,11 +170,15 @@ typedef struct cs_display_field_s {
         } argument;
         struct {
             uint8_t index;
+            // Presence of the tag is what declares the slot optional.
+            bool has_optional_account_strategy;
+            uint8_t optional_account_strategy;  // enum cs_optional_account_strategy
         } account;
         struct {
             uint8_t *data;  // heap, sized to data_size; owned by this template
             uint8_t data_size;
             uint8_t kind;
+            uint8_t param_type;
         } constant;
     };
 } cs_display_field_t;
@@ -271,6 +275,8 @@ typedef struct cs_value_flow_port_s {
     cs_token_value_t token;
     uint8_t *active_when;  // heap, raw packed predicate bytes; NULL when absent
     size_t active_when_size;
+    // Presence of the tag is what declares the port's slots optional.
+    bool has_optional_account_strategy;
     uint8_t optional_account_strategy;  // enum cs_optional_account_strategy
 } cs_value_flow_port_t;
 
@@ -362,15 +368,19 @@ int cs_instruction_template_add_display_path(const uint8_t *path,
                                              uint8_t param_type,
                                              const char *name);
 
-// Append an account-path display field (rendered as a short base58 address).
-// `name` is NULL (unlabeled) or non-empty. Returns 0, -1 on error.
-int cs_instruction_template_add_account_field(uint8_t account_index, const char *name);
+// Append an account-path display field. `name` is NULL (unlabeled) or non-empty.
+// `optional_account_strategy` is a validated enum cs_optional_account_strategy, or NULL
+// when the slot is not optional. Returns 0, -1 on error.
+int cs_instruction_template_add_account_field(uint8_t account_index,
+                                              const char *name,
+                                              const uint8_t *optional_account_strategy);
 
-// Append a CONSTANT display field carrying `data` and its IDL `kind` for format_leaf.
-// `name` is NULL (unlabeled) or non-empty. Returns 0, -1 on error.
+// Append a CONSTANT display field carrying `data`, its IDL `kind` and the declaring
+// `param_type`. `name` is NULL (unlabeled) or non-empty. Returns 0, -1 on error.
 int cs_instruction_template_add_constant_field(const uint8_t *data,
                                                size_t data_size,
                                                uint8_t kind,
+                                               uint8_t param_type,
                                                const char *name);
 
 // Store the operation type / program name (str_size bytes, empty rejected). The

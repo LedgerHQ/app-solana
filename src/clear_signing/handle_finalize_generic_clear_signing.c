@@ -203,6 +203,60 @@ static const uint8_t *pubkey_from_account_index(const cs_transaction_t *cs_tx,
     return pubkey;
 }
 
+// What reading one accounts-array slot yielded, per spec "Unset account slots".
+enum account_slot_resolution {
+    ACCOUNT_SLOT_RESOLVED,
+    ACCOUNT_SLOT_UNSET,
+    ACCOUNT_SLOT_REFUSED,
+};
+
+// Read one accounts-array slot, writing its address on RESOLVED.
+static enum account_slot_resolution resolve_account_slot(const cs_transaction_t *cs_tx,
+                                                         const MessageHeader *header,
+                                                         const Instruction *instruction,
+                                                         uint8_t account_index,
+                                                         bool is_optional,
+                                                         uint8_t strategy,
+                                                         const uint8_t **out_pubkey) {
+    *out_pubkey = NULL;
+    enum account_slot_resolution outcome;
+    // The range test comes first because it is the whole of the OMITTED predicate, while
+    // pubkey_from_account_index answers NULL for an out-of-range and an unattested ALT
+    // slot alike.
+    if (account_index >= instruction->accounts_length) {
+        if (is_optional && strategy == CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED) {
+            PRINTF("finalize cs: slot %d is past the account list, OMITTED means unset\n",
+                   account_index);
+            outcome = ACCOUNT_SLOT_UNSET;
+        } else {
+            // PROGRAM_ID keeps every declared slot present, so a short account list means
+            // the descriptor and the deployed program disagree.
+            PRINTF("finalize cs: slot %d out of range and not an OMITTED optional, refusing\n",
+                   account_index);
+            outcome = ACCOUNT_SLOT_REFUSED;
+        }
+    } else {
+        const uint8_t *pubkey =
+            pubkey_from_account_index(cs_tx, header, instruction, account_index);
+        if (pubkey == NULL) {
+            PRINTF("finalize cs: slot %d holds no determinable address, refusing\n",
+                   account_index);
+            outcome = ACCOUNT_SLOT_REFUSED;
+        } else if (is_optional && strategy == CS_OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID &&
+                   memcmp(pubkey,
+                          header->pubkeys[instruction->program_id_index].data,
+                          PUBKEY_SIZE) == 0) {
+            PRINTF("finalize cs: slot %d holds the program id, PROGRAM_ID means unset\n",
+                   account_index);
+            outcome = ACCOUNT_SLOT_UNSET;
+        } else {
+            *out_pubkey = pubkey;
+            outcome = ACCOUNT_SLOT_RESOLVED;
+        }
+    }
+    return outcome;
+}
+
 // Resolve which of an instruction's accounts it may write, for the merge guards to reason
 // over. Returns 0, -1 on allocation failure.
 static int collect_writable_accounts(const cs_transaction_t *cs_tx,
@@ -347,41 +401,34 @@ static int single_value_outcome(const idl_resolved_slot_t *slot,
 }
 
 // Resolve the port's ACCOUNT_INDEX candidate list to one account, per spec "Account
-// resolution". Writes the winning slot to `*out_index`. Returns NULL when none resolves.
-static const uint8_t *resolve_port_account(const cs_transaction_t *cs_tx,
-                                           const MessageHeader *header,
-                                           const Instruction *instruction,
-                                           const cs_value_flow_port_t *port,
-                                           uint8_t *out_index) {
-    for (size_t c = 0; c < port->candidate_count; c++) {
-        bool is_final = (c + 1 == port->candidate_count);
-        if (port->account_candidates[c] >= instruction->accounts_length) {
-            if (is_final) {
-                PRINTF("finalize cs: final port candidate index out of range\n");
-                return NULL;
-            }
-            continue;
+// resolution". Writes the winning address and slot on RESOLVED, and answers UNSET when
+// every candidate is an unset optional slot.
+static enum account_slot_resolution resolve_port_account(const cs_transaction_t *cs_tx,
+                                                         const MessageHeader *header,
+                                                         const Instruction *instruction,
+                                                         const cs_value_flow_port_t *port,
+                                                         const uint8_t **out_pubkey,
+                                                         uint8_t *out_index) {
+    *out_pubkey = NULL;
+    enum account_slot_resolution outcome = ACCOUNT_SLOT_UNSET;
+    // Only an unset candidate falls through: substituting a later one for an address the
+    // device cannot read would sign against an account nobody chose.
+    for (size_t c = 0; c < port->candidate_count && outcome == ACCOUNT_SLOT_UNSET; c++) {
+        outcome = resolve_account_slot(cs_tx,
+                                       header,
+                                       instruction,
+                                       port->account_candidates[c],
+                                       port->has_optional_account_strategy,
+                                       port->optional_account_strategy,
+                                       out_pubkey);
+        if (outcome == ACCOUNT_SLOT_RESOLVED) {
+            *out_index = port->account_candidates[c];
         }
-        // In range but unresolved is an ALT-loaded account with no attestation: refuse
-        // instead of falling through to a later candidate.
-        const uint8_t *pubkey = pubkey_from_account_index(cs_tx,
-                                                          header,
-                                                          instruction,
-                                                          port->account_candidates[c]);
-        if (pubkey == NULL) {
-            PRINTF("finalize cs: in-range port candidate unresolved, refusing to sign\n");
-            return NULL;
-        }
-        if (!is_final &&
-            port->optional_account_strategy == CS_OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID &&
-            memcmp(pubkey, header->pubkeys[instruction->program_id_index].data, PUBKEY_SIZE) == 0) {
-            continue;
-        }
-        *out_index = port->account_candidates[c];
-        return pubkey;
     }
-    PRINTF("finalize cs: port has no resolvable account candidate\n");
-    return NULL;
+    PRINTF("finalize cs: port account resolution over %d candidates gave %d\n",
+           (int) port->candidate_count,
+           outcome);
+    return outcome;
 }
 
 // Resolve a non-ARGUMENT_PATH VALUE that must yield a 32-byte pubkey. ARGUMENT_PATH
@@ -467,39 +514,43 @@ static int resolve_port_local(const cs_transaction_t *cs_tx,
         out->token_kind = CS_TOKEN_KIND_NULL;
     }
 
-    const uint8_t *account = resolve_port_account(cs_tx,
-                                                  header,
-                                                  instruction,
-                                                  port,
-                                                  &out->account_index);
-    if (account == NULL) {
+    const uint8_t *account = NULL;
+    enum account_slot_resolution outcome =
+        resolve_port_account(cs_tx, header, instruction, port, &account, &out->account_index);
+    if (outcome == ACCOUNT_SLOT_REFUSED) {
         return -1;
     }
-    out->account = account;
-    out->resolved = true;
 
-    if (port->amount.kind == CS_AMOUNT_KIND_NUMERIC && port->amount.has_value &&
-        port->amount.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
-        if (resolve_amount_value_direct(&port->amount.value,
-                                        &out->amount_le,
-                                        &out->amount_size,
-                                        &out->amount_leaf_kind) != 0) {
-            return -1;
-        }
-    }
+    if (outcome == ACCOUNT_SLOT_UNSET) {
+        PRINTF("finalize cs: port account is unset, the port declares no leg\n");
+    } else {
+        out->account = account;
+        out->resolved = true;
 
-    // DIRECT non-ARGUMENT_PATH mint resolves now; RESOLVE waits for the binding
-    // map (second pass); ARGUMENT_PATH mint is filled by the walker scatter.
-    if (port->has_token && port->token.kind == CS_TOKEN_KIND_DIRECT && port->token.has_value &&
-        port->token.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
-        const uint8_t *mint = resolve_pubkey_value_direct(cs_tx,
-                                                          header,
-                                                          instruction,
-                                                          &port->token.value);
-        if (mint == NULL) {
-            return -1;
+        if (port->amount.kind == CS_AMOUNT_KIND_NUMERIC && port->amount.has_value &&
+            port->amount.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            if (resolve_amount_value_direct(&port->amount.value,
+                                            &out->amount_le,
+                                            &out->amount_size,
+                                            &out->amount_leaf_kind) != 0) {
+                return -1;
+            }
         }
-        out->mint = mint;
+
+        // DIRECT non-ARGUMENT_PATH mint resolves now; RESOLVE waits for the binding
+        // map (second pass); ARGUMENT_PATH mint is filled by the walker scatter.
+        if (port->has_token && port->token.kind == CS_TOKEN_KIND_DIRECT &&
+            port->token.has_value &&
+            port->token.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            const uint8_t *mint = resolve_pubkey_value_direct(cs_tx,
+                                                              header,
+                                                              instruction,
+                                                              &port->token.value);
+            if (mint == NULL) {
+                return -1;
+            }
+            out->mint = mint;
+        }
     }
     return 0;
 }
@@ -816,17 +867,26 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         if (template->display_fields[f].source != CS_VALUE_SOURCE_ACCOUNT_PATH) {
             continue;
         }
-        const uint8_t *pubkey = pubkey_from_account_index(
-            cs_tx,
-            header,
-            instruction,
-            template->display_fields[f].account.index);
-        if (pubkey == NULL) {
-            PRINTF("finalize cs: ACCOUNT_PATH field %d index out of range\n", (int) f);
+        const uint8_t *pubkey = NULL;
+        enum account_slot_resolution outcome =
+            resolve_account_slot(cs_tx,
+                                 header,
+                                 instruction,
+                                 template->display_fields[f].account.index,
+                                 template->display_fields[f].account.has_optional_account_strategy,
+                                 template->display_fields[f].account.optional_account_strategy,
+                                 &pubkey);
+        if (outcome == ACCOUNT_SLOT_REFUSED) {
+            PRINTF("finalize cs: ACCOUNT_PATH field %d names no address\n", (int) f);
             return -1;
         }
-        if (result_field_set_single(result, f, IDL_KIND_PUBKEY_32, pubkey, PUBKEY_SIZE) != 0) {
-            return -1;
+        if (outcome == ACCOUNT_SLOT_UNSET) {
+            // A valueless field is what keeps it off the review and out of the field total.
+            PRINTF("finalize cs: ACCOUNT_PATH field %d is unset, it is not displayed\n", (int) f);
+        } else {
+            if (result_field_set_single(result, f, IDL_KIND_PUBKEY_32, pubkey, PUBKEY_SIZE) != 0) {
+                return -1;
+            }
         }
     }
 
@@ -1110,6 +1170,11 @@ static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
     for (size_t p = 0; p < template->port_count; p++) {
         if (!template->ports[p].has_token ||
             template->ports[p].token.kind != CS_TOKEN_KIND_RESOLVE) {
+            continue;
+        }
+        // A port declaring no leg carries no token identity to bind.
+        if (!resolved_ports[p].resolved) {
+            PRINTF("finalize cs: port %d account is unset, no mint to bind\n", (int) p);
             continue;
         }
         const uint8_t *token_ref;

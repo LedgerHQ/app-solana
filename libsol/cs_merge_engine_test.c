@@ -89,6 +89,13 @@ static void item_set_port_active_when(test_item_t *item,
     item->ports[port_index].active_when_size = size;
 }
 
+// Turn an already added port into one whose account slots the transaction left unset.
+static void item_set_port_account_unset(test_item_t *item, size_t port_index) {
+    assert(port_index < item->template.port_count);
+    item->resolved_ports[port_index].resolved = false;
+    item->resolved_ports[port_index].account = NULL;
+}
+
 // Append a resolved account to the instruction's raw account list, which
 // accountUsedElsewhere reads.
 static void item_add_account(test_item_t *item, const uint8_t *account) {
@@ -2946,6 +2953,26 @@ static void test_active_when_mint_predicate_native_port_decides(void) {
     assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
 }
 
+// An unset optional account settles its port inactive, not unresolved, and the
+// instruction's other ports stand.
+static void test_port_with_unset_account_is_inactive(void) {
+    printf("  test_port_with_unset_account_is_inactive\n");
+    mock_mem_reset();
+    test_item_t item;
+    item_init(&item);
+    item_add_port(&item, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&item, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_account_unset(&item, 1);
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_IS_SIGNER};
+    item_set_port_active_when(&item, 1, stream, sizeof(stream));
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&item.result, 1, NULL, &survivor) == 0);
+    assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_ACTIVE);
+    assert(item.resolved_ports[1].activation == CS_PORT_ACTIVATION_INACTIVE);
+    assert(survivor == true);
+}
+
 // Three-valued AND: a predicate that did not hold settles the port even when an earlier one
 // went unread, because under AND nothing unread could have brought it back.
 static void test_active_when_evaluated_false_outranks_unread(void) {
@@ -4365,6 +4392,7 @@ int main(void) {
     test_active_when_mint_predicate_unread_token();
     test_active_when_mint_predicate_unread_direct_token();
     test_active_when_mint_predicate_native_port_decides();
+    test_port_with_unset_account_is_inactive();
     test_active_when_evaluated_false_outranks_unread();
     test_active_when_held_and_unread_is_unread();
     test_active_when_created_looks_backwards();

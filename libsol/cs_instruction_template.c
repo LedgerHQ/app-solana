@@ -351,7 +351,9 @@ int cs_instruction_template_add_display_path(const uint8_t *path,
     return 0;
 }
 
-int cs_instruction_template_add_account_field(uint8_t account_index, const char *name) {
+int cs_instruction_template_add_account_field(uint8_t account_index,
+                                              const char *name,
+                                              const uint8_t *optional_account_strategy) {
     cs_instruction_template_t *builder = cs_instruction_template_current();
     if (builder == NULL) {
         PRINTF("cs_instruction_template_add_account_field: no builder open\n");
@@ -369,6 +371,13 @@ int cs_instruction_template_add_account_field(uint8_t account_index, const char 
     }
     slot->source = CS_VALUE_SOURCE_ACCOUNT_PATH;
     slot->account.index = account_index;
+    if (optional_account_strategy != NULL) {
+        slot->account.has_optional_account_strategy = true;
+        slot->account.optional_account_strategy = *optional_account_strategy;
+        PRINTF("cs_instruction_template_add_account_field: slot %d optional, strategy %d\n",
+               account_index,
+               *optional_account_strategy);
+    }
     slot->name = name_copy;
     return 0;
 }
@@ -376,6 +385,7 @@ int cs_instruction_template_add_account_field(uint8_t account_index, const char 
 int cs_instruction_template_add_constant_field(const uint8_t *data,
                                                size_t data_size,
                                                uint8_t kind,
+                                               uint8_t param_type,
                                                const char *name) {
     cs_instruction_template_t *builder = cs_instruction_template_current();
     if (builder == NULL) {
@@ -411,6 +421,7 @@ int cs_instruction_template_add_constant_field(const uint8_t *data,
     slot->constant.data = data_copy;
     slot->constant.data_size = (uint8_t) data_size;
     slot->constant.kind = kind;
+    slot->constant.param_type = param_type;
     slot->name = name_copy;
     return 0;
 }
@@ -714,6 +725,7 @@ int cs_instruction_template_add_port(const cs_value_flow_port_t *port) {
     }
     slot->direction = port->direction;
     slot->value_kind = port->value_kind;
+    slot->has_optional_account_strategy = port->has_optional_account_strategy;
     slot->optional_account_strategy = port->optional_account_strategy;
     slot->has_token = port->has_token;
 

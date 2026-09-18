@@ -425,6 +425,47 @@ static void test_render_mixed_argument_and_account_fields(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// A descriptor-embedded address is an account, so PARAM_ACCOUNT gives it a cached trusted
+// name. PARAM_RAW over the same bytes prints the address the IDL kind describes.
+static void test_render_constant_account_and_raw(void) {
+    printf("  test_render_constant_account_and_raw\n");
+    mock_mem_reset();
+    cs_trusted_name_cache_reset();
+    cs_display_renderer_reset();
+
+    uint8_t pubkey[PUBKEY_SIZE];
+    memset(pubkey, 0x42, sizeof(pubkey));
+    assert(add_trusted_name(pubkey, "Jupiter", TN_TYPE_SMART_CONTRACT) == 0);
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "Fee account";
+    template.display_fields[0].source = CS_VALUE_SOURCE_CONSTANT;
+    template.display_fields[0].constant.param_type = CS_PARAM_TYPE_ACCOUNT;
+    template.display_fields[1].name = "Raw bytes";
+    template.display_fields[1].source = CS_VALUE_SOURCE_CONSTANT;
+    template.display_fields[1].constant.param_type = CS_PARAM_TYPE_RAW;
+    template.display_field_count = 2;
+
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, sizeof(pubkey));
+    set_field_value(&instr.resolved[1], IDL_KIND_PUBKEY_32, pubkey, sizeof(pubkey));
+    instr.resolved_count = 2;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(cs_display_renderer_flat_count() == 3);
+    assert(strcmp(get_flat(1)->title, "Fee account") == 0);
+    assert(strcmp(get_flat(1)->value, "Jupiter") == 0);
+    assert(strcmp(get_flat(2)->title, "Raw bytes") == 0);
+    assert(strcmp(get_flat(2)->value, "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf") == 0);
+
+    cs_display_renderer_reset();
+    cs_trusted_name_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 static void test_render_amount_with_decimals(void) {
     printf("  test_render_amount_with_decimals\n");
     mock_mem_reset();
@@ -1417,8 +1458,10 @@ static void test_display_renderer_append(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-static void test_render_account_short_form(void) {
-    printf("  test_render_account_short_form\n");
+// PARAM_ACCOUNT over an instruction-data leaf shows the same address form as a slot of the
+// accounts array.
+static void test_render_argument_account_address(void) {
+    printf("  test_render_argument_account_address\n");
     mock_mem_reset();
     cs_display_renderer_reset();
 
@@ -1434,11 +1477,7 @@ static void test_render_account_short_form(void) {
 
     bool survivor = true;
     assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
-    const char *val = get_flat(1)->value;
-    // Short form: 7 chars + ".." + 7 chars.
-    assert(strlen(val) == (size_t) (SUMMARY_LENGTH + 2 + SUMMARY_LENGTH));
-    assert(val[SUMMARY_LENGTH] == '.');
-    assert(val[SUMMARY_LENGTH + 1] == '.');
+    assert(strcmp(get_flat(1)->value, "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf") == 0);
 
     cs_display_renderer_reset();
     assert(mock_mem_outstanding() == 0);
@@ -1512,7 +1551,7 @@ static void test_render_trusted_name_long(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// No cached descriptor for the address: fall back to the short base58 address.
+// No cached descriptor for the address: fall back to the base58 address.
 static void test_render_trusted_name_cache_miss(void) {
     printf("  test_render_trusted_name_cache_miss\n");
     mock_mem_reset();
@@ -1531,18 +1570,15 @@ static void test_render_trusted_name_cache_miss(void) {
 
     bool survivor = true;
     assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
-    const char *val = get_flat(1)->value;
-    // Short address form: 7 + ".." + 7.
-    assert(strlen(val) == (size_t) (SUMMARY_LENGTH + 2 + SUMMARY_LENGTH));
-    assert(val[SUMMARY_LENGTH] == '.' && val[SUMMARY_LENGTH + 1] == '.');
+    assert(strcmp(get_flat(1)->value, "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf") == 0);
 
     cs_display_renderer_reset();
     cs_trusted_name_cache_reset();
     assert(mock_mem_outstanding() == 0);
 }
 
-// A cached name whose type is outside the field's allow-list is not used; the
-// short base58 address is shown instead.
+// A cached name whose type is outside the field's allow-list is not used; the base58
+// address is shown instead.
 static void test_render_trusted_name_type_not_allowed(void) {
     printf("  test_render_trusted_name_type_not_allowed\n");
     mock_mem_reset();
@@ -1566,9 +1602,7 @@ static void test_render_trusted_name_type_not_allowed(void) {
 
     bool survivor = true;
     assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
-    const char *val = get_flat(1)->value;
-    assert(strcmp(val, "Jupiter") != 0);
-    assert(strlen(val) == (size_t) (SUMMARY_LENGTH + 2 + SUMMARY_LENGTH));
+    assert(strcmp(get_flat(1)->value, "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf") == 0);
 
     cs_display_renderer_reset();
     cs_trusted_name_cache_reset();
@@ -3336,6 +3370,7 @@ int main(void) {
     test_header_value_with_program_name();
     test_header_value_fallback_to_program_address();
     test_render_mixed_argument_and_account_fields();
+    test_render_constant_account_and_raw();
     test_render_amount_with_decimals();
     test_render_amount_zero_decimals();
     test_render_amount_max_label();
@@ -3370,7 +3405,7 @@ int main(void) {
     test_render_unit_signed_negative_prefix();
     test_render_unit_signed_minimum();
     test_display_renderer_append();
-    test_render_account_short_form();
+    test_render_argument_account_address();
     test_render_trusted_name_resolved();
     test_render_trusted_name_long();
     test_render_trusted_name_cache_miss();

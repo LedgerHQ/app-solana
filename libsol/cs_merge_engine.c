@@ -2825,6 +2825,11 @@ static int annotate_one_port(cs_resolved_port_t *resolved_port,
     // A port with no ACTIVE_WHEN keeps the loop below unentered, so it stays active.
     enum cs_port_activation activation = CS_PORT_ACTIVATION_ACTIVE;
     bool saw_unresolved = false;
+    // Every predicate reads the port's account, so an unset one leaves them no subject.
+    if (!resolved_port->resolved) {
+        PRINTF("annotate_one_port: the port's account is unset\n");
+        activation = CS_PORT_ACTIVATION_INACTIVE;
+    }
     while (offset < template_port->active_when_size && activation != CS_PORT_ACTIVATION_INACTIVE) {
         uint8_t opcode = template_port->active_when[offset];
         offset++;

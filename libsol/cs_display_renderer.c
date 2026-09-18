@@ -806,37 +806,8 @@ static int format_account(const idl_resolved_leaf_t *leaf, char *value_out, size
     return 0;
 }
 
-// PARAM_ACCOUNT: an argument resolving to a 32-byte address, rendered as a
-// base58 short form.
-static int format_account_short(const idl_resolved_leaf_t *leaf,
-                                char *value_out,
-                                size_t value_out_size) {
-    char full[BASE58_PUBKEY_LENGTH];
-
-    if (!leaf_is_pubkey(leaf)) {
-        PRINTF("format_account_short: leaf is no address\n");
-        return -1;
-    }
-    if (encode_base58(leaf->value, PUBKEY_SIZE, full, sizeof(full)) != 0) {
-        PRINTF("format_account_short: base58 encode failed\n");
-        return -1;
-    }
-    if (value_out_size < BASE58_PUBKEY_SHORT) {
-        PRINTF("format_account_short: output buffer too small (%u < %u)\n",
-               (unsigned) value_out_size,
-               (unsigned) BASE58_PUBKEY_SHORT);
-        return -1;
-    }
-    if (print_summary(full, value_out, BASE58_PUBKEY_SHORT, SUMMARY_LENGTH, SUMMARY_LENGTH) != 0) {
-        PRINTF("format_account_short: print_summary failed\n");
-        return -1;
-    }
-    PRINTF("format_account_short: rendered value=%s\n", value_out);
-    return 0;
-}
-
-// PARAM_TRUSTED_NAME: show the cached name for the address leaf, or its short
-// base58 form when no permitted name exists.
+// PARAM_TRUSTED_NAME: show the cached name for the address leaf, or its base58 address
+// when no permitted name exists.
 static int format_trusted_name(const idl_resolved_leaf_t *leaf,
                                const cs_format_trusted_name_t *format,
                                char *value_out,
@@ -849,14 +820,12 @@ static int format_trusted_name(const idl_resolved_leaf_t *leaf,
     if (resolve_trusted_name(leaf, format->allowed_types_mask, value_out, value_out_size)) {
         return 0;
     } else {
-        PRINTF(
-            "format_trusted_name: no permitted name, rendering short "
-            "address\n");
-        return format_account_short(leaf, value_out, value_out_size);
+        PRINTF("format_trusted_name: no permitted name, rendering the address\n");
+        return format_account(leaf, value_out, value_out_size);
     }
 }
 
-// ACCOUNT_PATH: cached trusted name, else the full base58 address.
+// An account address: cached trusted name, else the base58 address.
 static int format_account_named(const idl_resolved_leaf_t *leaf,
                                 char *value_out,
                                 size_t value_out_size) {
@@ -864,17 +833,6 @@ static int format_account_named(const idl_resolved_leaf_t *leaf,
         return 0;
     } else {
         return format_account(leaf, value_out, value_out_size);
-    }
-}
-
-// PARAM_ACCOUNT: cached trusted name, else the short base58 address.
-static int format_account_short_named(const idl_resolved_leaf_t *leaf,
-                                      char *value_out,
-                                      size_t value_out_size) {
-    if (resolve_trusted_name(leaf, 0, value_out, value_out_size)) {
-        return 0;
-    } else {
-        return format_account_short(leaf, value_out, value_out_size);
     }
 }
 
@@ -1320,7 +1278,7 @@ static int format_argument_field(const cs_display_field_t *field,
             return format_unit(leaf, &field->argument.format.unit, value_out, value_out_size);
 
         case CS_PARAM_TYPE_ACCOUNT:
-            return format_account_short_named(leaf, value_out, value_out_size);
+            return format_account_named(leaf, value_out, value_out_size);
 
         case CS_PARAM_TYPE_TRUSTED_NAME:
             return format_trusted_name(leaf,
@@ -1336,6 +1294,22 @@ static int format_argument_field(const cs_display_field_t *field,
                    field->argument.param_type);
             return -1;
     }
+}
+
+// Render a descriptor-embedded literal.
+static int format_constant_field(const cs_display_field_t *field,
+                                 const idl_resolved_leaf_t *leaf,
+                                 char *value_out,
+                                 size_t value_out_size) {
+    int status;
+    if (field->constant.param_type == CS_PARAM_TYPE_ACCOUNT) {
+        PRINTF("format_constant_field: constant is an address\n");
+        status = format_account_named(leaf, value_out, value_out_size);
+    } else {
+        PRINTF("format_constant_field: param_type=%i\n", field->constant.param_type);
+        status = format_leaf(leaf, value_out, value_out_size);
+    }
+    return status;
 }
 
 // Dispatch on the field's source.
@@ -1357,7 +1331,7 @@ static int format_field(const cs_display_field_t *field,
             return format_account_named(leaf, value_out, value_out_size);
 
         case CS_VALUE_SOURCE_CONSTANT:
-            return format_leaf(leaf, value_out, value_out_size);
+            return format_constant_field(field, leaf, value_out, value_out_size);
 
         default:
             PRINTF("format_field: unsupported source %d\n", field->source);
@@ -1593,8 +1567,7 @@ static size_t argument_render_capacity(const cs_display_field_t *field,
 
         case CS_PARAM_TYPE_ACCOUNT:
         case CS_PARAM_TYPE_TRUSTED_NAME:
-            // Either the cached trusted name or the short base58 form.
-            return larger_capacity(trusted_name_capacity(leaf), BASE58_PUBKEY_SHORT);
+            return larger_capacity(trusted_name_capacity(leaf), base58_capacity(PUBKEY_SIZE));
 
         case CS_PARAM_TYPE_STRING:
             return string_render_capacity(&field->argument.format.string, leaf);
@@ -1604,6 +1577,21 @@ static size_t argument_render_capacity(const cs_display_field_t *field,
                    field->argument.param_type);
             return 0;
     }
+}
+
+// Bytes a CONSTANT field's rendering can need.
+static size_t constant_render_capacity(const cs_display_field_t *field,
+                                       const idl_resolved_leaf_t *leaf) {
+    size_t needed;
+    if (field->constant.param_type == CS_PARAM_TYPE_ACCOUNT) {
+        needed = larger_capacity(trusted_name_capacity(leaf), base58_capacity(PUBKEY_SIZE));
+    } else {
+        needed = leaf_render_capacity(leaf);
+    }
+    PRINTF("constant_render_capacity: param_type=%i needed=%u\n",
+           field->constant.param_type,
+           (unsigned) needed);
+    return needed;
 }
 
 // Bytes this field's rendering can need, so the value buffer is sized to the field rather
@@ -1624,7 +1612,7 @@ static size_t field_render_capacity(const cs_display_field_t *field,
             return larger_capacity(trusted_name_capacity(leaf), base58_capacity(PUBKEY_SIZE));
 
         case CS_VALUE_SOURCE_CONSTANT:
-            return leaf_render_capacity(leaf);
+            return constant_render_capacity(field, leaf);
 
         default:
             PRINTF("field_render_capacity: unsupported source %d\n", field->source);
@@ -2028,9 +2016,6 @@ static int render_instruction_fields(cs_display_instruction_t *display_instructi
         size_t next_field = 0;
         switch (field_step(instruction, field, &next_field)) {
             case CS_FIELD_STEP_ABSENT:
-                // A path that descends through an absent option, an empty array or a variant
-                // the discriminator did not select reaches no leaf. The transaction says the
-                // value is not there, so the field does not exist here and is left out.
                 break;
 
             case CS_FIELD_STEP_RUN:
