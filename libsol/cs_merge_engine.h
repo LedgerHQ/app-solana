@@ -74,7 +74,7 @@ typedef struct cs_resolved_port_s {
     // False only for a slot the descriptor declared optional and the transaction left
     // unset; any other unreachable address refuses before the merge.
     bool resolved;
-    uint8_t activation;  // enum cs_port_activation, written by the Annotate stage
+    uint8_t activation;        // enum cs_port_activation, written by the Annotate stage
     const uint8_t *account;    // resolved port account, or NULL
     uint8_t account_index;     // accounts-array slot `account` resolved to
     uint8_t value_kind;        // enum cs_value_kind

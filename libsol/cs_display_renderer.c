@@ -1869,12 +1869,8 @@ static int render_iteration_run(cs_display_instruction_t *display_instruction,
                                           width) != 0) {
                     continue;
                 }
-                if (render_field(display_instruction,
-                                 instruction,
-                                 f,
-                                 v,
-                                 ordinal,
-                                 instance_count) != 0) {
+                if (render_field(display_instruction, instruction, f, v, ordinal, instance_count) !=
+                    0) {
                     PRINTF("render_iteration_run: field=%u value=%u render failed\n",
                            (unsigned) f,
                            (unsigned) v);
@@ -1959,8 +1955,7 @@ static int count_rendered_fields(const cs_instruction_result_t *instruction, siz
                 break;
 
             default:
-                PRINTF("count_rendered_fields: unclassified step at field=%u\n",
-                       (unsigned) field);
+                PRINTF("count_rendered_fields: unclassified step at field=%u\n", (unsigned) field);
                 status = -1;
                 break;
         }

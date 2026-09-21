@@ -35,7 +35,8 @@ static void expected_digest(const substructure_t *substructures,
         frame[0] = substructures[i].type;
         U4BE_ENCODE(frame, 1, (uint32_t) substructures[i].tlv_size);
         CX_ASSERT(cx_hash_update((cx_hash_t *) &ctx, frame, sizeof(frame)));
-        CX_ASSERT(cx_hash_update((cx_hash_t *) &ctx, substructures[i].tlv, substructures[i].tlv_size));
+        CX_ASSERT(
+            cx_hash_update((cx_hash_t *) &ctx, substructures[i].tlv, substructures[i].tlv_size));
     }
     CX_ASSERT(cx_hash_final((cx_hash_t *) &ctx, out));
 }
@@ -82,7 +83,8 @@ void test_inactive_state() {
     bool complete = true;
     assert(cs_substructure_check_complete(&complete) == -1);
     assert(complete == true);  // left untouched by the refused call
-    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, (const uint8_t *) "refused", 7) == -1);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, (const uint8_t *) "refused", 7) ==
+           -1);
 }
 
 void test_reset_returns_to_inactive() {
@@ -174,16 +176,24 @@ void test_recut_of_same_byte_stream_never_completes() {
 
     // The authored cut reaches the target.
     cs_substructure_begin(target);
-    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, authored_first, sizeof(authored_first)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT,
+                               authored_first,
+                               sizeof(authored_first)) == 0);
     assert(query_complete() == false);
-    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, authored_second, sizeof(authored_second)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT,
+                               authored_second,
+                               sizeof(authored_second)) == 0);
     assert(query_complete() == true);
 
     // The recut cut of the very same byte stream does not.
     cs_substructure_begin(target);
-    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, recut_first, sizeof(recut_first)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT,
+                               recut_first,
+                               sizeof(recut_first)) == 0);
     assert(query_complete() == false);
-    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, recut_second, sizeof(recut_second)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT,
+                               recut_second,
+                               sizeof(recut_second)) == 0);
     assert(query_complete() == false);
 }
 
@@ -209,7 +219,8 @@ void test_multiple_substructures_match() {
     cs_substructure_begin(target);
     assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)) == 0);
     assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)) == 0);
-    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, other_port, sizeof(other_port)) == 0);
+    assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, other_port, sizeof(other_port)) ==
+           0);
     assert(query_complete() == true);
 }
 
@@ -238,7 +249,8 @@ void test_wrong_data_never_completes() {
 
     const uint8_t expected[] = {0xde, 0xad, 0xbe, 0xef};
     const uint8_t actual[] = {0xfe, 0xed, 0xfa, 0xce};
-    const substructure_t authored[] = {{SUBSTRUCTURE_TYPE_DISPLAY_FIELD, expected, sizeof(expected)}};
+    const substructure_t authored[] = {
+        {SUBSTRUCTURE_TYPE_DISPLAY_FIELD, expected, sizeof(expected)}};
     uint8_t target[CX_SHA256_SIZE];
     expected_digest(authored, 1, target);
 

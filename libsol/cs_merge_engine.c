@@ -223,8 +223,8 @@ static bool port_has_token(const cs_resolved_port_t *port) {
 // that holding no mint is a gap rather than an answer. NULL names no token and NATIVE names
 // the wrapped-SOL mint outright, so neither of those is one.
 static bool port_token_is_a_reference(const cs_resolved_port_t *port) {
-    bool is_reference =
-        (port->token_kind != CS_TOKEN_KIND_NULL && port->token_kind != CS_TOKEN_KIND_NATIVE);
+    bool is_reference = (port->token_kind != CS_TOKEN_KIND_NULL &&
+                         port->token_kind != CS_TOKEN_KIND_NATIVE);
     PRINTF("port_token_is_a_reference: token_kind=%d is_reference=%d\n",
            port->token_kind,
            is_reference);
@@ -397,8 +397,7 @@ static bool value_kinds_compatible(uint8_t output_kind, uint8_t input_kind) {
     // NATIVE then as SPL_TOKEN. Any other kind is unknown here and lines up with nothing.
     bool compatible = (output_kind == CS_VALUE_KIND_NATIVE ||
                        output_kind == CS_VALUE_KIND_SPL_TOKEN) &&
-                      (input_kind == CS_VALUE_KIND_NATIVE ||
-                       input_kind == CS_VALUE_KIND_SPL_TOKEN);
+                      (input_kind == CS_VALUE_KIND_NATIVE || input_kind == CS_VALUE_KIND_SPL_TOKEN);
     if (!compatible) {
         PRINTF("value_kinds_compatible: unknown kind (%d, %d)\n", output_kind, input_kind);
     }
@@ -861,9 +860,7 @@ static void known_balance_set(merge_scratch_t *scratch,
         }
     }
     PRINTF("known_balance_set: balance now known in one more domain\n");
-    memcpy(&scratch->known_balances[scratch->known_balance_count].domain,
-           domain,
-           sizeof(*domain));
+    memcpy(&scratch->known_balances[scratch->known_balance_count].domain, domain, sizeof(*domain));
     scratch->known_balances[scratch->known_balance_count].amount_le = amount_le;
     scratch->known_balances[scratch->known_balance_count].amount_size = amount_size;
     scratch->known_balances[scratch->known_balance_count].amount_leaf_kind = amount_leaf_kind;
@@ -917,8 +914,7 @@ static void seed_attested_empty_balances(merge_scratch_t *scratch) {
 }
 
 // Drop every balance one instruction's execution could have changed.
-static void forget_written_balances(const cs_instruction_result_t *item,
-                                    merge_scratch_t *scratch) {
+static void forget_written_balances(const cs_instruction_result_t *item, merge_scratch_t *scratch) {
     // A writable list the device could not complete could name any account at all, so no
     // figure it holds survives one.
     if (!item->writable_complete) {
@@ -1470,16 +1466,14 @@ static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *
             if (far_leg == NULL) {
                 // The leg the count promised is not there, so nothing can be said about
                 // what it moves and the collapse is refused over it.
-                PRINTF("collect_unbounded_propagated_accounts: far leg %d is missing\n",
-                       (int) leg);
+                PRINTF("collect_unbounded_propagated_accounts: far leg %d is missing\n", (int) leg);
                 rc = -1;
             } else if (far_leg->is_symbolic) {
-                PRINTF("collect_unbounded_propagated_accounts: far leg %d hands on a whole "
-                       "balance\n",
-                       (int) leg);
-                const cs_resolved_port_t *bound = downstream_far_leg_bound(consumed,
-                                                                           far_leg,
-                                                                           leg);
+                PRINTF(
+                    "collect_unbounded_propagated_accounts: far leg %d hands on a whole "
+                    "balance\n",
+                    (int) leg);
+                const cs_resolved_port_t *bound = downstream_far_leg_bound(consumed, far_leg, leg);
                 if (bound != NULL) {
                     // The consumed instruction is the one reading that balance, so it is
                     // the party a reset scope has to admit.
@@ -1496,9 +1490,10 @@ static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *
             if (consumed->template->ports[p].direction == CS_PORT_DIRECTION_INPUT &&
                 cs_port_is_active(&consumed->resolved_ports[p]) &&
                 consumed->resolved_ports[p].is_symbolic) {
-                PRINTF("collect_unbounded_propagated_accounts: far leg %d drains a whole "
-                       "balance\n",
-                       (int) p);
+                PRINTF(
+                    "collect_unbounded_propagated_accounts: far leg %d drains a whole "
+                    "balance\n",
+                    (int) p);
                 // The consumed instruction is the one reading that balance, so it is the
                 // party a reset scope has to admit.
                 rc = record_symbolic_leg(guarded,
@@ -1967,9 +1962,10 @@ static void run_merge_scan(cs_instruction_result_t *walked_instructions,
                 if (!scratch->states[upstream].merged_from[downstream] &&
                     touches_upstream_outputs(&walked_instructions[upstream],
                                              &walked_instructions[downstream])) {
-                    PRINTF("run_merge_scan: folded instruction %d touches the junction, "
-                           "stopping the scan\n",
-                           (int) downstream);
+                    PRINTF(
+                        "run_merge_scan: folded instruction %d touches the junction, "
+                        "stopping the scan\n",
+                        (int) downstream);
                     downstream = count;
                 } else {
                     PRINTF("run_merge_scan: instruction %d is folded away, skipping it\n",
@@ -2060,8 +2056,7 @@ static enum cs_predicate_result port_is_creation_marker(const cs_resolved_port_t
     if (port_moves_no_value(port)) {
         PRINTF("port_is_creation_marker: zero under no token, a creation\n");
         result = CS_PREDICATE_HOLDS;
-    } else if (port_amount_is_zero(port) && port->mint == NULL &&
-               port_token_is_a_reference(port)) {
+    } else if (port_amount_is_zero(port) && port->mint == NULL && port_token_is_a_reference(port)) {
         // Zero, but the port means to name a token and no attestation resolved it. Reading
         // that as the absent token of a marker would answer an unknown as a fact.
         PRINTF("port_is_creation_marker: the token went unread, cannot tell\n");
@@ -2098,19 +2093,21 @@ static enum cs_predicate_result condition_created_in_transaction_result(
             }
             if (walked_instructions[i].resolved_ports[p].activation ==
                 CS_PORT_ACTIVATION_UNRESOLVED) {
-                PRINTF("condition_created_in_transaction_result: instruction %d lost a port "
-                       "on the target\n",
-                       (int) i);
+                PRINTF(
+                    "condition_created_in_transaction_result: instruction %d lost a port "
+                    "on the target\n",
+                    (int) i);
                 unknown = true;
             } else if (cs_port_is_active(&walked_instructions[i].resolved_ports[p]) &&
                        walked_instructions[i].template->ports[p].direction ==
                            CS_PORT_DIRECTION_OUTPUT) {
-                enum cs_predicate_result marker =
-                    port_is_creation_marker(&walked_instructions[i].resolved_ports[p]);
+                enum cs_predicate_result marker = port_is_creation_marker(
+                    &walked_instructions[i].resolved_ports[p]);
                 if (marker == CS_PREDICATE_HOLDS) {
-                    PRINTF("condition_created_in_transaction_result: instruction %d creates "
-                           "the target\n",
-                           (int) i);
+                    PRINTF(
+                        "condition_created_in_transaction_result: instruction %d creates "
+                        "the target\n",
+                        (int) i);
                     created = true;
                 } else if (marker == CS_PREDICATE_UNRESOLVED) {
                     unknown = true;
@@ -2163,9 +2160,8 @@ static enum cs_predicate_result condition_is_device_signer_result(
             continue;
         }
         bound = true;
-        owned = (memcmp(context->owner_bindings[b].owner,
-                        context->device_signer,
-                        PUBKEY_SIZE) == 0);
+        owned = (memcmp(context->owner_bindings[b].owner, context->device_signer, PUBKEY_SIZE) ==
+                 0);
     }
     enum cs_predicate_result result = CS_PREDICATE_UNRESOLVED;
     if (owned) {
@@ -3030,12 +3026,7 @@ static void retract_uncovered_hides(const cs_instruction_result_t *walked_instru
         // The rule sets run again rather than the forward pass naming the survivor that
         // justified the hide: a hide is owed a witness and not a named one, so another
         // survivor still covering it, or a second rule set still passing, keeps it hidden.
-        if (instruction_is_hidden(walked_instructions,
-                                  count,
-                                  index,
-                                  context,
-                                  survivors,
-                                  scratch)) {
+        if (instruction_is_hidden(walked_instructions, count, index, context, survivors, scratch)) {
             PRINTF("retract_uncovered_hides: instruction %d keeps its hide\n", (int) index);
         } else {
             PRINTF("retract_uncovered_hides: instruction %d has no surviving witness left\n",

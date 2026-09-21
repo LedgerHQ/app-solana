@@ -2023,8 +2023,9 @@ static int check_template_paths_inner(const cs_instruction_template_t *template)
     }
     for (size_t p = 0; p < template->port_count; p++) {
         if (template->ports[p].amount.has_value &&
-            check_stored_value_path(template->program_id, &template->ports[p].amount.value, false) !=
-                0) {
+            check_stored_value_path(template->program_id,
+                                    &template->ports[p].amount.value,
+                                    false) != 0) {
             PRINTF("substructure: port %d amount path refused\n", (int) p);
             return -1;
         }
@@ -2044,8 +2045,7 @@ static int check_template_paths_inner(const cs_instruction_template_t *template)
             PRINTF("substructure: reset %d value path refused\n", (int) r);
             return -1;
         }
-        if (template->account_resets[r].has_token &&
-            template->account_resets[r].token.has_value &&
+        if (template->account_resets[r].has_token && template->account_resets[r].token.has_value &&
             check_stored_value_path(template->program_id,
                                     &template->account_resets[r].token.value,
                                     false) != 0) {

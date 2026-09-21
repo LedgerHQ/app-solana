@@ -29,7 +29,7 @@
 #define FS_UNKNOWN  (SIZE_MAX)
 #define FS_VARIABLE (SIZE_MAX - 1)
 // Largest size that stays distinct from both sentinels.
-#define FS_MAX      (SIZE_MAX - 2)
+#define FS_MAX (SIZE_MAX - 2)
 
 // Width in bytes of a fixed-width numeric/pubkey primitive, or 0 if `kind` is
 // not such a primitive.
@@ -878,7 +878,8 @@ static int slot_append(walk_ctx_t *walk,
                        const uint8_t *value,
                        size_t value_size,
                        const path_match_t *match) {
-    if (walk->resolved[slot].value_count > 0 && walk->resolved[slot].key_width != match->key_count) {
+    if (walk->resolved[slot].value_count > 0 &&
+        walk->resolved[slot].key_width != match->key_count) {
         PRINTF("idl_walker: slot %d matched at %d wildcards, %d before\n",
                (int) slot,
                match->key_count,
@@ -887,8 +888,8 @@ static int slot_append(walk_ctx_t *walk,
     }
     if (walk->resolved[slot].value_count == walk->slot_capacity[slot]) {
         size_t grown_count = walk->slot_capacity[slot] + IDL_WALK_VALUE_STEP;
-        idl_resolved_leaf_t *values =
-            APP_MEM_REALLOC(walk->resolved[slot].values, grown_count * sizeof(idl_resolved_leaf_t));
+        idl_resolved_leaf_t *values = APP_MEM_REALLOC(walk->resolved[slot].values,
+                                                      grown_count * sizeof(idl_resolved_leaf_t));
         if (values == NULL) {
             PRINTF("idl_walker: slot %d cannot hold value %d\n",
                    (int) slot,
@@ -913,8 +914,8 @@ static int slot_append(walk_ctx_t *walk,
     walk->resolved[slot].values[walk->resolved[slot].value_count].value = value;
     walk->resolved[slot].values[walk->resolved[slot].value_count].value_size = value_size;
     for (uint8_t k = 0; k < match->key_count; k++) {
-        walk->resolved[slot].instance_keys[walk->resolved[slot].value_count * match->key_count + k] =
-            match->keys[k];
+        walk->resolved[slot].instance_keys[walk->resolved[slot].value_count * match->key_count +
+                                           k] = match->keys[k];
     }
     walk->resolved[slot].key_width = match->key_count;
     walk->resolved[slot].group_prefix_size = match->group_prefix_size;
@@ -1129,7 +1130,10 @@ static int step_children(walk_ctx_t *walk,
             select_child_inline(frame->kind, frame->child_i, &dci, &step_val);
             const uint8_t *inline_end = frame->source.inline_descriptor.end;
             const uint8_t *child_ptr;
-            if (idl_inline_child(&walk->inline_scratch, children_base, inline_end, dci,
+            if (idl_inline_child(&walk->inline_scratch,
+                                 children_base,
+                                 inline_end,
+                                 dci,
                                  &child_ptr) != 0) {
                 return -1;
             }
@@ -1328,7 +1332,8 @@ static int walk_top(walk_ctx_t *walk) {
                 // A count wider than the walker can index would be silently narrowed, and
                 // the walk would then walk a different array than the data states.
                 if (len > (uint64_t) SIZE_MAX) {
-                    PRINTF("idl_walker: ARRAY_PREFIXED count %llu exceeds addressable range\n", len);
+                    PRINTF("idl_walker: ARRAY_PREFIXED count %llu exceeds addressable range\n",
+                           len);
                     return -1;
                 }
                 frame->child_count = (size_t) len;

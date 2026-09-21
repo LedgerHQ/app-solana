@@ -891,10 +891,11 @@ int cs_instruction_template_commit(void) {
         // and a hide rule has no screen to remove.
         if (G_template_table->builder->display_field_count > 0 ||
             G_template_table->builder->hide_rule_count > 0) {
-            PRINTF("cs_instruction_template_commit: %d fields and %d hide rules under no "
-                   "OPERATION_TYPE\n",
-                   (int) G_template_table->builder->display_field_count,
-                   (int) G_template_table->builder->hide_rule_count);
+            PRINTF(
+                "cs_instruction_template_commit: %d fields and %d hide rules under no "
+                "OPERATION_TYPE\n",
+                (int) G_template_table->builder->display_field_count,
+                (int) G_template_table->builder->hide_rule_count);
             return -1;
         }
     }

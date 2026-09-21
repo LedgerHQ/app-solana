@@ -176,8 +176,9 @@ int idl_inline_span(idl_inline_scratch_t *scratch,
 
         if (depth == scratch->capacity) {
             size_t new_cap = scratch->capacity + IDL_INLINE_STACK_STEP;
-            idl_inline_span_frame_t *grown =
-                APP_MEM_REALLOC(scratch->frames, new_cap * sizeof(idl_inline_span_frame_t));
+            idl_inline_span_frame_t *grown = APP_MEM_REALLOC(
+                scratch->frames,
+                new_cap * sizeof(idl_inline_span_frame_t));
             if (grown == NULL) {
                 PRINTF("idl_inline: span stack growth failed\n");
                 return -1;

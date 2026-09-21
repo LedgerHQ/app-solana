@@ -135,8 +135,7 @@ static int append_owner_binding(owner_binding_map_t *map,
 
 // Find the mint of a token account, in the MINT_ASSOC bindings then in the attested cache.
 // Returns NULL when neither covers it.
-static const uint8_t *lookup_mint_binding(const mint_binding_map_t *map,
-                                          const uint8_t *token_ref) {
+static const uint8_t *lookup_mint_binding(const mint_binding_map_t *map, const uint8_t *token_ref) {
     for (size_t b = 0; b < map->count; b++) {
         if (memcmp(map->bindings[b].token_account, token_ref, PUBKEY_SIZE) == 0) {
             return map->bindings[b].mint;
@@ -152,8 +151,7 @@ static const uint8_t *lookup_mint_binding(const mint_binding_map_t *map,
 }
 
 // Resolve a token reference to its mint, per spec "Token amount metadata resolution".
-static const uint8_t *resolve_field_mint(const mint_binding_map_t *map,
-                                         const uint8_t *token_ref) {
+static const uint8_t *resolve_field_mint(const mint_binding_map_t *map, const uint8_t *token_ref) {
     const uint8_t *mint = lookup_mint_binding(map, token_ref);
     if (mint != NULL) {
         return mint;
@@ -236,11 +234,12 @@ static enum account_slot_resolution resolve_account_slot(const cs_transaction_t 
             outcome = ACCOUNT_SLOT_REFUSED;
         }
     } else {
-        const uint8_t *pubkey =
-            pubkey_from_account_index(cs_tx, header, instruction, account_index);
+        const uint8_t *pubkey = pubkey_from_account_index(cs_tx,
+                                                          header,
+                                                          instruction,
+                                                          account_index);
         if (pubkey == NULL) {
-            PRINTF("finalize cs: slot %d holds no determinable address, refusing\n",
-                   account_index);
+            PRINTF("finalize cs: slot %d holds no determinable address, refusing\n", account_index);
             outcome = ACCOUNT_SLOT_REFUSED;
         } else if (is_optional && strategy == CS_OPTIONAL_ACCOUNT_STRATEGY_PROGRAM_ID &&
                    memcmp(pubkey,
@@ -515,8 +514,12 @@ static int resolve_port_local(const cs_transaction_t *cs_tx,
     }
 
     const uint8_t *account = NULL;
-    enum account_slot_resolution outcome =
-        resolve_port_account(cs_tx, header, instruction, port, &account, &out->account_index);
+    enum account_slot_resolution outcome = resolve_port_account(cs_tx,
+                                                                header,
+                                                                instruction,
+                                                                port,
+                                                                &account,
+                                                                &out->account_index);
     if (outcome == ACCOUNT_SLOT_REFUSED) {
         return -1;
     }
@@ -539,8 +542,7 @@ static int resolve_port_local(const cs_transaction_t *cs_tx,
 
         // DIRECT non-ARGUMENT_PATH mint resolves now; RESOLVE waits for the binding
         // map (second pass); ARGUMENT_PATH mint is filled by the walker scatter.
-        if (port->has_token && port->token.kind == CS_TOKEN_KIND_DIRECT &&
-            port->token.has_value &&
+        if (port->has_token && port->token.kind == CS_TOKEN_KIND_DIRECT && port->token.has_value &&
             port->token.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
             const uint8_t *mint = resolve_pubkey_value_direct(cs_tx,
                                                               header,
@@ -827,8 +829,7 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                     PRINTF("finalize cs: reset %d DIRECT mint is absent, domain unknown\n",
                            (int) index);
                 } else if (leaf->kind != IDL_KIND_PUBKEY_32 || leaf->value_size != PUBKEY_SIZE) {
-                    PRINTF("finalize cs: reset %d DIRECT mint path is not a pubkey\n",
-                           (int) index);
+                    PRINTF("finalize cs: reset %d DIRECT mint path is not a pubkey\n", (int) index);
                     return -1;
                 } else {
                     result->resolved_resets[index].mint = leaf->value;
@@ -868,14 +869,14 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
             continue;
         }
         const uint8_t *pubkey = NULL;
-        enum account_slot_resolution outcome =
-            resolve_account_slot(cs_tx,
-                                 header,
-                                 instruction,
-                                 template->display_fields[f].account.index,
-                                 template->display_fields[f].account.has_optional_account_strategy,
-                                 template->display_fields[f].account.optional_account_strategy,
-                                 &pubkey);
+        enum account_slot_resolution outcome = resolve_account_slot(
+            cs_tx,
+            header,
+            instruction,
+            template->display_fields[f].account.index,
+            template->display_fields[f].account.has_optional_account_strategy,
+            template->display_fields[f].account.optional_account_strategy,
+            &pubkey);
         if (outcome == ACCOUNT_SLOT_REFUSED) {
             PRINTF("finalize cs: ACCOUNT_PATH field %d names no address\n", (int) f);
             return -1;
@@ -1264,9 +1265,9 @@ static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
 // account resets alike, once the transaction's binding map is complete. Returns 0, -1 on
 // error.
 static int resolve_token_mints(const cs_transaction_t *cs_tx,
-                              cs_instruction_result_t *walked_instructions,
-                              size_t count,
-                              const mint_binding_map_t *mint_map) {
+                               cs_instruction_result_t *walked_instructions,
+                               size_t count,
+                               const mint_binding_map_t *mint_map) {
     Parser parser = {cs_tx->transaction, cs_tx->transaction_size};
     MessageHeader header;
     if (parse_message_header(&parser, &header) != 0) {
@@ -1491,10 +1492,8 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
     }
 
     // Resolve RESOLVE-kind port token mints against the same completed map.
-    if (resolve_token_mints(cs_tx,
-                           walked_instructions,
-                           *walked_instructions_count,
-                           mint_map) != 0) {
+    if (resolve_token_mints(cs_tx, walked_instructions, *walked_instructions_count, mint_map) !=
+        0) {
         return -1;
     }
 

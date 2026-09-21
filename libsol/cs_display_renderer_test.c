@@ -64,23 +64,22 @@ static void add_field_instance(idl_resolved_slot_t *slot,
     memset(tpl##_fields, 0, sizeof(tpl##_fields));           \
     (tpl).display_fields = tpl##_fields
 
-#define RENDER_TEST_RESULT(res)                                       \
-    cs_instruction_result_t res;                                      \
-    idl_resolved_slot_t res##_resolved[TEST_RENDER_MAX_FIELDS];       \
-    idl_resolved_leaf_t res##_leaves[TEST_RENDER_MAX_FIELDS]          \
-                                    [TEST_RENDER_MAX_VALUES];         \
-    uint16_t res##_keys[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES]; \
-    const uint8_t *res##_field_mint[TEST_RENDER_MAX_FIELDS];          \
-    memset(&(res), 0, sizeof(res));                                   \
-    memset(res##_resolved, 0, sizeof(res##_resolved));                \
-    memset(res##_leaves, 0, sizeof(res##_leaves));                    \
-    memset(res##_keys, 0, sizeof(res##_keys));                        \
-    memset(res##_field_mint, 0, sizeof(res##_field_mint));            \
-    for (size_t slot_i = 0; slot_i < TEST_RENDER_MAX_FIELDS; slot_i++) {  \
-        res##_resolved[slot_i].values = res##_leaves[slot_i];         \
-        res##_resolved[slot_i].instance_keys = res##_keys[slot_i];    \
-    }                                                                 \
-    (res).resolved = res##_resolved;                                  \
+#define RENDER_TEST_RESULT(res)                                                       \
+    cs_instruction_result_t res;                                                      \
+    idl_resolved_slot_t res##_resolved[TEST_RENDER_MAX_FIELDS];                       \
+    idl_resolved_leaf_t res##_leaves[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES]; \
+    uint16_t res##_keys[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES];              \
+    const uint8_t *res##_field_mint[TEST_RENDER_MAX_FIELDS];                          \
+    memset(&(res), 0, sizeof(res));                                                   \
+    memset(res##_resolved, 0, sizeof(res##_resolved));                                \
+    memset(res##_leaves, 0, sizeof(res##_leaves));                                    \
+    memset(res##_keys, 0, sizeof(res##_keys));                                        \
+    memset(res##_field_mint, 0, sizeof(res##_field_mint));                            \
+    for (size_t slot_i = 0; slot_i < TEST_RENDER_MAX_FIELDS; slot_i++) {              \
+        res##_resolved[slot_i].values = res##_leaves[slot_i];                         \
+        res##_resolved[slot_i].instance_keys = res##_keys[slot_i];                    \
+    }                                                                                 \
+    (res).resolved = res##_resolved;                                                  \
     (res).field_mint = res##_field_mint
 
 // Fetch a flat element by index, asserting that it exists.
@@ -857,7 +856,10 @@ static void test_render_enum_variant_name(void) {
     const char *variant_name = "Withdraw";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    set_field_value(&instr.resolved[0], IDL_KIND_ENUM, (const uint8_t *) variant_name, strlen(variant_name));
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_ENUM,
+                    (const uint8_t *) variant_name,
+                    strlen(variant_name));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -1780,7 +1782,10 @@ static void test_render_string_ascii(void) {
     const char *text = "hello";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_STRING_PREFIXED,
+                    (const uint8_t *) text,
+                    strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -2076,7 +2081,10 @@ static void test_render_string_base64(void) {
     const char *text = "Man";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_STRING_PREFIXED,
+                    (const uint8_t *) text,
+                    strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -2100,7 +2108,10 @@ static void test_render_string_base64_padding(void) {
     const char *text = "Ma";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_STRING_PREFIXED,
+                    (const uint8_t *) text,
+                    strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;
@@ -2128,7 +2139,10 @@ static void test_render_string_slice_source_bounded(void) {
     const char *text = "abcdef";
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, (const uint8_t *) text, strlen(text));
+    set_field_value(&instr.resolved[0],
+                    IDL_KIND_STRING_PREFIXED,
+                    (const uint8_t *) text,
+                    strlen(text));
     instr.resolved_count = 1;
 
     bool survivor = true;

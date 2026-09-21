@@ -803,8 +803,9 @@ static void test_add_constant_field_empty(void) {
     assert(builder != NULL);
 
     const uint8_t data[] = {0x01};
-    assert(cs_instruction_template_add_constant_field(data, 0, IDL_KIND_U8, CS_PARAM_TYPE_RAW,
-                                                      NULL) == -1);
+    assert(
+        cs_instruction_template_add_constant_field(data, 0, IDL_KIND_U8, CS_PARAM_TYPE_RAW, NULL) ==
+        -1);
     assert(builder->display_field_count == 0);
 
     cs_instruction_template_table_reset();

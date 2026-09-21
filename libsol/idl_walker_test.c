@@ -70,12 +70,7 @@ static int run_walk(const uint8_t *pool,
         assert(mock_mem_outstanding() == 0);
         return -1;
     }
-    int rc = idl_walker_run(data,
-                            data_size,
-                            TEST_PROGRAM_ID,
-                            tw->paths,
-                            tw->path_count,
-                            tw->slots);
+    int rc = idl_walker_run(data, data_size, TEST_PROGRAM_ID, tw->paths, tw->path_count, tw->slots);
     tw_count_resolved(tw);
     idl_pool_reset();
     assert(mock_mem_outstanding() == 0);
@@ -146,12 +141,7 @@ static int run_walk_enum(const uint8_t *pool,
         idl_pool_reset();
         return -1;
     }
-    int rc = idl_walker_run(data,
-                            data_size,
-                            TEST_PROGRAM_ID,
-                            tw->paths,
-                            tw->path_count,
-                            tw->slots);
+    int rc = idl_walker_run(data, data_size, TEST_PROGRAM_ID, tw->paths, tw->path_count, tw->slots);
     tw_count_resolved(tw);
     idl_pool_reset();
     return rc;
@@ -1599,19 +1589,8 @@ void test_enum_u64_discriminator_inline_payload() {
                              sizeof(inline_desc)) == 0);
 
     // disc=1 over eight LE bytes, payload u32 LE {DE,AD,BE,EF}, trailing u8=0xAB.
-    const uint8_t data[] = {0x01,
-                            0x00,
-                            0x00,
-                            0x00,
-                            0x00,
-                            0x00,
-                            0x00,
-                            0x00,
-                            0xDE,
-                            0xAD,
-                            0xBE,
-                            0xEF,
-                            0xAB};
+    const uint8_t data[] =
+        {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0xAB};
     const uint8_t enum_path[] = {0x01, 0x00};
     // The enum's step is the variant index written big-endian over the discriminator's
     // eight bytes, between the root struct's step and the payload struct's step.
@@ -1623,12 +1602,9 @@ void test_enum_u64_discriminator_inline_payload() {
     tw_add_path(&tw, 1, inner_u32_path, sizeof(inner_u32_path));
     tw_add_path(&tw, 2, trailing_u8_path, sizeof(trailing_u8_path));
 
-    assert(run_walk_enum(ENUM_U64_DISC_POOL,
-                         sizeof(ENUM_U64_DISC_POOL),
-                         2,
-                         data,
-                         sizeof(data),
-                         &tw) == 0);
+    assert(
+        run_walk_enum(ENUM_U64_DISC_POOL, sizeof(ENUM_U64_DISC_POOL), 2, data, sizeof(data), &tw) ==
+        0);
     assert(tw.resolved_count == 3);
     expect_resolved(&tw, 0, IDL_KIND_ENUM, (const uint8_t *) "Beta", 4);
     expect_resolved(&tw, 1, IDL_KIND_U32, &data[8], 4);

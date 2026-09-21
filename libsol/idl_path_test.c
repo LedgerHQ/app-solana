@@ -247,7 +247,7 @@ void test_path_reaches_the_visible_side_of_a_hidden_wrapper() {
     const uint8_t pool[] = {
         IDL_KIND_BYTES_FIXED,
         0x00,
-        0x04,  // 0: the hidden prefix
+        0x04,          // 0: the hidden prefix
         IDL_KIND_U64,  // 1: the visible inner
         IDL_KIND_HIDDEN_PREFIX,
         0,
@@ -405,10 +405,8 @@ void test_path_descends_an_enum_inside_a_variant() {
     const uint8_t inner_leaf[] = {0x05, 0x00, 0x01, 0x00, 0x00, 0x00};
     assert(idl_path_check(TEST_PROGRAM_ID, inner_leaf, sizeof(inner_leaf), true) == 0);
     const uint8_t inner_out_of_range[] = {0x05, 0x00, 0x01, 0x00, 0x05, 0x00};
-    assert(idl_path_check(TEST_PROGRAM_ID,
-                          inner_out_of_range,
-                          sizeof(inner_out_of_range),
-                          true) == -1);
+    assert(idl_path_check(TEST_PROGRAM_ID, inner_out_of_range, sizeof(inner_out_of_range), true) ==
+           -1);
 
     unload_pool_and_cache();
 }

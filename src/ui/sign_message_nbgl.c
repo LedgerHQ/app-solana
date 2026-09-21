@@ -495,8 +495,7 @@ int ui_clear_signing_review(void) {
     for (size_t index = 0; index < flat_count; index++) {
         cs_display_flat_element_t flat;
         if (cs_display_renderer_flat_element(index, &flat) != 0) {
-            PRINTF("ui_clear_signing_review: flat element failed at index %u\n",
-                   (unsigned) index);
+            PRINTF("ui_clear_signing_review: flat element failed at index %u\n", (unsigned) index);
             return -1;
         }
         if (!is_text_reviewable(flat.value)) {
@@ -563,20 +562,20 @@ int ui_clear_signing_review(void) {
                                    &G_warning,
                                    ui_signing_review_choice);
     } else {
-        nbgl_useCaseAdvancedReview(TYPE_TRANSACTION,
-                                   &G_content,
-                                   &ICON_SIGN_MENU,
-                                   "Review transaction",
-                                   NULL,
+        nbgl_useCaseAdvancedReview(
+            TYPE_TRANSACTION,
+            &G_content,
+            &ICON_SIGN_MENU,
+            "Review transaction",
+            NULL,
 #ifdef SCREEN_SIZE_WALLET
-                                   maybe_warning_confirmation(
-                                       "Sign transaction on the Solana network?"),
+            maybe_warning_confirmation("Sign transaction on the Solana network?"),
 #else
-                                   NULL,
+            NULL,
 #endif
-                                   NULL,
-                                   &G_warning,
-                                   ui_signing_review_choice);
+            NULL,
+            &G_warning,
+            ui_signing_review_choice);
     }
     return 0;
 }

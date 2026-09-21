@@ -21,7 +21,10 @@ typedef struct path_node_s {
 
 // Read one big-endian step of `width` bytes at `offset`. Returns 0, -1 when the packed path
 // is too short to hold it.
-static int read_step(const uint8_t *path, size_t path_size, size_t offset, size_t width,
+static int read_step(const uint8_t *path,
+                     size_t path_size,
+                     size_t offset,
+                     size_t width,
                      uint32_t *out_value) {
     if (offset + width > path_size) {
         PRINTF("idl_path: packed step at offset %d runs past the %d byte path\n",
@@ -39,8 +42,7 @@ static int read_step(const uint8_t *path, size_t path_size, size_t offset, size_
 
 // Check one step through an array node. Returns 0, -1 when the step addresses elements the
 // descriptor cannot vouch for.
-static int check_array_step(const idl_pool_entry_t *entry, uint32_t step,
-                            bool iteration_allowed) {
+static int check_array_step(const idl_pool_entry_t *entry, uint32_t step, bool iteration_allowed) {
     if (step == IDL_PATH_ITERATE_ALL) {
         if (!iteration_allowed) {
             PRINTF("idl_path: iterate-all step where the use site takes exactly one value\n");
@@ -66,7 +68,9 @@ static int check_array_step(const idl_pool_entry_t *entry, uint32_t step,
 
 // Report which child of `entry` the step value `step` names, as a position among the
 // children the node declares. Returns 0, -1 when the node has no such child.
-static int step_to_child(const idl_pool_entry_t *entry, uint32_t step, bool iteration_allowed,
+static int step_to_child(const idl_pool_entry_t *entry,
+                         uint32_t step,
+                         bool iteration_allowed,
                          size_t *out_child) {
     if (idl_kind_is_array(entry->kind)) {
         if (check_array_step(entry, step, iteration_allowed) != 0) {
@@ -100,9 +104,7 @@ static int step_to_child(const idl_pool_entry_t *entry, uint32_t step, bool iter
         *out_child = step;
     }
     if (*out_child >= entry->ref_count) {
-        PRINTF("idl_path: node of kind %d declares no child %d\n",
-               entry->kind,
-               (int) *out_child);
+        PRINTF("idl_path: node of kind %d declares no child %d\n", entry->kind, (int) *out_child);
         return -1;
     }
     return 0;
@@ -137,8 +139,10 @@ static int enter_child(idl_inline_scratch_t *scratch, path_node_t *node, size_t 
 // Move `node` down into the variant `step` of the enum it stands on. Returns 0 with
 // *descended false when the cache holds no descriptor for that variant, or -1 when no
 // field can exist under it.
-static int enter_variant(idl_inline_scratch_t *scratch, path_node_t *node,
-                         const uint8_t program_id[PUBKEY_SIZE], uint32_t step,
+static int enter_variant(idl_inline_scratch_t *scratch,
+                         path_node_t *node,
+                         const uint8_t program_id[PUBKEY_SIZE],
+                         uint32_t step,
                          bool *descended) {
     *descended = false;
     if (step >= node->entry.total_variants) {

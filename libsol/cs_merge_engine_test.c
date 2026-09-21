@@ -1607,9 +1607,7 @@ static void test_native_pre_balance_zero_without_mint_and_owner_admits(void) {
 // instruction writing the junction still needs a reset of its own to be excused.
 // The wrap chain with the junction leg moved into one mint's token domain, so what the
 // guard has to be given is a claim about tokens rather than about lamports.
-static void build_token_wrap_chain(test_item_t *create,
-                                   test_item_t *transfer,
-                                   test_item_t *wrap) {
+static void build_token_wrap_chain(test_item_t *create, test_item_t *transfer, test_item_t *wrap) {
     build_wrap_chain(create, transfer, wrap);
     item_set_port_value_kind(transfer, 1, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(transfer, 1, MINT_X);
