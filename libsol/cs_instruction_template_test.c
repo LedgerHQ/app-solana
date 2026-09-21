@@ -210,6 +210,7 @@ static void test_add_display_path(void) {
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
+    assert(cs_instruction_template_set_operation_type("Transfer", 8) == 0);
     const uint8_t path1[] = {0x20, 0x00};
     const uint8_t path2[] = {0x20, 0x01};
     assert(cs_instruction_template_add_display_path(path1,
@@ -433,6 +434,87 @@ static void test_commit_port_without_operation_type_refused(void) {
 
     // The same template commits once it declares what the instruction does.
     assert(cs_instruction_template_set_operation_type("Transfer", 8) == 0);
+    assert(cs_instruction_template_commit() == 0);
+    assert(cs_instruction_template_committed_count() == 1);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An instruction with an empty OPERATION_TYPE is removed before any screen is built, so a
+// display field on it can never be shown. The commit refuses the descriptor.
+static void test_commit_display_field_without_operation_type_refused(void) {
+    printf("  test_commit_display_field_without_operation_type_refused\n");
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+    memcpy(builder->program_id, PROGRAM_A, 32);
+    assert(cs_instruction_template_set_discriminator(DISC_A, sizeof(DISC_A)) == 0);
+    assert(cs_instruction_template_add_account_field(0, "Signer", NULL) == 0);
+
+    assert(cs_instruction_template_commit() == -1);
+    assert(cs_instruction_template_committed_count() == 0);
+
+    assert(cs_instruction_template_set_operation_type("Transfer", 8) == 0);
+    assert(cs_instruction_template_commit() == 0);
+    assert(cs_instruction_template_committed_count() == 1);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The hide rules only apply to instructions that still have a screen. An instruction with
+// an empty OPERATION_TYPE has none, so the commit refuses a HIDE_RULE on it.
+static void test_commit_hide_rule_without_operation_type_refused(void) {
+    printf("  test_commit_hide_rule_without_operation_type_refused\n");
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+    memcpy(builder->program_id, PROGRAM_A, 32);
+    assert(cs_instruction_template_set_discriminator(DISC_A, sizeof(DISC_A)) == 0);
+
+    uint8_t account_index = 0;
+    cs_hide_rule_t rule;
+    memset(&rule, 0, sizeof(rule));
+    rule.condition = CS_HIDE_CONDITION_IS_SIGNER;
+    rule.target.source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    rule.target.payload = &account_index;
+    rule.target.payload_size = sizeof(account_index);
+    assert(cs_instruction_template_add_hide_rule(&rule) == 0);
+
+    assert(cs_instruction_template_commit() == -1);
+    assert(cs_instruction_template_committed_count() == 0);
+
+    assert(cs_instruction_template_set_operation_type("Transfer", 8) == 0);
+    assert(cs_instruction_template_commit() == 0);
+    assert(cs_instruction_template_committed_count() == 1);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An ACCOUNT_RESET is accepted, because the safe-account set is built before the removal.
+// The reset declares a balance the merge engine uses even when no screen shows it.
+static void test_commit_account_reset_without_operation_type_admitted(void) {
+    printf("  test_commit_account_reset_without_operation_type_admitted\n");
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+    memcpy(builder->program_id, PROGRAM_A, 32);
+    assert(cs_instruction_template_set_discriminator(DISC_A, sizeof(DISC_A)) == 0);
+
+    cs_account_reset_t reset;
+    memset(&reset, 0, sizeof(reset));
+    reset.value_kind = CS_VALUE_KIND_NATIVE;
+    reset.require_native_pre_balance_zero = true;
+    assert(cs_instruction_template_add_account_reset(&reset) == 0);
+
     assert(cs_instruction_template_commit() == 0);
     assert(cs_instruction_template_committed_count() == 1);
 
@@ -936,6 +1018,9 @@ int main(void) {
     test_add_display_field_growth_alloc_fail();
     test_commit_no_builder();
     test_commit_port_without_operation_type_refused();
+    test_commit_display_field_without_operation_type_refused();
+    test_commit_hide_rule_without_operation_type_refused();
+    test_commit_account_reset_without_operation_type_admitted();
     test_commit_grows_past_old_cap();
     test_commit_pool_exhaustion_refused();
     test_open_discards_previous_builder();

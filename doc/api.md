@@ -335,8 +335,9 @@ The digest covers each substructure framed as `SUBSTRUCT_TYPE` (uint8) then its 
 
 An empty `OPERATION_TYPE` declares an instruction carrying no user-facing meaning, such as a
 bridge tracker or an oracle refresh. It is still walked and still feeds the merge guards with
-its writable accounts and its `ACCOUNT_RESET`s, but it is dropped from the review, together
-with any display field its descriptor carries.
+its writable accounts and its `ACCOUNT_RESET`s, but it never reaches the review. Such a
+descriptor must declare no substructure other than `ACCOUNT_RESET`. See
+[PROVIDE INSTRUCTION SUBSTRUCTURE](#provide-instruction-substructure).
 
 A descriptor announcing the SHA-256 of the empty byte string declares no substructure at all.
 No `PROVIDE INSTRUCTION SUBSTRUCTURE` follows it, so the template is committed by this command
@@ -405,6 +406,18 @@ indistinguishable from a container that stated it holds nothing.
 | VALUE_FLOW_PORT     |   01    |
 | HIDE_RULE           |   02    |
 | ACCOUNT_RESET       |   03    |
+
+The device removes an instruction with an empty `OPERATION_TYPE` before it builds any screen
+and before it applies the hide rules. Such an instruction must declare `ACCOUNT_RESET` and
+nothing else:
+
+- A `VALUE_FLOW_PORT` declares value movement, and no screen shows that movement.
+- A `DISPLAY_FIELD` has no screen to write to.
+- A `HIDE_RULE` has no screen to remove.
+
+If the descriptor declares one of these three, the device refuses the template with `6CD0`
+when the substructure stream completes. An `ACCOUNT_RESET` is accepted, because the device
+builds the safe-account set before the removal.
 
 An `ACCOUNT_RESET` states what an account holds once the instruction has run, and the claim
 binds to the triple `(account, VALUE_KIND, mint)` rather than to the address alone. The
