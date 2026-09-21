@@ -32,7 +32,8 @@ bool cs_parse_value_from_buffer(const uint8_t *buf, size_t buf_size, cs_value_t 
     if (!cs_parse_value(&sub_payload, &ctx, &ctx.received_tags)) {
         return false;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(ctx.received_tags, CS_VALUE_TAG_SOURCE)) {
+    if (!TLV_CHECK_RECEIVED_TAGS(ctx.received_tags, CS_VALUE_TAG_SOURCE, CS_VALUE_TAG_PAYLOAD)) {
+        PRINTF("cs_parse_value_from_buffer: missing mandatory tag\n");
         return false;
     }
     memcpy(out, &ctx.value, sizeof(cs_value_t));

@@ -898,9 +898,9 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         }
         if (result_field_set_single(result,
                                     f,
-                                    template->display_fields[f].constant.kind,
-                                    template->display_fields[f].constant.data,
-                                    template->display_fields[f].constant.data_size) != 0) {
+                                    IDL_KIND_PUBKEY_32,
+                                    template->display_fields[f].constant.address,
+                                    PUBKEY_SIZE) != 0) {
             return -1;
         }
     }

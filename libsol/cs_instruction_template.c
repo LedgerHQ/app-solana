@@ -87,8 +87,8 @@ static void free_template_owned_buffers(cs_instruction_template_t *template) {
             APP_MEM_FREE_AND_NULL((void **) &template->display_fields[f].argument.path);
         }
         if (template->display_fields[f].source == CS_VALUE_SOURCE_CONSTANT &&
-            template->display_fields[f].constant.data != NULL) {
-            APP_MEM_FREE_AND_NULL((void **) &template->display_fields[f].constant.data);
+            template->display_fields[f].constant.address != NULL) {
+            APP_MEM_FREE_AND_NULL((void **) &template->display_fields[f].constant.address);
         }
         if (template->display_fields[f].source == CS_VALUE_SOURCE_ARGUMENT_PATH &&
             template->display_fields[f].argument.param_type == CS_PARAM_TYPE_UNIT &&
@@ -353,7 +353,8 @@ int cs_instruction_template_add_display_path(const uint8_t *path,
 
 int cs_instruction_template_add_account_field(uint8_t account_index,
                                               const char *name,
-                                              const uint8_t *optional_account_strategy) {
+                                              const uint8_t *optional_account_strategy,
+                                              const cs_format_trusted_name_t *trusted_name) {
     cs_instruction_template_t *builder = cs_instruction_template_current();
     if (builder == NULL) {
         PRINTF("cs_instruction_template_add_account_field: no builder open\n");
@@ -371,6 +372,7 @@ int cs_instruction_template_add_account_field(uint8_t account_index,
     }
     slot->source = CS_VALUE_SOURCE_ACCOUNT_PATH;
     slot->account.index = account_index;
+    memcpy(&slot->account.trusted_name, trusted_name, sizeof(slot->account.trusted_name));
     if (optional_account_strategy != NULL) {
         slot->account.has_optional_account_strategy = true;
         slot->account.optional_account_strategy = *optional_account_strategy;
@@ -382,47 +384,45 @@ int cs_instruction_template_add_account_field(uint8_t account_index,
     return 0;
 }
 
-int cs_instruction_template_add_constant_field(const uint8_t *data,
-                                               size_t data_size,
-                                               uint8_t kind,
-                                               uint8_t param_type,
-                                               const char *name) {
+int cs_instruction_template_add_constant_address_field(const uint8_t *address,
+                                                       const char *name,
+                                                       const cs_format_trusted_name_t *trusted_name) {
     cs_instruction_template_t *builder = cs_instruction_template_current();
     if (builder == NULL) {
-        PRINTF("cs_instruction_template_add_constant_field: no builder open\n");
+        PRINTF("cs_instruction_template_add_constant_address_field: no builder open\n");
         return -1;
     }
-    if (data_size == 0 || data_size > UINT8_MAX) {
-        PRINTF("cs_instruction_template_add_constant_field: invalid data size %d\n",
-               (int) data_size);
+    if (address == NULL) {
+        PRINTF("cs_instruction_template_add_constant_address_field: no address\n");
         return -1;
     }
 
-    uint8_t *data_copy = NULL;
-    if (!APP_MEM_CALLOC((void **) &data_copy, data_size)) {
-        PRINTF("cs_instruction_template_add_constant_field: data allocation failed (%d bytes)\n",
-               (int) data_size);
+    uint8_t *address_copy = NULL;
+    if (!APP_MEM_CALLOC((void **) &address_copy, PUBKEY_SIZE)) {
+        PRINTF("cs_instruction_template_add_constant_address_field: allocation failed\n");
         return -1;
     }
-    memcpy(data_copy, data, data_size);
+    memcpy(address_copy, address, PUBKEY_SIZE);
     char *name_copy = NULL;
     if (copy_field_name(&name_copy, name) != 0) {
-        APP_MEM_FREE_AND_NULL((void **) &data_copy);
+        APP_MEM_FREE_AND_NULL((void **) &address_copy);
         return -1;
     }
 
     cs_display_field_t *slot = append_display_field(builder);
     if (slot == NULL) {
-        APP_MEM_FREE_AND_NULL((void **) &data_copy);
+        PRINTF("cs_instruction_template_add_constant_address_field: no field slot\n");
+        APP_MEM_FREE_AND_NULL((void **) &address_copy);
         APP_MEM_FREE_AND_NULL((void **) &name_copy);
         return -1;
     }
     slot->source = CS_VALUE_SOURCE_CONSTANT;
-    slot->constant.data = data_copy;
-    slot->constant.data_size = (uint8_t) data_size;
-    slot->constant.kind = kind;
-    slot->constant.param_type = param_type;
+    slot->constant.address = address_copy;
+    memcpy(&slot->constant.trusted_name, trusted_name, sizeof(slot->constant.trusted_name));
     slot->name = name_copy;
+    PRINTF("cs_instruction_template_add_constant_address_field: address=%.*H\n",
+           PUBKEY_SIZE,
+           address_copy);
     return 0;
 }
 
@@ -584,8 +584,10 @@ int cs_instruction_template_set_format_trusted_name(const cs_format_trusted_name
                field->source);
         return -1;
     }
-    if (field->argument.param_type != CS_PARAM_TYPE_TRUSTED_NAME) {
-        PRINTF("cs_instruction_template_set_format_trusted_name: param_type %d != TRUSTED_NAME\n",
+    // PARAM_ACCOUNT reads the same format slot: it also renders an address as a name.
+    if (field->argument.param_type != CS_PARAM_TYPE_TRUSTED_NAME &&
+        field->argument.param_type != CS_PARAM_TYPE_ACCOUNT) {
+        PRINTF("cs_instruction_template_set_format_trusted_name: param_type %d takes no name\n",
                field->argument.param_type);
         return -1;
     }

@@ -761,10 +761,9 @@ static int format_token_amount(const idl_resolved_leaf_t *leaf,
     return status;
 }
 
-// Write the cached name for a 32-byte address leaf when its type satisfies the
-// allow-list mask (zero = no constraint).
+// Write the cached name for a 32-byte address leaf that the descriptor's allow-lists permit.
 static bool resolve_trusted_name(const idl_resolved_leaf_t *leaf,
-                                 uint8_t allowed_types_mask,
+                                 const cs_format_trusted_name_t *format,
                                  char *value_out,
                                  size_t value_out_size) {
     if (!leaf_is_pubkey(leaf)) {
@@ -775,9 +774,16 @@ static bool resolve_trusted_name(const idl_resolved_leaf_t *leaf,
     if (entry == NULL) {
         return false;
     }
-    bool type_allowed = (allowed_types_mask == 0) ||
-                        (entry->type < 8 &&
-                         (allowed_types_mask & (uint8_t) (1 << entry->type)) != 0);
+    // Every cached name comes from the crypto asset list, so the descriptor's SOURCES
+    // allow-list is satisfied by that source alone.
+    if ((format->allowed_sources_mask &
+         (cs_trusted_name_mask_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST)) == 0) {
+        PRINTF("resolve_trusted_name: crypto asset list source not permitted\n");
+        return false;
+    }
+    bool type_allowed =
+        (entry->type < CS_TRUSTED_NAME_MASK_BITS) &&
+        ((format->allowed_types_mask & (cs_trusted_name_mask_t) (1 << entry->type)) != 0);
     if (type_allowed) {
         // A shortened name would name a different thing than the address resolves to, so a
         // name that does not fit is left unrendered and the address is shown instead.
@@ -817,7 +823,7 @@ static int format_trusted_name(const idl_resolved_leaf_t *leaf,
         return -1;
     }
 
-    if (resolve_trusted_name(leaf, format->allowed_types_mask, value_out, value_out_size)) {
+    if (resolve_trusted_name(leaf, format, value_out, value_out_size)) {
         return 0;
     } else {
         PRINTF("format_trusted_name: no permitted name, rendering the address\n");
@@ -825,11 +831,13 @@ static int format_trusted_name(const idl_resolved_leaf_t *leaf,
     }
 }
 
-// An account address: cached trusted name, else the base58 address.
+// An account address: the cached trusted name its allow-lists permit, else the
+// base58 address.
 static int format_account_named(const idl_resolved_leaf_t *leaf,
+                                const cs_format_trusted_name_t *format,
                                 char *value_out,
                                 size_t value_out_size) {
-    if (resolve_trusted_name(leaf, 0, value_out, value_out_size)) {
+    if (resolve_trusted_name(leaf, format, value_out, value_out_size)) {
         return 0;
     } else {
         return format_account(leaf, value_out, value_out_size);
@@ -1278,7 +1286,10 @@ static int format_argument_field(const cs_display_field_t *field,
             return format_unit(leaf, &field->argument.format.unit, value_out, value_out_size);
 
         case CS_PARAM_TYPE_ACCOUNT:
-            return format_account_named(leaf, value_out, value_out_size);
+            return format_account_named(leaf,
+                                        &field->argument.format.trusted_name,
+                                        value_out,
+                                        value_out_size);
 
         case CS_PARAM_TYPE_TRUSTED_NAME:
             return format_trusted_name(leaf,
@@ -1296,22 +1307,6 @@ static int format_argument_field(const cs_display_field_t *field,
     }
 }
 
-// Render a descriptor-embedded literal.
-static int format_constant_field(const cs_display_field_t *field,
-                                 const idl_resolved_leaf_t *leaf,
-                                 char *value_out,
-                                 size_t value_out_size) {
-    int status;
-    if (field->constant.param_type == CS_PARAM_TYPE_ACCOUNT) {
-        PRINTF("format_constant_field: constant is an address\n");
-        status = format_account_named(leaf, value_out, value_out_size);
-    } else {
-        PRINTF("format_constant_field: param_type=%i\n", field->constant.param_type);
-        status = format_leaf(leaf, value_out, value_out_size);
-    }
-    return status;
-}
-
 // Dispatch on the field's source.
 static int format_field(const cs_display_field_t *field,
                         const idl_resolved_leaf_t *leaf,
@@ -1327,11 +1322,19 @@ static int format_field(const cs_display_field_t *field,
         case CS_VALUE_SOURCE_ARGUMENT_PATH:
             return format_argument_field(field, leaf, mint_pubkey, value_out, value_out_size);
 
+        // A CONSTANT field is always the address the descriptor embedded, so both
+        // sources render an account, each under the allow-lists its field carries.
         case CS_VALUE_SOURCE_ACCOUNT_PATH:
-            return format_account_named(leaf, value_out, value_out_size);
+            return format_account_named(leaf,
+                                        &field->account.trusted_name,
+                                        value_out,
+                                        value_out_size);
 
         case CS_VALUE_SOURCE_CONSTANT:
-            return format_constant_field(field, leaf, value_out, value_out_size);
+            return format_account_named(leaf,
+                                        &field->constant.trusted_name,
+                                        value_out,
+                                        value_out_size);
 
         default:
             PRINTF("format_field: unsupported source %d\n", field->source);
@@ -1579,21 +1582,6 @@ static size_t argument_render_capacity(const cs_display_field_t *field,
     }
 }
 
-// Bytes a CONSTANT field's rendering can need.
-static size_t constant_render_capacity(const cs_display_field_t *field,
-                                       const idl_resolved_leaf_t *leaf) {
-    size_t needed;
-    if (field->constant.param_type == CS_PARAM_TYPE_ACCOUNT) {
-        needed = larger_capacity(trusted_name_capacity(leaf), base58_capacity(PUBKEY_SIZE));
-    } else {
-        needed = leaf_render_capacity(leaf);
-    }
-    PRINTF("constant_render_capacity: param_type=%i needed=%u\n",
-           field->constant.param_type,
-           (unsigned) needed);
-    return needed;
-}
-
 // Bytes this field's rendering can need, so the value buffer is sized to the field rather
 // than to a ceiling every field shares. Returns 0 when the field cannot be rendered.
 static size_t field_render_capacity(const cs_display_field_t *field,
@@ -1608,11 +1596,9 @@ static size_t field_render_capacity(const cs_display_field_t *field,
             return argument_render_capacity(field, leaf, mint_pubkey);
 
         case CS_VALUE_SOURCE_ACCOUNT_PATH:
+        case CS_VALUE_SOURCE_CONSTANT:
             // Either the cached trusted name or the full base58 address.
             return larger_capacity(trusted_name_capacity(leaf), base58_capacity(PUBKEY_SIZE));
-
-        case CS_VALUE_SOURCE_CONSTANT:
-            return constant_render_capacity(field, leaf);
 
         default:
             PRINTF("field_render_capacity: unsupported source %d\n", field->source);

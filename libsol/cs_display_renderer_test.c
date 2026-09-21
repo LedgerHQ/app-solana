@@ -82,6 +82,17 @@ static void add_field_instance(idl_resolved_slot_t *slot,
     (res).resolved = res##_resolved;                                                  \
     (res).field_mint = res##_field_mint
 
+// A hand-built field with no descriptor allow-list permits every cached name.
+static void allow_all_names(cs_display_field_t *field) {
+    if (field->source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
+        field->account.trusted_name.allowed_types_mask = UINT8_MAX;
+        field->account.trusted_name.allowed_sources_mask = UINT8_MAX;
+    } else {
+        field->constant.trusted_name.allowed_types_mask = UINT8_MAX;
+        field->constant.trusted_name.allowed_sources_mask = UINT8_MAX;
+    }
+}
+
 // Fetch a flat element by index, asserting that it exists.
 // Returns a pointer to a static: valid until the next call.
 static const cs_display_flat_element_t *get_flat(size_t index) {
@@ -378,6 +389,7 @@ static void test_render_mixed_argument_and_account_fields(void) {
 
     // Field 0: ACCOUNT_PATH (resolved to pubkey externally)
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_fields[0].account.index = 2;
     template.display_fields[0].name = "Destination";
 
@@ -424,32 +436,34 @@ static void test_render_mixed_argument_and_account_fields(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// A descriptor-embedded address is an account, so PARAM_ACCOUNT gives it a cached trusted
-// name. PARAM_RAW over the same bytes prints the address the IDL kind describes.
-static void test_render_constant_account_and_raw(void) {
-    printf("  test_render_constant_account_and_raw\n");
+// A descriptor-embedded address renders as its cached trusted name, and as the base58
+// address when no name is cached.
+static void test_render_constant_address(void) {
+    printf("  test_render_constant_address\n");
     mock_mem_reset();
     cs_trusted_name_cache_reset();
     cs_display_renderer_reset();
 
-    uint8_t pubkey[PUBKEY_SIZE];
-    memset(pubkey, 0x42, sizeof(pubkey));
-    assert(add_trusted_name(pubkey, "Jupiter", TN_TYPE_SMART_CONTRACT) == 0);
+    uint8_t named[PUBKEY_SIZE];
+    memset(named, 0x42, sizeof(named));
+    uint8_t unnamed[PUBKEY_SIZE];
+    memset(unnamed, 0x43, sizeof(unnamed));
+    assert(add_trusted_name(named, "Jupiter", TN_TYPE_SMART_CONTRACT) == 0);
 
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Transfer";
     template.display_fields[0].name = "Fee account";
     template.display_fields[0].source = CS_VALUE_SOURCE_CONSTANT;
-    template.display_fields[0].constant.param_type = CS_PARAM_TYPE_ACCOUNT;
-    template.display_fields[1].name = "Raw bytes";
+    allow_all_names(&template.display_fields[0]);
+    template.display_fields[1].name = "Mint";
     template.display_fields[1].source = CS_VALUE_SOURCE_CONSTANT;
-    template.display_fields[1].constant.param_type = CS_PARAM_TYPE_RAW;
+    allow_all_names(&template.display_fields[1]);
     template.display_field_count = 2;
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, pubkey, sizeof(pubkey));
-    set_field_value(&instr.resolved[1], IDL_KIND_PUBKEY_32, pubkey, sizeof(pubkey));
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, named, sizeof(named));
+    set_field_value(&instr.resolved[1], IDL_KIND_PUBKEY_32, unnamed, sizeof(unnamed));
     instr.resolved_count = 2;
 
     bool survivor = true;
@@ -457,8 +471,8 @@ static void test_render_constant_account_and_raw(void) {
     assert(cs_display_renderer_flat_count() == 3);
     assert(strcmp(get_flat(1)->title, "Fee account") == 0);
     assert(strcmp(get_flat(1)->value, "Jupiter") == 0);
-    assert(strcmp(get_flat(2)->title, "Raw bytes") == 0);
-    assert(strcmp(get_flat(2)->value, "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf") == 0);
+    assert(strcmp(get_flat(2)->title, "Mint") == 0);
+    assert(strcmp(get_flat(2)->value, "5XZobBCgcyuBM4m1E1rZVei7Me6V8FzwSLexuU194KcN") == 0);
 
     cs_display_renderer_reset();
     cs_trusted_name_cache_reset();
@@ -817,6 +831,7 @@ static void test_render_account_full_address(void) {
     template.operation_type = "Transfer";
     template.display_fields[0].name = "To";
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_field_count = 1;
 
     uint8_t pubkey[32];
@@ -1007,6 +1022,10 @@ static void init_argument_template(cs_instruction_template_t *template,
     template->display_fields[0].name = field_name;
     template->display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
     template->display_fields[0].argument.param_type = param_type;
+    if (param_type == CS_PARAM_TYPE_ACCOUNT) {
+        template->display_fields[0].argument.format.trusted_name.allowed_types_mask = UINT8_MAX;
+        template->display_fields[0].argument.format.trusted_name.allowed_sources_mask = UINT8_MAX;
+    }
     template->display_field_count = 1;
 }
 
@@ -1501,6 +1520,8 @@ static void test_render_trusted_name_resolved(void) {
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
     template.display_fields[0]
         .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
+    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
+        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -1536,6 +1557,10 @@ static void test_render_trusted_name_long(void) {
 
     cs_instruction_template_t template;
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
+    template.display_fields[0]
+        .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
+    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
+        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -1596,6 +1621,8 @@ static void test_render_trusted_name_type_not_allowed(void) {
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
     template.display_fields[0]
         .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
+    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
+        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -1611,9 +1638,10 @@ static void test_render_trusted_name_type_not_allowed(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// A zero allow-list mask means "no constraint": any cached (type, source) resolves.
-static void test_render_trusted_name_unconstrained_mask(void) {
-    printf("  test_render_trusted_name_unconstrained_mask\n");
+// An empty allow-list mask permits nothing: the cached name is not used and the
+// base58 address is shown.
+static void test_render_trusted_name_empty_mask(void) {
+    printf("  test_render_trusted_name_empty_mask\n");
     mock_mem_reset();
     cs_trusted_name_cache_reset();
     cs_display_renderer_reset();
@@ -1624,7 +1652,6 @@ static void test_render_trusted_name_unconstrained_mask(void) {
 
     cs_instruction_template_t template;
     init_argument_template(&template, "Program", CS_PARAM_TYPE_TRUSTED_NAME);
-    // Masks left at 0 (unconstrained).
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -1633,7 +1660,7 @@ static void test_render_trusted_name_unconstrained_mask(void) {
 
     bool survivor = true;
     assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
-    assert(strcmp(get_flat(1)->value, "Jupiter") == 0);
+    assert(strcmp(get_flat(1)->value, "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf") == 0);
 
     cs_display_renderer_reset();
     cs_trusted_name_cache_reset();
@@ -1732,6 +1759,8 @@ static void test_render_trusted_name_rejects_non_pubkey_kind(void) {
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
     template.display_fields[0]
         .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
+    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
+        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -2446,6 +2475,7 @@ static void test_override_account_address(void) {
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Transfer";
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_fields[0].account.index = 2;
     template.display_fields[0].name = "Source";
     template.display_field_count = 1;
@@ -2496,6 +2526,7 @@ static void test_override_account_no_match(void) {
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Transfer";
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_fields[0].account.index = 2;
     template.display_fields[0].name = "Source";
     template.display_field_count = 1;
@@ -2651,6 +2682,7 @@ static void test_override_identity_when_value_matches(void) {
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Transfer";
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_fields[0].account.index = 1;
     template.display_fields[0].name = "Source";
     template.display_field_count = 1;
@@ -2704,6 +2736,7 @@ static void test_override_output_port_wins(void) {
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Wrap";
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_fields[0].account.index = 2;
     template.display_fields[0].name = "Account";
     template.display_field_count = 1;
@@ -2758,6 +2791,7 @@ static void test_override_output_port_wins_output_streamed_first(void) {
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Wrap";
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_fields[0].account.index = 2;
     template.display_fields[0].name = "Account";
     template.display_field_count = 1;
@@ -2926,9 +2960,11 @@ static void test_override_multi_field_isolation(void) {
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Transfer";
     template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
     template.display_fields[0].account.index = 1;
     template.display_fields[0].name = "First";
     template.display_fields[1].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[1]);
     template.display_fields[1].account.index = 2;
     template.display_fields[1].name = "Second";
     template.display_field_count = 2;
@@ -3384,7 +3420,7 @@ int main(void) {
     test_header_value_with_program_name();
     test_header_value_fallback_to_program_address();
     test_render_mixed_argument_and_account_fields();
-    test_render_constant_account_and_raw();
+    test_render_constant_address();
     test_render_amount_with_decimals();
     test_render_amount_zero_decimals();
     test_render_amount_max_label();
@@ -3424,7 +3460,7 @@ int main(void) {
     test_render_trusted_name_long();
     test_render_trusted_name_cache_miss();
     test_render_trusted_name_type_not_allowed();
-    test_render_trusted_name_unconstrained_mask();
+    test_render_trusted_name_empty_mask();
     test_render_account_resolves_trusted_name();
     test_render_account_rejects_oversized_leaf();
     test_render_account_rejects_non_pubkey_kind();

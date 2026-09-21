@@ -43,7 +43,6 @@ PARAM_TYPE_STRING = 0x09
 PARAM_TAG_VERSION = 0x00
 PARAM_TAG_VALUE = 0x01
 PARAM_TAG_DECIMALS = 0x02  # PARAM_AMOUNT tag for decimals
-PARAM_TAG_KIND = 0x02      # PARAM_RAW/CONSTANT tag for IDL kind
 PARAM_TAG_IS_NATIVE = 0x04  # PARAM_TOKEN_AMOUNT tag for is_native flag
 PARAM_AMOUNT_TAG_MAX_LABEL = 0x03  # PARAM_AMOUNT MAX_LABEL sentinel string
 PARAM_TOKEN_TAG_MAX_LABEL = 0x05   # PARAM_TOKEN_AMOUNT MAX_LABEL sentinel string
@@ -71,8 +70,10 @@ SLICE_APPLIES_TO_SOURCE = 0x01
 PARAM_TOKEN_TAG_TOKEN = 0x02     # PARAM_TOKEN_AMOUNT tag for the TOKEN reference (VALUE)
 PARAM_TOKEN_TAG_DECIMALS = 0x03  # PARAM_TOKEN_AMOUNT tag for the DECIMALS override (VALUE)
 PARAM_TRUSTED_NAME_TAG_TYPES = 0x02   # PARAM_TRUSTED_NAME allowed TrustedNameType list
+PARAM_TRUSTED_NAME_TAG_SOURCES = 0x03  # PARAM_TRUSTED_NAME allowed TrustedNameSource list
 TRUSTED_NAME_TYPE_SMART_CONTRACT = 0x02
 TRUSTED_NAME_TYPE_TOKEN = 0x04
+TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST = 0x01
 VALUE_SOURCE_ARGUMENT_PATH = 0x00
 VALUE_SOURCE_ACCOUNT_PATH = 0x01
 VALUE_SOURCE_CONSTANT = 0x02
@@ -305,21 +306,6 @@ def _build_param_account_slot_field(account_index: int, name: str, *,
             + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
 
 
-def _build_constant_display_field(data: bytes, kind: int, name: str) -> bytes:
-    """A DISPLAY_FIELD with a CONSTANT source — value embedded in the descriptor.
-    The IDL kind is sent via PARAM tag 0x02 for format_leaf rendering."""
-    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
-                 + format_tlv(ValueTag.PAYLOAD, data))
-    param_raw = (format_tlv(PARAM_TAG_VERSION, 1)
-                 + format_tlv(PARAM_TAG_VALUE, value_tlv)
-                 + format_tlv(PARAM_TAG_KIND, kind))
-    return (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
-            + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
-            + format_tlv(DISPLAY_FIELD_TAG_NAME, name)
-            + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_RAW)
-            + format_tlv(DISPLAY_FIELD_TAG_PARAM, param_raw))
-
-
 def _build_amount_display_field(argument_path: bytes, decimals: int, name: str, *,
                                 max_label: str = None) -> bytes:
     """A DISPLAY_FIELD with PARAM_AMOUNT: numeric value with fixed decimal scaling.
@@ -497,17 +483,40 @@ def _build_string_display_field(argument_path: bytes, name: str, *,
             + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
 
 
+def _build_trusted_name_account_display_field(account_index: int, name: str, *,
+                                              allowed_types: list,
+                                              allowed_sources: list = None) -> bytes:
+    """A DISPLAY_FIELD with PARAM_TRUSTED_NAME over an ACCOUNT_PATH value: the address
+    comes from the instruction accounts, under the same allow-lists."""
+    if allowed_sources is None:
+        allowed_sources = [TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST]
+    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
+                 + format_tlv(ValueTag.PAYLOAD, bytes([account_index])))
+    param = (format_tlv(PARAM_TAG_VERSION, 1)
+             + format_tlv(PARAM_TAG_VALUE, value_tlv)
+             + format_tlv(PARAM_TRUSTED_NAME_TAG_TYPES, bytes(allowed_types))
+             + format_tlv(PARAM_TRUSTED_NAME_TAG_SOURCES, bytes(allowed_sources)))
+    return (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
+            + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
+            + format_tlv(DISPLAY_FIELD_TAG_NAME, name)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_TRUSTED_NAME)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
+
+
 def _build_trusted_name_display_field(argument_path: bytes, name: str, *,
-                                      allowed_types: list = None) -> bytes:
+                                      allowed_types: list,
+                                      allowed_sources: list = None) -> bytes:
     """A DISPLAY_FIELD with PARAM_TRUSTED_NAME: a 32-byte address argument leaf
-    rendered as the cached trusted name, constrained to an optional type allow-list.
-    The VALUE must be an ARGUMENT_PATH source (enforced on device)."""
+    rendered as the cached trusted name, constrained to the type and source
+    allow-lists. The VALUE must be an ARGUMENT_PATH source (enforced on device)."""
+    if allowed_sources is None:
+        allowed_sources = [TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST]
     value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
                  + format_tlv(ValueTag.PAYLOAD, argument_path))
     param = (format_tlv(PARAM_TAG_VERSION, 1)
-             + format_tlv(PARAM_TAG_VALUE, value_tlv))
-    if allowed_types is not None:
-        param += format_tlv(PARAM_TRUSTED_NAME_TAG_TYPES, bytes(allowed_types))
+             + format_tlv(PARAM_TAG_VALUE, value_tlv)
+             + format_tlv(PARAM_TRUSTED_NAME_TAG_TYPES, bytes(allowed_types))
+             + format_tlv(PARAM_TRUSTED_NAME_TAG_SOURCES, bytes(allowed_sources)))
     return (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
             + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
             + format_tlv(DISPLAY_FIELD_TAG_NAME, name)
@@ -3110,10 +3119,9 @@ def test_cs_more_instructions_than_old_template_cap(backend, sol):
 
 
 def test_cs_more_display_fields_than_old_cap(backend, sol):
-    """Regression: a template carrying twelve display fields (one ARGUMENT_PATH
-    plus eleven CONSTANTs). The removed CS_MAX_DISPLAY_FIELDS (8) cap falsely
-    refused this; the demand-grown field array and the field-count-sized walk
-    buffers now assemble, walk and render it."""
+    """Regression: a template carrying twelve display fields. The removed
+    CS_MAX_DISPLAY_FIELDS (8) cap falsely refused this; the demand-grown field
+    array and the field-count-sized walk buffers now assemble, walk and render it."""
     message = _craft_single_instruction_message(sol,
                                                 BRIDGE_PROGRAM_ID,
                                                 _bridge_instruction_data(1000, 5_000_000))
@@ -3121,7 +3129,7 @@ def test_cs_more_display_fields_than_old_cap(backend, sol):
 
     fields = [_build_display_field(BRIDGE_PATH_U32)]
     for i in range(11):
-        fields.append(_build_constant_display_field(struct.pack("<I", i), IDL_KIND_U32, f"Const{i}"))
+        fields.append(_build_display_field_named(BRIDGE_PATH_U32, f"Field{i}"))
     substructures_hash = _display_fields_hash(*fields)
 
     sol.provide_instruction_info(
@@ -3323,65 +3331,122 @@ def test_substructure_path_ending_on_a_container_rejected(backend, sol):
     _wipe_session(sol)
 
 
-def test_bridge_with_constant_field(backend, sol, scenario_navigator, root_pytest_dir):
-    """An instruction with an ARGUMENT_PATH and a CONSTANT display field.
-    The CONSTANT field carries a u32 value (99) embedded in the descriptor,
-    rendered via format_leaf using its IDL kind (U32)."""
+def _bridge_raw_param_field(param: bytes, name: str) -> bytes:
+    """A DISPLAY_FIELD (PARAM_RAW) carrying a caller-built PARAM payload."""
+    return (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
+            + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
+            + format_tlv(DISPLAY_FIELD_TAG_NAME, name)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_RAW)
+            + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
 
+
+def _refuse_bridge_substructure(sol, field: bytes) -> None:
+    """Stream a bridge session up to the substructure and expect it to be refused."""
     message = _craft_single_instruction_message(sol,
                                                 BRIDGE_PROGRAM_ID,
                                                 _bridge_instruction_data(1000, 5_000_000))
     _begin_session(sol, message)
-
-    # Two display fields: an ARGUMENT_PATH (u32 from instruction data),
-    # then a CONSTANT (u32 value 99 embedded in the descriptor).
-    argument_field = _build_display_field(BRIDGE_PATH_U32)
-    constant_field = _build_constant_display_field(struct.pack("<I", 99), IDL_KIND_U32, "Fee")
-    substructures_hash = _display_fields_hash(argument_field, constant_field)
-
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
         discriminator=BRIDGE_DISCRIMINATOR,
         operation_type="Transfer",
         program_name="Bridge",
-        substructures_hash=substructures_hash,
+        substructures_hash=_display_fields_hash(field),
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
     )
-
-    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, argument_field)
-    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, constant_field)
-
-    rapdu = sol.finalize_generic_clear_signing()
-    assert rapdu.status == 0x9000
-
-    with sol.send_prompt_ui_display():
-        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
-
-    assert sol.get_async_response().status == 0x9000
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
     _wipe_session(sol)
 
 
-def test_bridge_raw_scalar_kinds(backend, sol, scenario_navigator, root_pytest_dir):
-    """Every RAW scalar kind that format_leaf must render, embedded as CONSTANT
-    display fields: signed integers, 128-bit integers, floats, a multi-byte
-    compact-u16 and a multi-byte bool."""
+def test_cs_param_raw_constant_source_rejected(backend, sol):
+    """PARAM_RAW carries no IDL kind, so a literal embedded in the descriptor cannot be
+    rendered. A CONSTANT source is refused at ingest."""
+    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
+                 + format_tlv(ValueTag.PAYLOAD, struct.pack("<I", 99)))
+    param = (format_tlv(PARAM_TAG_VERSION, 1)
+             + format_tlv(PARAM_TAG_VALUE, value_tlv))
+    _refuse_bridge_substructure(sol, _bridge_raw_param_field(param, "Fee"))
 
-    message = _craft_single_instruction_message(sol,
-                                                BRIDGE_PROGRAM_ID,
-                                                _bridge_instruction_data(1000, 5_000_000))
+
+def test_cs_param_missing_version_rejected(backend, sol):
+    """VERSION is mandatory in every PARAM struct."""
+    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
+                 + format_tlv(ValueTag.PAYLOAD, BRIDGE_PATH_U32))
+    param = format_tlv(PARAM_TAG_VALUE, value_tlv)
+    _refuse_bridge_substructure(sol, _bridge_raw_param_field(param, "Amount"))
+
+
+def test_cs_param_amount_missing_decimals_rejected(backend, sol):
+    """DECIMALS is mandatory in PARAM_AMOUNT: without it the device would show the raw
+    integer as a whole-unit amount."""
+    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
+                 + format_tlv(ValueTag.PAYLOAD, BRIDGE_PATH_U64))
+    param = (format_tlv(PARAM_TAG_VERSION, 1)
+             + format_tlv(PARAM_TAG_VALUE, value_tlv))
+    field = (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
+             + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
+             + format_tlv(DISPLAY_FIELD_TAG_NAME, "Amount")
+             + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_AMOUNT)
+             + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
+    _refuse_bridge_substructure(sol, field)
+
+
+def test_cs_param_trusted_name_missing_types_rejected(backend, sol):
+    """TYPES is mandatory in PARAM_TRUSTED_NAME."""
+    value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
+                 + format_tlv(ValueTag.PAYLOAD, BRIDGE_PATH_U32))
+    param = (format_tlv(PARAM_TAG_VERSION, 1)
+             + format_tlv(PARAM_TAG_VALUE, value_tlv)
+             + format_tlv(PARAM_TRUSTED_NAME_TAG_SOURCES,
+                          bytes([TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST])))
+    field = (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
+             + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_DISPLAY_FIELD)
+             + format_tlv(DISPLAY_FIELD_TAG_NAME, "Token")
+             + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_TRUSTED_NAME)
+             + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
+    _refuse_bridge_substructure(sol, field)
+
+
+# IDL type pool for every RAW scalar kind format_leaf must render.
+#   [0] STRUCT(0x20) field_count=8 refs=[1..8]
+#   [1] BYTES_FIXED(0x12) fixed_size=1   (consumes the discriminator)
+#   [2] I64  [3] U128  [4] I128  [5] F32  [6] F64  [7] SHORT_U16  [8] BOOL_U16
+SCALARS_POOL = bytes([9,
+                      IDL_KIND_STRUCT, 8, 1, 2, 3, 4, 5, 6, 7, 8,
+                      0x12, 0x00, 0x01,
+                      IDL_KIND_I64,
+                      IDL_KIND_U128,
+                      IDL_KIND_I128,
+                      IDL_KIND_F32,
+                      IDL_KIND_F64,
+                      IDL_KIND_SHORT_U16,
+                      IDL_KIND_BOOL_U16])
+
+SCALARS_VALUES = [
+    ("I64", struct.pack("<q", -1234567)),
+    ("U128", (2 ** 100).to_bytes(16, "little")),
+    ("I128", (-(2 ** 100)).to_bytes(16, "little", signed=True)),
+    ("F32", struct.pack("<f", -2.5)),
+    ("F64", struct.pack("<d", 1.5)),
+    ("ShortU16", b'\xac\x02'),
+    ("BoolU16", b'\x00\x01'),
+]
+
+
+def test_bridge_raw_scalar_kinds(backend, sol, scenario_navigator, root_pytest_dir):
+    """Every RAW scalar kind that format_leaf must render, read from the instruction
+    data: signed integers, 128-bit integers, floats, a multi-byte compact-u16 and a
+    multi-byte bool."""
+
+    data = BRIDGE_DISCRIMINATOR + b"".join(value for _, value in SCALARS_VALUES)
+    message = _craft_single_instruction_message(sol, BRIDGE_PROGRAM_ID, data)
     _begin_session(sol, message)
 
-    fields = [
-        _build_constant_display_field(struct.pack("<q", -1234567), IDL_KIND_I64, "I64"),
-        _build_constant_display_field((2 ** 100).to_bytes(16, "little"), IDL_KIND_U128, "U128"),
-        _build_constant_display_field((-(2 ** 100)).to_bytes(16, "little", signed=True),
-                                      IDL_KIND_I128, "I128"),
-        _build_constant_display_field(struct.pack("<f", -2.5), IDL_KIND_F32, "F32"),
-        _build_constant_display_field(struct.pack("<d", 1.5), IDL_KIND_F64, "F64"),
-        _build_constant_display_field(b'\xac\x02', IDL_KIND_SHORT_U16, "ShortU16"),
-        _build_constant_display_field(b'\x00\x01', IDL_KIND_BOOL_U16, "BoolU16"),
-    ]
+    fields = [_build_display_field_named(bytes([1, index + 1]), name)
+              for index, (name, _) in enumerate(SCALARS_VALUES)]
     substructures_hash = _display_fields_hash(*fields)
 
     sol.provide_instruction_info(
@@ -3390,7 +3455,7 @@ def test_bridge_raw_scalar_kinds(backend, sol, scenario_navigator, root_pytest_d
         operation_type="Transfer",
         program_name="Bridge",
         substructures_hash=substructures_hash,
-        idl_type_pool=BRIDGE_POOL,
+        idl_type_pool=SCALARS_POOL,
         idl_root_type=0,
     )
 
@@ -5380,6 +5445,39 @@ def test_trusted_name_type_not_allowed_shows_address(backend, sol, scenario_navi
     display_field = _build_trusted_name_display_field(
         TYPED_PATH_PUBKEY, "Token", allowed_types=[TRUSTED_NAME_TYPE_SMART_CONTRACT])
     _provide_typed_info(sol, _display_fields_hash(display_field))
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_trusted_name_account_path_type_not_allowed_shows_address(backend, sol,
+                                                                  scenario_navigator,
+                                                                  root_pytest_dir):
+    """The allow-lists bind to an ACCOUNT_PATH value exactly as to an argument leaf: the
+    cached TOKEN name is outside the field's list, so the base58 address is shown."""
+    named_address = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_instruction_with_accounts(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(1000, 5_000_000), [named_address])
+    _begin_session(sol, message)
+
+    sol.provide_cs_trusted_name(address=named_address, name="MyToken",
+                                name_type=TRUSTED_NAME_TYPE_TOKEN)
+
+    display_field = _build_trusted_name_account_display_field(
+        1, "Token", allowed_types=[TRUSTED_NAME_TYPE_SMART_CONTRACT])
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000

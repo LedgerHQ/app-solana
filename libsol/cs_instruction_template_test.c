@@ -8,6 +8,12 @@
 #include "app_mem_utils.h"
 #include "idl_kinds.h"
 
+// A test field with no descriptor allow-list permits every cached name.
+static const cs_format_trusted_name_t ALLOW_ALL_NAMES = {
+    .allowed_types_mask = UINT8_MAX,
+    .allowed_sources_mask = UINT8_MAX,
+};
+
 // A dummy 32-byte program ID and target hash for tests.
 static const uint8_t PROGRAM_A[32] = {0xAA};
 static const uint8_t PROGRAM_B[32] = {0xBB};
@@ -298,7 +304,7 @@ static void test_add_field_name_variants(void) {
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].name == NULL);
 
-    assert(cs_instruction_template_add_account_field(1, "Owner", NULL) == 0);
+    assert(cs_instruction_template_add_account_field(1, "Owner", NULL, &ALLOW_ALL_NAMES) == 0);
     assert(builder->display_field_count == 2);
     assert(builder->display_fields[1].name != NULL);
     assert(strcmp(builder->display_fields[1].name, "Owner") == 0);
@@ -452,7 +458,7 @@ static void test_commit_display_field_without_operation_type_refused(void) {
     assert(builder != NULL);
     memcpy(builder->program_id, PROGRAM_A, 32);
     assert(cs_instruction_template_set_discriminator(DISC_A, sizeof(DISC_A)) == 0);
-    assert(cs_instruction_template_add_account_field(0, "Signer", NULL) == 0);
+    assert(cs_instruction_template_add_account_field(0, "Signer", NULL, &ALLOW_ALL_NAMES) == 0);
 
     assert(cs_instruction_template_commit() == -1);
     assert(cs_instruction_template_committed_count() == 0);
@@ -684,7 +690,7 @@ static void test_add_account_field(void) {
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    assert(cs_instruction_template_add_account_field(3, "Destination", NULL) == 0);
+    assert(cs_instruction_template_add_account_field(3, "Destination", NULL, &ALLOW_ALL_NAMES) == 0);
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_ACCOUNT_PATH);
     assert(builder->display_fields[0].account.index == 3);
@@ -705,8 +711,8 @@ static void test_add_account_field_optional_strategy(void) {
     assert(builder != NULL);
 
     uint8_t omitted = CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED;
-    assert(cs_instruction_template_add_account_field(4, "Override", &omitted) == 0);
-    assert(cs_instruction_template_add_account_field(5, "Destination", NULL) == 0);
+    assert(cs_instruction_template_add_account_field(4, "Override", &omitted, &ALLOW_ALL_NAMES) == 0);
+    assert(cs_instruction_template_add_account_field(5, "Destination", NULL, &ALLOW_ALL_NAMES) == 0);
     assert(builder->display_field_count == 2);
     assert(builder->display_fields[0].account.has_optional_account_strategy == true);
     assert(builder->display_fields[0].account.optional_account_strategy ==
@@ -722,7 +728,7 @@ static void test_add_account_field_no_builder(void) {
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
-    assert(cs_instruction_template_add_account_field(0, "Test", NULL) == -1);
+    assert(cs_instruction_template_add_account_field(0, "Test", NULL, &ALLOW_ALL_NAMES) == -1);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -735,12 +741,12 @@ static void test_mixed_display_fields_order(void) {
     assert(builder != NULL);
 
     // Add ACCOUNT_PATH first, then ARGUMENT_PATH, then ACCOUNT_PATH again
-    assert(cs_instruction_template_add_account_field(2, "Owner", NULL) == 0);
+    assert(cs_instruction_template_add_account_field(2, "Owner", NULL, &ALLOW_ALL_NAMES) == 0);
     const uint8_t path[] = {0x20, 0x01};
     assert(
         cs_instruction_template_add_display_path(path, sizeof(path), CS_PARAM_TYPE_RAW, "Amount") ==
         0);
-    assert(cs_instruction_template_add_account_field(0, "Recipient", NULL) == 0);
+    assert(cs_instruction_template_add_account_field(0, "Recipient", NULL, &ALLOW_ALL_NAMES) == 0);
 
     assert(builder->display_field_count == 3);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_ACCOUNT_PATH);
@@ -754,80 +760,64 @@ static void test_mixed_display_fields_order(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-static void test_add_constant_field(void) {
-    printf("  test_add_constant_field\n");
+static const uint8_t CONSTANT_ADDRESS[PUBKEY_SIZE] = {
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB,
+    0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
+    0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20};
+
+static void test_add_constant_address_field(void) {
+    printf("  test_add_constant_address_field\n");
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    const uint8_t data[] = {0x63, 0x00, 0x00, 0x00};  // u32 LE = 99
-    assert(cs_instruction_template_add_constant_field(data,
-                                                      sizeof(data),
-                                                      IDL_KIND_U32,
-                                                      CS_PARAM_TYPE_RAW,
-                                                      "Fee") == 0);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "Mint", &ALLOW_ALL_NAMES) == 0);
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_CONSTANT);
-    assert(builder->display_fields[0].constant.data_size == 4);
-    assert(memcmp(builder->display_fields[0].constant.data, data, sizeof(data)) == 0);
-    assert(builder->display_fields[0].constant.kind == IDL_KIND_U32);
-    assert(builder->display_fields[0].constant.param_type == CS_PARAM_TYPE_RAW);
-    assert(strcmp(builder->display_fields[0].name, "Fee") == 0);
+    assert(memcmp(builder->display_fields[0].constant.address, CONSTANT_ADDRESS, PUBKEY_SIZE) == 0);
+    assert(strcmp(builder->display_fields[0].name, "Mint") == 0);
 
     cs_instruction_template_table_reset();
     assert(mock_mem_outstanding() == 0);
 }
 
-static void test_add_constant_field_no_builder(void) {
-    printf("  test_add_constant_field_no_builder\n");
+static void test_add_constant_address_field_no_builder(void) {
+    printf("  test_add_constant_address_field_no_builder\n");
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
-    const uint8_t data[] = {0x01};
-    assert(cs_instruction_template_add_constant_field(data,
-                                                      sizeof(data),
-                                                      IDL_KIND_U8,
-                                                      CS_PARAM_TYPE_RAW,
-                                                      "X") == -1);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "X", &ALLOW_ALL_NAMES) == -1);
     assert(mock_mem_outstanding() == 0);
 }
 
-static void test_add_constant_field_empty(void) {
-    printf("  test_add_constant_field_empty\n");
+static void test_add_constant_address_field_null_address(void) {
+    printf("  test_add_constant_address_field_null_address\n");
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    const uint8_t data[] = {0x01};
-    assert(
-        cs_instruction_template_add_constant_field(data, 0, IDL_KIND_U8, CS_PARAM_TYPE_RAW, NULL) ==
-        -1);
+    assert(cs_instruction_template_add_constant_address_field(NULL, NULL, &ALLOW_ALL_NAMES) == -1);
     assert(builder->display_field_count == 0);
 
     cs_instruction_template_table_reset();
     assert(mock_mem_outstanding() == 0);
 }
 
-static void test_add_constant_field_alloc_fail(void) {
-    printf("  test_add_constant_field_alloc_fail\n");
+static void test_add_constant_address_field_alloc_fail(void) {
+    printf("  test_add_constant_address_field_alloc_fail\n");
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    const uint8_t data[] = {0x01, 0x02, 0x03};
-    // The name copy (second allocation) fails: the data copy must be freed, no field stored.
+    // The name copy (second allocation) fails: the address copy must be freed, no field stored.
     mock_mem_fail_after(1);
-    assert(cs_instruction_template_add_constant_field(data,
-                                                      sizeof(data),
-                                                      IDL_KIND_U8,
-                                                      CS_PARAM_TYPE_RAW,
-                                                      "Fee") == -1);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "Mint", &ALLOW_ALL_NAMES) == -1);
     assert(builder->display_field_count == 0);
 
     mock_mem_fail_after(-1);
@@ -844,22 +834,16 @@ static void test_mixed_all_sources_order(void) {
     assert(builder != NULL);
 
     const uint8_t path[] = {0x01, 0x01};
-    const uint8_t constant_data[] = {0xFF, 0x00};
     assert(
         cs_instruction_template_add_display_path(path, sizeof(path), CS_PARAM_TYPE_RAW, "Amount") ==
         0);
-    assert(cs_instruction_template_add_constant_field(constant_data,
-                                                      sizeof(constant_data),
-                                                      IDL_KIND_U16,
-                                                      CS_PARAM_TYPE_RAW,
-                                                      "Version") == 0);
-    assert(cs_instruction_template_add_account_field(5, "Authority", NULL) == 0);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "Mint", &ALLOW_ALL_NAMES) == 0);
+    assert(cs_instruction_template_add_account_field(5, "Authority", NULL, &ALLOW_ALL_NAMES) == 0);
 
     assert(builder->display_field_count == 3);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_ARGUMENT_PATH);
     assert(builder->display_fields[1].source == CS_VALUE_SOURCE_CONSTANT);
-    assert(builder->display_fields[1].constant.kind == IDL_KIND_U16);
-    assert(builder->display_fields[1].constant.data_size == 2);
+    assert(memcmp(builder->display_fields[1].constant.address, CONSTANT_ADDRESS, PUBKEY_SIZE) == 0);
     assert(builder->display_fields[2].source == CS_VALUE_SOURCE_ACCOUNT_PATH);
     assert(builder->display_fields[2].account.index == 5);
 
@@ -1034,10 +1018,10 @@ int main(void) {
     test_add_account_field_optional_strategy();
     test_add_account_field_no_builder();
     test_mixed_display_fields_order();
-    test_add_constant_field();
-    test_add_constant_field_no_builder();
-    test_add_constant_field_empty();
-    test_add_constant_field_alloc_fail();
+    test_add_constant_address_field();
+    test_add_constant_address_field_no_builder();
+    test_add_constant_address_field_null_address();
+    test_add_constant_address_field_alloc_fail();
     test_mixed_all_sources_order();
     test_param_type_stored_on_display_path();
     test_set_format_amount_max_label();

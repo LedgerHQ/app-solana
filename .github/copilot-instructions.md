@@ -52,6 +52,7 @@ The full ragger test suite takes a really long time, apply the following recomme
 - When testing a feature, ALWAYS start by running the single simple valid test case on one device to quickly ensure the overall code is correct.
 - Unless required, run the tests only on Flex (except for new tests or snapshot regeneration)
 - Each new ragger test adds a significant time, it is forbidden to bloat the test suite, each new added test must have a real beneficial effect
+- A pytest exit 144 means the user is displeased about the test scope and interrupted the test suite
 
 ### Test pitfals
 

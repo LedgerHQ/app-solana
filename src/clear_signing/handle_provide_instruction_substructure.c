@@ -17,22 +17,15 @@
 #include "sol/pubkey.h"
 
 // ---- PARAM_RAW parser -------------------------------------------------------
-// Used for ARGUMENT_PATH with CS_PARAM_TYPE_RAW, ACCOUNT_PATH, and CONSTANT.
-// CONSTANT source uses tag 0x02 to carry the IDL kind for format_leaf.
+// Shared by PARAM_RAW and PARAM_DURATION, which declare the same tags.
 
 typedef struct param_raw_out_s {
     TLV_reception_t received_tags;
     buffer_t value;
-    buffer_t kind;
 } param_raw_out_t;
 
 static bool param_raw_handle_value(const tlv_data_t *data, param_raw_out_t *out) {
     out->value = data->value;
-    return true;
-}
-
-static bool param_raw_handle_kind(const tlv_data_t *data, param_raw_out_t *out) {
-    out->kind = data->value;
     return true;
 }
 
@@ -45,15 +38,13 @@ static bool param_raw_handle_ignore(const tlv_data_t *data, param_raw_out_t *out
 // clang-format off
 #define PARAM_RAW_TAGS(X) \
     X(0x00, PARAM_RAW_TAG_VERSION, param_raw_handle_ignore, ENFORCE_UNIQUE_TAG) \
-    X(0x01, PARAM_RAW_TAG_VALUE,   param_raw_handle_value,  ENFORCE_UNIQUE_TAG) \
-    X(0x02, PARAM_RAW_TAG_KIND,    param_raw_handle_kind,   ENFORCE_UNIQUE_TAG)
+    X(0x01, PARAM_RAW_TAG_VALUE,   param_raw_handle_value,  ENFORCE_UNIQUE_TAG)
 // clang-format on
 
 DEFINE_TLV_PARSER(PARAM_RAW_TAGS, NULL, parse_param_raw)
 
 // ---- PARAM_ACCOUNT parser ---------------------------------------------------
-// OPTIONAL_ACCOUNT_STRATEGY (0x02) collides in tag number with PARAM_RAW's KIND,
-// so PARAM_ACCOUNT needs its own tag set.
+// PARAM_ACCOUNT declares OPTIONAL_ACCOUNT_STRATEGY at 0x02 and needs its own tag set.
 
 typedef struct param_account_out_s {
     TLV_reception_t received_tags;
@@ -80,9 +71,7 @@ static bool param_account_handle_strategy(const tlv_data_t *data, param_account_
 DEFINE_TLV_PARSER(PARAM_ACCOUNT_TAGS, NULL, parse_param_account)
 
 // ---- PARAM_ENUM parser ------------------------------------------------------
-// Used for ARGUMENT_PATH with CS_PARAM_TYPE_ENUM. SKIP_INNER (0x02) collides in
-// tag number with PARAM_RAW's KIND, so PARAM_ENUM needs its own tag set rather
-// than borrowing the PARAM_RAW parser.
+// PARAM_ENUM declares SKIP_INNER at 0x02 and needs its own tag set.
 
 typedef struct param_enum_out_s {
     TLV_reception_t received_tags;
@@ -380,6 +369,7 @@ typedef struct param_trusted_name_out_s {
     TLV_reception_t received_tags;
     buffer_t value;
     buffer_t types;
+    buffer_t sources;
 } param_trusted_name_out_t;
 
 static bool param_trusted_name_handle_value(const tlv_data_t *data, param_trusted_name_out_t *out) {
@@ -392,6 +382,12 @@ static bool param_trusted_name_handle_types(const tlv_data_t *data, param_truste
     return true;
 }
 
+static bool param_trusted_name_handle_sources(const tlv_data_t *data,
+                                              param_trusted_name_out_t *out) {
+    out->sources = data->value;
+    return true;
+}
+
 static bool param_trusted_name_handle_ignore(const tlv_data_t *data,
                                              param_trusted_name_out_t *out) {
     UNUSED(data);
@@ -399,14 +395,12 @@ static bool param_trusted_name_handle_ignore(const tlv_data_t *data,
     return true;
 }
 
-// SOURCES is handled (the parser rejects unlisted tags) but ignored: only
-// CRYPTO_ASSET_LIST names are ever cached.
 // clang-format off
 #define PARAM_TRUSTED_NAME_TAGS(X) \
     X(0x00, PARAM_TRUSTED_NAME_TAG_VERSION, param_trusted_name_handle_ignore, ENFORCE_UNIQUE_TAG) \
     X(0x01, PARAM_TRUSTED_NAME_TAG_VALUE,   param_trusted_name_handle_value,  ENFORCE_UNIQUE_TAG) \
     X(0x02, PARAM_TRUSTED_NAME_TAG_TYPES,   param_trusted_name_handle_types,  ENFORCE_UNIQUE_TAG) \
-    X(0x03, PARAM_TRUSTED_NAME_TAG_SOURCES, param_trusted_name_handle_ignore, ENFORCE_UNIQUE_TAG)
+    X(0x03, PARAM_TRUSTED_NAME_TAG_SOURCES, param_trusted_name_handle_sources, ENFORCE_UNIQUE_TAG)
 // clang-format on
 
 DEFINE_TLV_PARSER(PARAM_TRUSTED_NAME_TAGS, NULL, parse_param_trusted_name)
@@ -476,6 +470,10 @@ static int parse_display_field_envelope(uint8_t apdu_type,
         PRINTF("substructure: DISPLAY_FIELD parsing failed\n");
         return -1;
     }
+    if (!TLV_CHECK_RECEIVED_TAGS(out->received_tags, DISPLAY_FIELD_TAG_VERSION)) {
+        PRINTF("substructure: DISPLAY_FIELD missing VERSION\n");
+        return -1;
+    }
     if (!TLV_CHECK_RECEIVED_TAGS(out->received_tags, DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE)) {
         PRINTF("substructure: DISPLAY_FIELD missing SUBSTRUCT_TYPE\n");
         return -1;
@@ -516,20 +514,26 @@ static int extract_value(const buffer_t *value_buf, cs_value_t *out) {
 }
 
 // Register an ACCOUNT_PATH value as an account display field.
-// Returns 0 on success, -1 on a malformed payload.
+// A use site that declares no allow-list permits every cached type and source.
+static void trusted_name_allow_all(cs_format_trusted_name_t *out) {
+    out->allowed_types_mask = UINT8_MAX;
+    out->allowed_sources_mask = UINT8_MAX;
+    PRINTF("trusted_name_allow_all: every type and source permitted\n");
+}
+
 static int register_account_path_value(const cs_value_t *value,
                                        const char *field_name,
-                                       const uint8_t *optional_account_strategy) {
-    // The payload is the single-byte index into the instruction accounts. An
-    // account is shown as its address, so the calling param's declared type and
-    // format parameters do not apply and are not consulted here.
+                                       const uint8_t *optional_account_strategy,
+                                       const cs_format_trusted_name_t *trusted_name) {
+    // The payload is the single-byte index into the instruction accounts.
     if (value->payload.size != 1) {
         PRINTF("substructure: ACCOUNT_PATH payload size %d != 1\n", value->payload.size);
         return -1;
     }
     if (cs_instruction_template_add_account_field(value->payload.ptr[0],
                                                   field_name,
-                                                  optional_account_strategy) != 0) {
+                                                  optional_account_strategy,
+                                                  trusted_name) != 0) {
         return -1;
     }
     PRINTF("substructure: registered account field index=%d name=%s\n",
@@ -538,15 +542,17 @@ static int register_account_path_value(const cs_value_t *value,
     return 0;
 }
 
-// Register a PARAM_RAW display field (also handles ACCOUNT_PATH and CONSTANT sources).
+// Register a PARAM_RAW display field (also handles the ACCOUNT_PATH source).
 static int register_param_raw(const display_field_out_t *display_field, const char *field_name) {
     param_raw_out_t param = {0};
     if (!parse_param_raw(&display_field->param, &param, &param.received_tags)) {
         PRINTF("substructure: PARAM_RAW parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_RAW_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_RAW missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_RAW_TAG_VERSION,
+                                 PARAM_RAW_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_RAW missing mandatory tag\n");
         return -1;
     }
 
@@ -567,25 +573,11 @@ static int register_param_raw(const display_field_out_t *display_field, const ch
                value.payload.ptr,
                field_name);
     } else if (value.source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
-        if (register_account_path_value(&value, field_name, NULL) != 0) {
+        cs_format_trusted_name_t trusted_name;
+        trusted_name_allow_all(&trusted_name);
+        if (register_account_path_value(&value, field_name, NULL, &trusted_name) != 0) {
             return -1;
         }
-    } else if (value.source == CS_VALUE_SOURCE_CONSTANT) {
-        uint8_t kind = 0;
-        if (param.kind.ptr != NULL && param.kind.size == 1) {
-            kind = param.kind.ptr[0];
-        }
-        if (cs_instruction_template_add_constant_field(value.payload.ptr,
-                                                       value.payload.size,
-                                                       kind,
-                                                       CS_PARAM_TYPE_RAW,
-                                                       field_name) != 0) {
-            return -1;
-        }
-        PRINTF("substructure: registered constant field kind=%d size=%d name=%s\n",
-               kind,
-               value.payload.size,
-               field_name);
     } else {
         PRINTF("substructure: PARAM_RAW source %d not supported\n", value.source);
         return -1;
@@ -602,8 +594,10 @@ static int register_param_enum(const display_field_out_t *display_field, const c
         PRINTF("substructure: PARAM_ENUM parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_ENUM_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_ENUM missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_ENUM_TAG_VERSION,
+                                 PARAM_ENUM_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_ENUM missing mandatory tag\n");
         return -1;
     }
 
@@ -647,8 +641,11 @@ static int register_param_amount(const display_field_out_t *display_field, const
         PRINTF("substructure: PARAM_AMOUNT parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_AMOUNT_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_AMOUNT missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_AMOUNT_TAG_VERSION,
+                                 PARAM_AMOUNT_TAG_VALUE,
+                                 PARAM_AMOUNT_TAG_DECIMALS)) {
+        PRINTF("substructure: PARAM_AMOUNT missing mandatory tag\n");
         return -1;
     }
 
@@ -664,10 +661,12 @@ static int register_param_amount(const display_field_out_t *display_field, const
             return -1;
         }
 
-        uint8_t decimals = 0;
-        if (param.decimals.ptr != NULL && param.decimals.size == 1) {
-            decimals = param.decimals.ptr[0];
+        if (param.decimals.size != 1) {
+            PRINTF("substructure: PARAM_AMOUNT DECIMALS must be 1 byte (got %d)\n",
+                   param.decimals.size);
+            return -1;
         }
+        uint8_t decimals = param.decimals.ptr[0];
         if (cs_instruction_template_set_format_amount(decimals,
                                                       param.max_label.ptr,
                                                       param.max_label.size) != 0) {
@@ -695,8 +694,10 @@ static int register_param_token_amount(const display_field_out_t *display_field,
         PRINTF("substructure: PARAM_TOKEN_AMOUNT parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_TOKEN_AMOUNT_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_TOKEN_AMOUNT missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_TOKEN_AMOUNT_TAG_VERSION,
+                                 PARAM_TOKEN_AMOUNT_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_TOKEN_AMOUNT missing mandatory tag\n");
         return -1;
     }
 
@@ -824,8 +825,10 @@ static int register_param_datetime(const display_field_out_t *display_field,
         PRINTF("substructure: PARAM_DATETIME parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_DATETIME_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_DATETIME missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_DATETIME_TAG_VERSION,
+                                 PARAM_DATETIME_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_DATETIME missing mandatory tag\n");
         return -1;
     }
 
@@ -874,8 +877,10 @@ static int register_param_unit(const display_field_out_t *display_field, const c
         PRINTF("substructure: PARAM_UNIT parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_UNIT_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_UNIT missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_UNIT_TAG_VERSION,
+                                 PARAM_UNIT_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_UNIT missing mandatory tag\n");
         return -1;
     }
 
@@ -940,8 +945,10 @@ static int register_param_string(const display_field_out_t *display_field, const
         PRINTF("substructure: PARAM_STRING parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_STRING_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_STRING missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_STRING_TAG_VERSION,
+                                 PARAM_STRING_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_STRING missing mandatory tag\n");
         return -1;
     }
 
@@ -1083,24 +1090,26 @@ static int register_param_string(const display_field_out_t *display_field, const
 }
 
 // Fold an allow-list byte array into a bitmask (bit i = value i permitted).
-// An empty array yields 0 (no constraint). Returns -1 on a value >= 8, which a
-// uint8 mask cannot represent.
-static int trusted_name_build_mask(const buffer_t *list, uint8_t *mask_out) {
-    uint8_t mask = 0;
+// Returns -1 on an empty list and on a value the mask cannot hold.
+static int trusted_name_build_mask(const buffer_t *list, cs_trusted_name_mask_t *mask_out) {
+    cs_trusted_name_mask_t mask = 0;
+    if (list->size == 0) {
+        PRINTF("substructure: PARAM_TRUSTED_NAME empty allow-list\n");
+        return -1;
+    }
     for (uint16_t i = 0; i < list->size; i++) {
         uint8_t value = list->ptr[i];
-        if (value >= 8) {
+        if (value >= CS_TRUSTED_NAME_MASK_BITS) {
             PRINTF("substructure: PARAM_TRUSTED_NAME value %d out of representable range\n", value);
             return -1;
         }
-        mask |= (uint8_t) (1 << value);
+        mask |= (cs_trusted_name_mask_t) (1 << value);
     }
     *mask_out = mask;
     return 0;
 }
 
-// Register a PARAM_TRUSTED_NAME display field. An ACCOUNT_PATH value is rendered
-// as a base58 address instead of a resolved trusted name.
+// Register a PARAM_TRUSTED_NAME display field.
 static int register_param_trusted_name(const display_field_out_t *display_field,
                                        const char *field_name) {
     param_trusted_name_out_t param = {0};
@@ -1108,8 +1117,12 @@ static int register_param_trusted_name(const display_field_out_t *display_field,
         PRINTF("substructure: PARAM_TRUSTED_NAME parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_TRUSTED_NAME_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_TRUSTED_NAME missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_TRUSTED_NAME_TAG_VERSION,
+                                 PARAM_TRUSTED_NAME_TAG_VALUE,
+                                 PARAM_TRUSTED_NAME_TAG_TYPES,
+                                 PARAM_TRUSTED_NAME_TAG_SOURCES)) {
+        PRINTF("substructure: PARAM_TRUSTED_NAME missing mandatory tag\n");
         return -1;
     }
 
@@ -1117,16 +1130,18 @@ static int register_param_trusted_name(const display_field_out_t *display_field,
     if (extract_value(&param.value, &value) != 0) {
         return -1;
     }
+    cs_format_trusted_name_t format = {0};
+    if (trusted_name_build_mask(&param.types, &format.allowed_types_mask) != 0) {
+        return -1;
+    }
+    if (trusted_name_build_mask(&param.sources, &format.allowed_sources_mask) != 0) {
+        return -1;
+    }
     if (value.source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
-        if (register_account_path_value(&value, field_name, NULL) != 0) {
+        if (register_account_path_value(&value, field_name, NULL, &format) != 0) {
             return -1;
         }
     } else if (value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-        cs_format_trusted_name_t format = {0};
-        if (trusted_name_build_mask(&param.types, &format.allowed_types_mask) != 0) {
-            return -1;
-        }
-
         if (cs_instruction_template_add_display_path(value.payload.ptr,
                                                      value.payload.size,
                                                      CS_PARAM_TYPE_TRUSTED_NAME,
@@ -1137,10 +1152,12 @@ static int register_param_trusted_name(const display_field_out_t *display_field,
             PRINTF("substructure: set_format_trusted_name failed\n");
             return -1;
         }
-        PRINTF("substructure: registered TRUSTED_NAME path %.*H types=0x%02x name=%s\n",
+        PRINTF("substructure: registered TRUSTED_NAME path %.*H types=0x%02x sources=0x%02x "
+               "name=%s\n",
                value.payload.size,
                value.payload.ptr,
                format.allowed_types_mask,
+               format.allowed_sources_mask,
                field_name);
     } else {
         PRINTF("substructure: PARAM_TRUSTED_NAME requires ARGUMENT or ACCOUNT path, got %d\n",
@@ -1158,8 +1175,10 @@ static int register_param_account(const display_field_out_t *display_field,
         PRINTF("substructure: PARAM_ACCOUNT parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_ACCOUNT_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_ACCOUNT missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_ACCOUNT_TAG_VERSION,
+                                 PARAM_ACCOUNT_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_ACCOUNT missing mandatory tag\n");
         return -1;
     }
     const uint8_t *strategy = NULL;
@@ -1182,8 +1201,10 @@ static int register_param_account(const display_field_out_t *display_field,
         PRINTF("substructure: PARAM_ACCOUNT strategy on value source %d\n", value.source);
         return -1;
     }
+    cs_format_trusted_name_t trusted_name;
+    trusted_name_allow_all(&trusted_name);
     if (value.source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
-        if (register_account_path_value(&value, field_name, strategy) != 0) {
+        if (register_account_path_value(&value, field_name, strategy, &trusted_name) != 0) {
             return -1;
         }
     } else if (value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
@@ -1191,6 +1212,10 @@ static int register_param_account(const display_field_out_t *display_field,
                                                      value.payload.size,
                                                      CS_PARAM_TYPE_ACCOUNT,
                                                      field_name) != 0) {
+            return -1;
+        }
+        if (cs_instruction_template_set_format_trusted_name(&trusted_name) != 0) {
+            PRINTF("substructure: set_format_trusted_name failed\n");
             return -1;
         }
         PRINTF("substructure: registered PARAM_ACCOUNT path %.*H name=%s\n",
@@ -1202,11 +1227,9 @@ static int register_param_account(const display_field_out_t *display_field,
             PRINTF("substructure: PARAM_ACCOUNT constant size %d != 32\n", value.payload.size);
             return -1;
         }
-        if (cs_instruction_template_add_constant_field(value.payload.ptr,
-                                                       value.payload.size,
-                                                       IDL_KIND_PUBKEY_32,
-                                                       CS_PARAM_TYPE_ACCOUNT,
-                                                       field_name) != 0) {
+        if (cs_instruction_template_add_constant_address_field(value.payload.ptr,
+                                                               field_name,
+                                                               &trusted_name) != 0) {
             return -1;
         }
         PRINTF("substructure: registered PARAM_ACCOUNT constant %.*H name=%s\n",
@@ -1228,8 +1251,10 @@ static int register_param_duration(const display_field_out_t *display_field,
         PRINTF("substructure: PARAM_DURATION parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_RAW_TAG_VALUE)) {
-        PRINTF("substructure: PARAM_DURATION missing VALUE\n");
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
+                                 PARAM_RAW_TAG_VERSION,
+                                 PARAM_RAW_TAG_VALUE)) {
+        PRINTF("substructure: PARAM_DURATION missing mandatory tag\n");
         return -1;
     }
 
@@ -1647,6 +1672,7 @@ static int value_flow_port_build_and_add(uint8_t apdu_type,
         return -1;
     }
     if (!TLV_CHECK_RECEIVED_TAGS(parsed->received_tags,
+                                 VFP_TAG_VERSION,
                                  VFP_TAG_SUBSTRUCT_TYPE,
                                  VFP_TAG_DIRECTION,
                                  VFP_TAG_ACCOUNT_INDEX,
@@ -1767,6 +1793,7 @@ static int register_hide_rule(uint8_t apdu_type, const uint8_t *tlv, size_t tlv_
         return -1;
     }
     if (!TLV_CHECK_RECEIVED_TAGS(parsed.received_tags,
+                                 HIDE_RULE_TAG_VERSION,
                                  HIDE_RULE_TAG_SUBSTRUCT_TYPE,
                                  HIDE_RULE_TAG_RULE_SET_INDEX,
                                  HIDE_RULE_TAG_TARGET,
@@ -1881,6 +1908,7 @@ static int account_reset_build_and_add(uint8_t apdu_type,
         return -1;
     }
     if (!TLV_CHECK_RECEIVED_TAGS(parsed.received_tags,
+                                 AR_TAG_VERSION,
                                  AR_TAG_SUBSTRUCT_TYPE,
                                  AR_TAG_ACCOUNT_INDEX,
                                  AR_TAG_VALUE_KIND)) {
