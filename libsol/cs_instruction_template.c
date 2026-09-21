@@ -384,9 +384,10 @@ int cs_instruction_template_add_account_field(uint8_t account_index,
     return 0;
 }
 
-int cs_instruction_template_add_constant_address_field(const uint8_t *address,
-                                                       const char *name,
-                                                       const cs_format_trusted_name_t *trusted_name) {
+int cs_instruction_template_add_constant_address_field(
+    const uint8_t *address,
+    const char *name,
+    const cs_format_trusted_name_t *trusted_name) {
     cs_instruction_template_t *builder = cs_instruction_template_current();
     if (builder == NULL) {
         PRINTF("cs_instruction_template_add_constant_address_field: no builder open\n");

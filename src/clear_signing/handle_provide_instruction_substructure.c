@@ -549,9 +549,7 @@ static int register_param_raw(const display_field_out_t *display_field, const ch
         PRINTF("substructure: PARAM_RAW parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
-                                 PARAM_RAW_TAG_VERSION,
-                                 PARAM_RAW_TAG_VALUE)) {
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_RAW_TAG_VERSION, PARAM_RAW_TAG_VALUE)) {
         PRINTF("substructure: PARAM_RAW missing mandatory tag\n");
         return -1;
     }
@@ -1152,13 +1150,14 @@ static int register_param_trusted_name(const display_field_out_t *display_field,
             PRINTF("substructure: set_format_trusted_name failed\n");
             return -1;
         }
-        PRINTF("substructure: registered TRUSTED_NAME path %.*H types=0x%02x sources=0x%02x "
-               "name=%s\n",
-               value.payload.size,
-               value.payload.ptr,
-               format.allowed_types_mask,
-               format.allowed_sources_mask,
-               field_name);
+        PRINTF(
+            "substructure: registered TRUSTED_NAME path %.*H types=0x%02x sources=0x%02x "
+            "name=%s\n",
+            value.payload.size,
+            value.payload.ptr,
+            format.allowed_types_mask,
+            format.allowed_sources_mask,
+            field_name);
     } else {
         PRINTF("substructure: PARAM_TRUSTED_NAME requires ARGUMENT or ACCOUNT path, got %d\n",
                value.source);
@@ -1251,9 +1250,7 @@ static int register_param_duration(const display_field_out_t *display_field,
         PRINTF("substructure: PARAM_DURATION parsing failed\n");
         return -1;
     }
-    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags,
-                                 PARAM_RAW_TAG_VERSION,
-                                 PARAM_RAW_TAG_VALUE)) {
+    if (!TLV_CHECK_RECEIVED_TAGS(param.received_tags, PARAM_RAW_TAG_VERSION, PARAM_RAW_TAG_VALUE)) {
         PRINTF("substructure: PARAM_DURATION missing mandatory tag\n");
         return -1;
     }

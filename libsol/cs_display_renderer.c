@@ -781,9 +781,9 @@ static bool resolve_trusted_name(const idl_resolved_leaf_t *leaf,
         PRINTF("resolve_trusted_name: crypto asset list source not permitted\n");
         return false;
     }
-    bool type_allowed =
-        (entry->type < CS_TRUSTED_NAME_MASK_BITS) &&
-        ((format->allowed_types_mask & (cs_trusted_name_mask_t) (1 << entry->type)) != 0);
+    bool type_allowed = (entry->type < CS_TRUSTED_NAME_MASK_BITS) &&
+                        ((format->allowed_types_mask &
+                          (cs_trusted_name_mask_t) (1 << entry->type)) != 0);
     if (type_allowed) {
         // A shortened name would name a different thing than the address resolves to, so a
         // name that does not fit is left unrendered and the address is shown instead.

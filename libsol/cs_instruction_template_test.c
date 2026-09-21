@@ -690,7 +690,8 @@ static void test_add_account_field(void) {
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    assert(cs_instruction_template_add_account_field(3, "Destination", NULL, &ALLOW_ALL_NAMES) == 0);
+    assert(cs_instruction_template_add_account_field(3, "Destination", NULL, &ALLOW_ALL_NAMES) ==
+           0);
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_ACCOUNT_PATH);
     assert(builder->display_fields[0].account.index == 3);
@@ -711,8 +712,10 @@ static void test_add_account_field_optional_strategy(void) {
     assert(builder != NULL);
 
     uint8_t omitted = CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED;
-    assert(cs_instruction_template_add_account_field(4, "Override", &omitted, &ALLOW_ALL_NAMES) == 0);
-    assert(cs_instruction_template_add_account_field(5, "Destination", NULL, &ALLOW_ALL_NAMES) == 0);
+    assert(cs_instruction_template_add_account_field(4, "Override", &omitted, &ALLOW_ALL_NAMES) ==
+           0);
+    assert(cs_instruction_template_add_account_field(5, "Destination", NULL, &ALLOW_ALL_NAMES) ==
+           0);
     assert(builder->display_field_count == 2);
     assert(builder->display_fields[0].account.has_optional_account_strategy == true);
     assert(builder->display_fields[0].account.optional_account_strategy ==
@@ -761,9 +764,8 @@ static void test_mixed_display_fields_order(void) {
 }
 
 static const uint8_t CONSTANT_ADDRESS[PUBKEY_SIZE] = {
-    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB,
-    0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
-    0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20};
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+    0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20};
 
 static void test_add_constant_address_field(void) {
     printf("  test_add_constant_address_field\n");
@@ -773,7 +775,9 @@ static void test_add_constant_address_field(void) {
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "Mint", &ALLOW_ALL_NAMES) == 0);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS,
+                                                              "Mint",
+                                                              &ALLOW_ALL_NAMES) == 0);
     assert(builder->display_field_count == 1);
     assert(builder->display_fields[0].source == CS_VALUE_SOURCE_CONSTANT);
     assert(memcmp(builder->display_fields[0].constant.address, CONSTANT_ADDRESS, PUBKEY_SIZE) == 0);
@@ -788,7 +792,9 @@ static void test_add_constant_address_field_no_builder(void) {
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
-    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "X", &ALLOW_ALL_NAMES) == -1);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS,
+                                                              "X",
+                                                              &ALLOW_ALL_NAMES) == -1);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -817,7 +823,9 @@ static void test_add_constant_address_field_alloc_fail(void) {
 
     // The name copy (second allocation) fails: the address copy must be freed, no field stored.
     mock_mem_fail_after(1);
-    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "Mint", &ALLOW_ALL_NAMES) == -1);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS,
+                                                              "Mint",
+                                                              &ALLOW_ALL_NAMES) == -1);
     assert(builder->display_field_count == 0);
 
     mock_mem_fail_after(-1);
@@ -837,7 +845,9 @@ static void test_mixed_all_sources_order(void) {
     assert(
         cs_instruction_template_add_display_path(path, sizeof(path), CS_PARAM_TYPE_RAW, "Amount") ==
         0);
-    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS, "Mint", &ALLOW_ALL_NAMES) == 0);
+    assert(cs_instruction_template_add_constant_address_field(CONSTANT_ADDRESS,
+                                                              "Mint",
+                                                              &ALLOW_ALL_NAMES) == 0);
     assert(cs_instruction_template_add_account_field(5, "Authority", NULL, &ALLOW_ALL_NAMES) == 0);
 
     assert(builder->display_field_count == 3);

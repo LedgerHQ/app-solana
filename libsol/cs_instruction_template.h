@@ -396,9 +396,10 @@ int cs_instruction_template_add_account_field(uint8_t account_index,
 // Append a CONSTANT display field carrying the PUBKEY_SIZE-byte `address` embedded in
 // the descriptor. `name` is NULL (unlabeled) or non-empty. `trusted_name` holds the
 // allow-lists the address is labelled under. Returns 0, -1 on error.
-int cs_instruction_template_add_constant_address_field(const uint8_t *address,
-                                                       const char *name,
-                                                       const cs_format_trusted_name_t *trusted_name);
+int cs_instruction_template_add_constant_address_field(
+    const uint8_t *address,
+    const char *name,
+    const cs_format_trusted_name_t *trusted_name);
 
 // Store the operation type / program name (str_size bytes, empty rejected). The
 // caller skips the call for an absent optional value. Returns 0, -1 on error.

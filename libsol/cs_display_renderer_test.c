@@ -1520,8 +1520,9 @@ static void test_render_trusted_name_resolved(void) {
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
     template.display_fields[0]
         .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
-    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
-        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
+    template.display_fields[0]
+        .argument.format.trusted_name
+        .allowed_sources_mask = (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -1559,8 +1560,9 @@ static void test_render_trusted_name_long(void) {
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
     template.display_fields[0]
         .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
-    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
-        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
+    template.display_fields[0]
+        .argument.format.trusted_name
+        .allowed_sources_mask = (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -1621,8 +1623,9 @@ static void test_render_trusted_name_type_not_allowed(void) {
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
     template.display_fields[0]
         .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
-    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
-        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
+    template.display_fields[0]
+        .argument.format.trusted_name
+        .allowed_sources_mask = (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
@@ -1759,8 +1762,9 @@ static void test_render_trusted_name_rejects_non_pubkey_kind(void) {
     init_argument_template(&template, "Token", CS_PARAM_TYPE_TRUSTED_NAME);
     template.display_fields[0]
         .argument.format.trusted_name.allowed_types_mask = (uint8_t) (1 << TN_TYPE_TOKEN);
-    template.display_fields[0].argument.format.trusted_name.allowed_sources_mask =
-        (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
+    template.display_fields[0]
+        .argument.format.trusted_name
+        .allowed_sources_mask = (uint8_t) (1 << CS_TRUSTED_NAME_SOURCE_CRYPTO_ASSET_LIST);
 
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
