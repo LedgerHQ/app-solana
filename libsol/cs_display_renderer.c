@@ -1950,7 +1950,7 @@ static int count_rendered_fields(const cs_instruction_result_t *instruction, siz
             field = next_field;
         }
     }
-    PRINTF("count_rendered_fields: status=%i total=%u\n", status, (unsigned) *total);
+    PRINTF("count_rendered_fields: status=%d total=%u\n", status, (unsigned) *total);
     return status;
 }
 
