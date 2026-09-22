@@ -60,6 +60,12 @@ void test_print_token_amount_failure_terminates() {
     memset(printed, 'A', sizeof(printed));
     assert(print_token_amount(UINT64_MAX, "TOO_LONG_SYMBOL", 0, printed, sizeof(printed)) != 0);
     assert_string_equal(printed, "");
+
+    // A one byte buffer holds no digit, and the byte before the output must stay untouched
+    char guarded[2] = {'.', 'A'};
+    assert(print_token_amount(0, NULL, 0, guarded + 1, 1) != 0);
+    assert(guarded[0] == '.');
+    assert_string_equal(guarded + 1, "");
 }
 
 void test_print_signed_token_amount() {
@@ -86,6 +92,7 @@ void test_print_signed_token_amount() {
     // The sign takes one byte of the buffer: what fits unsigned can overflow signed.
     assert(print_signed_token_amount(INT64_MIN, NULL, 0, printed, 21) == 1);
     assert(print_signed_token_amount(0, NULL, 0, printed, 0) == 1);
+    assert(print_signed_token_amount(-1, NULL, 0, printed, 2) == 1);
 }
 
 void test_print_signed_token_amount_failure_terminates() {

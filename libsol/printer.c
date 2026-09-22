@@ -15,6 +15,8 @@ static int print_token_amount_internal(uint64_t amount,
                                        const size_t out_length) {
     // The guard keeps the cast below value preserving
     BAIL_IF(out_length > INT_MAX);
+    // One digit and the NUL are the smallest output this can write
+    BAIL_IF(out_length < 2);
     uint64_t dVal = amount;
     const int outlen = (int) out_length;
     int i = 0;
