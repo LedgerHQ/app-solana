@@ -69,7 +69,7 @@ bool is_data_ascii(const uint8_t *data, size_t length) {
 int encode_hex(const uint8_t *in, size_t in_len, char *out, size_t out_size) {
     static const char digits[] = "0123456789abcdef";
 
-    if (in_len * 2 + 1 > out_size) {
+    if (out_size == 0 || in_len > (out_size - 1) / 2) {
         PRINTF("encode_hex: output does not fit\n");
         return -1;
     }
@@ -84,10 +84,10 @@ int encode_hex(const uint8_t *in, size_t in_len, char *out, size_t out_size) {
 int encode_base64(const uint8_t *in, size_t in_len, char *out, size_t out_size) {
     static const char
         alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t out_len = ((in_len + 2) / 3) * 4;
+    size_t groups = in_len / 3 + (in_len % 3 != 0);
     size_t o = 0;
 
-    if (out_len + 1 > out_size) {
+    if (out_size == 0 || groups > (out_size - 1) / 4) {
         PRINTF("encode_base64: output does not fit\n");
         return -1;
     }
@@ -148,7 +148,7 @@ static bool is_host_text_character(uint8_t byte) {
 int encode_text(const uint8_t *in, size_t in_len, char *out, size_t out_size) {
     // One code point of one to four bytes renders as one byte, so the input length bounds
     // the output.
-    if (in_len + 1 > out_size) {
+    if (in_len >= out_size) {
         PRINTF("encode_text: output does not fit\n");
         return -1;
     }

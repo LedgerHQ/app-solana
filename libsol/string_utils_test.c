@@ -143,6 +143,15 @@ void test_encode_text_rejects_overflow() {
     assert(encode_text(message, sizeof(message) - 1, out, sizeof(out)) == -1);
 }
 
+// A length larger than any output buffer must be refused before the write loop starts.
+void test_encoders_reject_unholdable_length() {
+    uint8_t message[] = "hello";
+    char out[4];
+    assert(encode_hex(message, SIZE_MAX, out, sizeof(out)) == -1);
+    assert(encode_base64(message, SIZE_MAX, out, sizeof(out)) == -1);
+    assert(encode_text(message, SIZE_MAX, out, sizeof(out)) == -1);
+}
+
 int main() {
     RUN_TEST(test_is_ascii);
     RUN_TEST(test_is_ascii_invalid_end_char);
@@ -164,6 +173,7 @@ int main() {
     RUN_TEST(test_encode_text_rejects_malformed);
     RUN_TEST(test_encode_text_rejects_nul);
     RUN_TEST(test_encode_text_rejects_overflow);
+    RUN_TEST(test_encoders_reject_unholdable_length);
 
     printf("passed\n");
     return 0;
