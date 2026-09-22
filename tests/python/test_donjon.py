@@ -27,6 +27,7 @@ try:
 except ImportError:  # older spl layout keeps the Params in .instructions
     from spl.token.instructions import TransferCheckedParams
 
+from ledgered.devices import DeviceType
 from ragger.error import ExceptionRAPDU
 
 from application_client import solana_utils as SOL
@@ -65,7 +66,7 @@ class TestSPLDonjon:
                 pass
         assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
 
-    def test_paging_material_fields_survive(self, sol, scenario_navigator, navigator,
+    def test_paging_material_fields_survive(self, backend, sol, scenario_navigator, navigator,
                                             test_name, navigation_helper, root_pytest_dir):
         """T8-28 paging. In expert mode the app renders the FULL raw account addresses
         (sender, recipient ATA, mint) as long base58 fields, so a single trusted-name SPL
@@ -73,7 +74,15 @@ class TestSPLDonjon:
         golden snapshots pin each one, so a truncation - a field wrapped onto Sign, a
         page-count overflow (IR-F08/F09/F50) - changes the snapshots and fails.
         verify_signature over the exact signed bytes re-asserts the display/signature
-        binding for the paged transaction."""
+        binding for the paged transaction.
+
+        Flex only: this asserts against per-device golden snapshots and the golden set is
+        maintained for flex. To extend to stax/apex_p/nano, regenerate snapshots on the full
+        device matrix (CI 'Compilation & tests' workflow_dispatch with golden_run 'Open a PR')
+        and drop this gate."""
+        if backend.device.type != DeviceType.FLEX:
+            pytest.skip("paging golden snapshots are maintained for flex only")
+
         navigation_helper.enable_expert_mode()
 
         sender, mint, sender_ata, dest_ata = _accounts()
