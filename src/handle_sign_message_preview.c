@@ -25,7 +25,7 @@ typedef struct {
 
     // Not technically needed because we check that the hash matches but reduces probability of
     // finding a collision
-    int message_length;
+    size_t message_length;
 
     // Needed because not in the hashed data itself
     uint32_t derivation_path_length;
@@ -81,7 +81,7 @@ static int hash_message_with_zeroed_blockhash(const uint8_t *message,
 static uint16_t verify_delayed_message_matches_preview(void) {
     // Verify message length matches
     if (G_command.message_length != G_preview_state->message_length) {
-        PRINTF("Message length mismatch: preview=%d, delayed=%d\n",
+        PRINTF("Message length mismatch: preview=%u, delayed=%u\n",
                G_preview_state->message_length,
                G_command.message_length);
         return ApduReplySolanaDelayedLengthMismatch;

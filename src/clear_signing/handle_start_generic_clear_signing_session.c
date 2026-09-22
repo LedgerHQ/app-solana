@@ -56,7 +56,7 @@ int handle_start_generic_clear_signing_session(void) {
         return reply_sw(ApduReplySolanaInvalidGenericPreview);
     }
 
-    PRINTF("start cs session: buffered %d-byte transaction, %d instructions\n",
+    PRINTF("start cs session: buffered %u-byte transaction, %u instructions\n",
            G_command.message_length,
            header.instructions_length);
     G_cs_session_state = CS_SESSION_STREAMING;

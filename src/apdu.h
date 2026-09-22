@@ -133,7 +133,7 @@ typedef struct apdu_command_s {
     // Dynamically allocated from the app memory pool, NULL between commands.
     uint8_t *message;
     size_t message_capacity;
-    int message_length;
+    size_t message_length;
     // Pointer into message past the offchain header
     const char *message_text_start;
 } apdu_command_t;

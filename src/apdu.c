@@ -183,7 +183,7 @@ static int ensure_message_capacity(apdu_command_t *apdu_command,
                                    bool first_data_chunk,
                                    bool more,
                                    size_t incoming_length) {
-    size_t needed = (size_t) apdu_command->message_length + incoming_length;
+    size_t needed = apdu_command->message_length + incoming_length;
 
     size_t target_capacity = needed;
     if (instruction == InsSignOffchainMessage) {
@@ -389,9 +389,9 @@ int apdu_handle_message(const uint8_t *apdu_message,
         apdu_command->state = ApduStatePayloadComplete;
         // OCMS preallocated its full cap; shrink to the received size now that it is known
         if (apdu_command->instruction == InsSignOffchainMessage && apdu_command->message != NULL &&
-            apdu_command->message_capacity > (size_t) apdu_command->message_length) {
+            apdu_command->message_capacity > apdu_command->message_length) {
             uint8_t *shrunk = APP_MEM_REALLOC(apdu_command->message,
-                                              (size_t) apdu_command->message_length + 1);
+                                              apdu_command->message_length + 1);
             if (shrunk != NULL) {
                 apdu_command->message = shrunk;
                 apdu_command->message_capacity = apdu_command->message_length;

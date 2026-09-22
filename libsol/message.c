@@ -85,7 +85,7 @@ int message_print_extension_warning() {
 // Inner worker: the instruction buffers are caller-owned (allocated and freed by
 // process_message_body), sized to the transaction's instruction count.
 static int process_message_body_inner(const uint8_t *message_body,
-                                      int message_body_length,
+                                      size_t message_body_length,
                                       const PrintConfig *print_config,
                                       InstructionInfo *instruction_info,
                                       InstructionInfo **display_instruction_info) {
@@ -225,13 +225,18 @@ static int process_message_body_inner(const uint8_t *message_body,
 }
 
 int process_message_body(const uint8_t *message_body,
-                         int message_body_length,
+                         size_t message_body_length,
                          const PrintConfig *print_config) {
     const MessageHeader *header = &print_config->header;
     debug_print_header(header);
 
     // Clear before the first refusal path, the blind signing screen reads it back
     G_generate_extension_warning = false;
+
+    if (message_body == NULL && message_body_length != 0) {
+        PRINTF("Error: NULL message body with length %u\n", message_body_length);
+        return -1;
+    }
 
     BAIL_IF(header->instructions_length == 0);
 
@@ -263,13 +268,18 @@ int process_message_body(const uint8_t *message_body,
 }
 
 int process_message_body_with_descriptor(const uint8_t *message_body,
-                                         int message_body_length,
+                                         size_t message_body_length,
                                          const PrintConfig *print_config) {
     const MessageHeader *header = &print_config->header;
     debug_print_header(header);
 
     // Clear before the first refusal path, the blind signing screen reads it back
     G_generate_extension_warning = false;
+
+    if (message_body == NULL && message_body_length != 0) {
+        PRINTF("Error: NULL message body with length %u\n", message_body_length);
+        return -1;
+    }
 
     BAIL_IF(header->instructions_length == 0);
     BAIL_IF(!instruction_descriptor_received());

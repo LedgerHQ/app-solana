@@ -2125,14 +2125,14 @@ int handle_provide_instruction_substructure(void) {
         PRINTF("substructure: no instruction template open\n");
         return reply_sw(ApduReplySolanaClearSigningIncomplete);
     }
-    if (G_command.message_length < 1) {
+    if (G_command.message_length == 0) {
         PRINTF("substructure: empty payload\n");
         return reply_sw(ApduReplySolanaInvalidInstructionSubstructure);
     }
 
     uint8_t type = G_command.message[0];
     const uint8_t *tlv = G_command.message + 1;
-    size_t tlv_size = (size_t) G_command.message_length - 1;
+    size_t tlv_size = G_command.message_length - 1;
 
     // Accumulate the substructure framed with its type and its length, so the
     // committed digest covers the substructure boundaries the host chose.
