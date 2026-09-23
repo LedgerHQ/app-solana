@@ -126,9 +126,7 @@ int handle_sign_offchain_message(void) {
         return reply_sw(ApduReplySolanaInvalidMessageHeader);
     }
 
-    // Compute start of message content for later use in UI
-    G_command.message_text_start = (const char *) G_command.message +
-                                   get_offchain_message_header_length(&header);
+    G_command.message_text_start = (const char *) parser.buffer;
     PRINTF("Offchain message %s\n", G_command.message_text_start);
 
     // validate message
