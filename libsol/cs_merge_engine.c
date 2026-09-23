@@ -876,8 +876,8 @@ static size_t attested_empty_domains(const cs_token_account_t *state, value_doma
         PRINTF("attested_empty_domains: no attested state\n");
         return 0;
     }
-    // Only a state naming a mint places a token claim: an account absent from the chain has
-    // no mint of its own, and the domain it would speak for cannot be named.
+    // Only a state naming a mint places a token claim: an address the chain holds no token
+    // state for has no mint, and the domain it would speak for cannot be named.
     if (state->has_mint && attested_state_declares_empty_token_balance(state)) {
         out[count].account = state->account_address;
         out[count].value_kind = CS_VALUE_KIND_SPL_TOKEN;

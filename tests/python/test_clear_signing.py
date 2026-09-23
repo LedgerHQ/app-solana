@@ -565,49 +565,48 @@ def test_token_account_state_valid(backend):
     _wipe_session(sol)
 
 
-def test_token_account_state_without_mint_and_owner(backend):
-    """An account that does not exist on chain yet has neither mint nor owner, so a
-    descriptor attesting it carries only the zero pre-balance."""
+def test_token_account_state_optional_fields_accepted(backend):
+    """The mint and the owner are optional, and neither constrains the native balance. An
+    address the chain holds no token state for reports no mint: it may await its create, or
+    hold only lamports someone sent ahead of it, which the native balance still attests."""
     sol = SolanaClient(backend)
     _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
-    sol.provide_token_account_state(
-        challenge=sol.get_challenge(),
-        account_address=b'\x11' * 32,
-        pre_balance=0,
-    )
+    accepted = [
+        # No token state at all, and no lamports either.
+        (b'\x11' * 32, None, None, 0, 0),
+        # The pre-funded ATA: no mint, and lamports a SyncNative could wrap.
+        (b'\x12' * 32, None, None, 0, 42),
+        # An owner without a mint leaves the native balance just as free.
+        (b'\x13' * 32, None, b'\x33' * 32, 0, 42),
+        # A mint without an owner constrains no balance at all.
+        (b'\x14' * 32, b'\x22' * 32, None, 1_000_000, 42),
+    ]
+    for account_address, mint, owner, pre_balance, native_pre_balance in accepted:
+        sol.provide_token_account_state(
+            challenge=sol.get_challenge(),
+            account_address=account_address,
+            mint=mint,
+            owner=owner,
+            pre_balance=pre_balance,
+            native_pre_balance=native_pre_balance,
+        )
     _wipe_session(sol)
 
 
-@pytest.mark.parametrize("mint,owner", [
-    (None, b'\x33' * 32),
-    (b'\x22' * 32, None),
-    (None, None),
-])
-def test_token_account_state_omitted_field_needs_zero_balances(backend, mint, owner):
-    """Either field may be omitted on its own, and each omission obliges a zero balance in
-    both domains: an account with no on-chain state holds neither tokens nor lamports."""
+@pytest.mark.parametrize("owner", [None, b'\x33' * 32])
+def test_token_account_state_mintless_needs_zero_pre_balance(backend, owner):
+    """A token balance naming no mint belongs to no domain, so a descriptor carrying one is
+    malformed. The owner does not change the rule."""
     sol = SolanaClient(backend)
     _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
-    sol.provide_token_account_state(
-        challenge=sol.get_challenge(),
-        account_address=b'\x11' * 32,
-        mint=mint,
-        owner=owner,
-        pre_balance=0,
-    )
-    # A refused descriptor ends the session, so each rejected balance gets a fresh one.
-    for pre_balance, native_pre_balance in ((1, 0), (0, 1)):
-        _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
-        with pytest.raises(ExceptionRAPDU) as exc_info:
-            sol.provide_token_account_state(
-                challenge=sol.get_challenge(),
-                account_address=b'\x12' * 32,
-                mint=mint,
-                owner=owner,
-                pre_balance=pre_balance,
-                native_pre_balance=native_pre_balance,
-            )
-        assert exc_info.value.status == ErrorType.INVALID_TOKEN_ACCOUNT_STATE
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_token_account_state(
+            challenge=sol.get_challenge(),
+            account_address=b'\x11' * 32,
+            owner=owner,
+            pre_balance=1,
+        )
+    assert exc_info.value.status == ErrorType.INVALID_TOKEN_ACCOUNT_STATE
 
 
 def test_token_account_state_bad_challenge(backend):

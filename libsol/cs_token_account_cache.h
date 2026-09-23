@@ -5,9 +5,9 @@
 // Owns the signed TOKEN_ACCOUNT_STATE descriptors streamed by PROVIDE TOKEN
 // ACCOUNT STATE (0x27) during the Phase A descriptor preload. Each descriptor
 // binds a token account address to its chain-attested pre-balance, and to its
-// mint and owner where the account exists, letting the finalize step resolve a
-// token amount's ticker and decimals when the mint is not itself an
-// in-transaction account (e.g. a plain SPL transfer that only references the
+// mint and owner where the chain holds token state for it, letting the finalize
+// step resolve a token amount's ticker and decimals when the mint is not itself
+// an in-transaction account (e.g. a plain SPL transfer that only references the
 // source/destination token accounts).
 //
 // The cache lives on the heap (allocated on demand, released on reset) and is
@@ -23,9 +23,10 @@
 // chain-attested value committed to by the HSM signature verified at ingest.
 typedef struct cs_token_account_s {
     uint8_t account_address[PUBKEY_SIZE];
-    // An account that does not exist yet has no mint and no owner on chain, so a
-    // descriptor attesting one carries neither. The field behind a false flag is
-    // zeroed, never an attested key.
+    // The chain has no mint and no owner to report for an address it holds no
+    // token state for, whether it is not created yet, system-owned or another
+    // program's. Either field can be absent without the other. The field behind a
+    // false flag is zeroed, never an attested key.
     bool has_mint;
     uint8_t mint[PUBKEY_SIZE];
     bool has_owner;

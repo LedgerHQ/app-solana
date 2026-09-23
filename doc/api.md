@@ -495,11 +495,17 @@ domain: the lamports above the rent-exempt reserve and, on a wrapped-SOL account
 tokens already reported, which is all a native whole-balance leg can move. Both figures are
 required.
 
-The mint and the owner are optional, so that an account which does not exist on chain yet can
-still be attested: it has neither, and the transaction's own `MINT_ASSOC` / `OWNER_ASSOC`
-bindings supply them. Such an account holds nothing, so a descriptor omitting either field
-must carry a zero in both balances and is refused otherwise. A state naming no mint vouches
-for the native domain alone, because the token domain it would speak for cannot be named.
+The mint and the owner are optional, because the address may hold no token state at all: it
+may not be created yet, be system-owned, or belong to another program. The chain then has
+neither field to report, and the transaction's own `MINT_ASSOC` / `OWNER_ASSOC` bindings
+supply them where it creates the account. A state naming no mint vouches for the native
+domain alone, because the token domain it would speak for cannot be named.
+
+A state naming no mint must carry a zero `PRE_BALANCE`. Otherwise the device refuses it,
+because a token balance with no mint belongs to no domain. `NATIVE_PRE_BALANCE` is not constrained: the
+native domain has no mint, and an address holds lamports before it is a token account, a
+pre-funded ATA being the ordinary case. A non-zero figure is read as it stands, which is what
+makes a `REQUIRE_NATIVE_PRE_BALANCE_ZERO` reset inapplicable on such an account.
 
 The owner binds the account to its owner for the `IS_SIGNER` and `IS_ANOTHER_SIGNER` hide
 conditions only when the account address is the canonical ATA of that owner:

@@ -1601,6 +1601,30 @@ static void test_native_pre_balance_zero_without_mint_and_owner_admits(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// The pre-funded ATA: the address holds lamports someone sent ahead of its create, so the
+// chain has no token state for it and its attested state names no mint. The lamports are
+// still attested, and a SyncNative could wrap them, so the native reset does not apply.
+static void test_native_pre_balance_non_zero_without_mint_refused(void) {
+    printf("  test_native_pre_balance_non_zero_without_mint_refused\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0, 7) == 0);
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_wrap_chain(&create, &transfer, &wrap);
+    item_set_last_reset_requires_zero_native_pre_balance(&create);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[2] == true);
+
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 // An attested zero pre-balance is itself a reset: the account held nothing before the
 // transaction, so the junction collapses with no ACCOUNT_RESET declared at all. The create
 // moves no value and lists no writable account, so nothing here looks like a depositor; an
@@ -4346,6 +4370,7 @@ int main(void) {
     test_native_pre_balance_zero_attested_admits();
     test_native_pre_balance_non_zero_refused();
     test_native_pre_balance_zero_without_mint_and_owner_admits();
+    test_native_pre_balance_non_zero_without_mint_refused();
     test_token_pre_balance_zero_attested_admits();
     test_token_pre_balance_zero_without_attestation_refused();
     test_token_pre_balance_non_zero_refused();

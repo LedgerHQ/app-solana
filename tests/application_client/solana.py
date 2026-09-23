@@ -545,9 +545,10 @@ class SolanaClient:
                                     mint: bytes = None,
                                     owner: bytes = None):
         """PRE_BALANCE is the token balance and NATIVE_PRE_BALANCE the unsynced wrappable
-        lamport excess, which are two separate domains. MINT and OWNER are optional: an
-        account that does not exist on chain yet has neither, and the device then requires
-        both balances to be zero."""
+        lamport excess, which are two separate domains. MINT and OWNER are optional: the
+        chain has no token state to report on an address that is not an initialized token
+        account. Without MINT the device requires a zero PRE_BALANCE, and leaves
+        NATIVE_PRE_BALANCE free."""
         payload = format_tlv(TokenAccountStateTag.STRUCT_TYPE, 0x15)
         payload += format_tlv(TokenAccountStateTag.STRUCT_VERSION, 1)
         payload += format_tlv(TokenAccountStateTag.CHALLENGE, challenge)

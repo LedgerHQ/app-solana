@@ -141,7 +141,7 @@ static const uint8_t *lookup_mint_binding(const mint_binding_map_t *map, const u
             return map->bindings[b].mint;
         }
     }
-    // A state attesting only an empty account carries no mint, so it covers nothing here.
+    // A state naming no mint covers nothing here.
     const cs_token_account_t *entry = cs_token_account_cache_find(token_ref);
     if (entry != NULL && entry->has_mint) {
         return entry->mint;
@@ -1372,7 +1372,7 @@ static int append_attested_owner_bindings(owner_binding_map_t *map) {
         if (entry == NULL) {
             continue;
         }
-        // A state attesting only an empty account names no owner to bind.
+        // A state attesting an address with no token state names no owner to bind.
         if (!entry->has_owner) {
             PRINTF("finalize cs: attested state %d carries no owner\n", (int) i);
             continue;

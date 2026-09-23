@@ -157,18 +157,11 @@ int handle_provide_token_account_state(void) {
         return reply_sw(ApduReplySolanaInvalidTokenAccountState);
     }
 
-    // MINT and OWNER are optional: an account that does not exist yet has neither on chain,
-    // and the transaction is what derives them. Only such an account may be attested without
-    // them, and it holds nothing, so any other pre-balance makes the descriptor malformed.
+    // A token balance naming no mint belongs to no domain.
     bool has_mint = TLV_CHECK_RECEIVED_TAGS(tlv_extracted.received_tags, TAS_TAG_MINT);
     bool has_owner = TLV_CHECK_RECEIVED_TAGS(tlv_extracted.received_tags, TAS_TAG_OWNER);
-    if ((!has_mint || !has_owner) &&
-        (tlv_extracted.pre_balance != 0 || tlv_extracted.native_pre_balance != 0)) {
-        PRINTF("Error: balances %llu/%llu attested with has_mint=%d has_owner=%d\n",
-               tlv_extracted.pre_balance,
-               tlv_extracted.native_pre_balance,
-               has_mint,
-               has_owner);
+    if (!has_mint && tlv_extracted.pre_balance != 0) {
+        PRINTF("Error: pre_balance %llu attested with no mint\n", tlv_extracted.pre_balance);
         return reply_sw(ApduReplySolanaInvalidTokenAccountState);
     }
 
