@@ -1014,6 +1014,45 @@ static void test_unread_far_leg_token_makes_a_transformer(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// Two transformers over an exact relay leave the rule to consume the upstream one, and the
+// survivor takes on its far leg with the token still unread rather than its own mint.
+static void test_unread_far_leg_token_propagates_between_transformers(void) {
+    printf("  test_unread_far_leg_token_propagates_between_transformers\n");
+    mock_mem_reset();
+
+    test_item_t unread;
+    test_item_t swap;
+    item_init(&unread);
+    item_init(&swap);
+    item_add_port(&unread, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&unread, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&unread, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&unread, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_unresolved_token(&unread, 0);
+    unread.resolved_ports[0].account_display_mint = ACCT_SOURCE;
+    item_set_port_mint(&unread, 1, MINT_Y);
+    item_add_port(&swap, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&swap, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_50);
+    item_set_port_value_kind(&swap, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&swap, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&swap, 0, MINT_Y);
+    swap.resolved_ports[0].account_display_mint = MINT_Y;
+    item_set_port_mint(&swap, 1, MINT_Z);
+
+    cs_instruction_result_t items[2] = {unread.result, swap.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[1].resolved_ports[0].amount_le == AMT_100);
+    assert(items[1].resolved_ports[0].token_kind == CS_TOKEN_KIND_RESOLVE);
+    assert(items[1].resolved_ports[0].mint == NULL);
+    assert(cs_port_token_is_unread(&items[1].resolved_ports[0]));
+    assert(items[1].resolved_ports[0].account_display_mint == ACCT_SOURCE);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // ---- Symbolic junction ------------------------------------------------------
 
 // The wrap chain collapses: the reset vouches for the junction balance, no other
@@ -4414,6 +4453,7 @@ int main(void) {
 
     test_transformer_survives_over_rule_default();
     test_unread_far_leg_token_makes_a_transformer();
+    test_unread_far_leg_token_propagates_between_transformers();
 
     test_symbolic_junction_collapses();
     test_symbolic_junction_without_reset_refused();

@@ -231,6 +231,12 @@ static bool port_token_is_a_reference(const cs_resolved_port_t *port) {
     return is_reference;
 }
 
+bool cs_port_token_is_unread(const cs_resolved_port_t *port) {
+    bool is_unread = (port->mint == NULL && port_token_is_a_reference(port));
+    PRINTF("cs_port_token_is_unread: is_unread=%d\n", is_unread);
+    return is_unread;
+}
+
 // Whether a port names a figure and that figure is zero. An amount nothing can read is not
 // a zero, and neither is a whole balance.
 static bool port_amount_is_zero(const cs_resolved_port_t *port) {
@@ -1682,6 +1688,7 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
 // accounts-array slot, which is what the renderer keys field overrides on.
 static void copy_port_value(cs_resolved_port_t *destination, const cs_resolved_port_t *source) {
     destination->account = source->account;
+    destination->account_display_mint = source->account_display_mint;
     destination->value_kind = source->value_kind;
     destination->amount_kind = source->amount_kind;
     destination->amount_le = source->amount_le;
@@ -1736,6 +1743,7 @@ static void rewrite_junction_leg(cs_resolved_port_t *survivor_port,
         // anything the replacement says is an improvement.
         PRINTF("rewrite_junction_leg: symbolic survivor leg adopts the replacement\n");
         survivor_port->account = replacement->account;
+        survivor_port->account_display_mint = replacement->account_display_mint;
         copy_port_amount_and_value_kind(survivor_port, replacement);
         if (port_has_token(replacement)) {
             copy_port_token(survivor_port, replacement);
@@ -2065,7 +2073,7 @@ static enum cs_predicate_result port_is_creation_marker(const cs_resolved_port_t
     if (port_moves_no_value(port)) {
         PRINTF("port_is_creation_marker: zero under no token, a creation\n");
         result = CS_PREDICATE_HOLDS;
-    } else if (port_amount_is_zero(port) && port->mint == NULL && port_token_is_a_reference(port)) {
+    } else if (port_amount_is_zero(port) && cs_port_token_is_unread(port)) {
         // Zero, but the port means to name a token and no attestation resolved it. Reading
         // that as the absent token of a marker would answer an unknown as a fact.
         PRINTF("port_is_creation_marker: the token went unread, cannot tell\n");

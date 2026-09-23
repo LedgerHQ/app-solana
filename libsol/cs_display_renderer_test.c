@@ -2887,6 +2887,64 @@ static void test_override_token_mint_no_match(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// A port covering the mint slot whose token reference went unread takes the field's mint
+// from the port's own account, which a merge may have rewritten.
+static void test_override_token_mint_unread(void) {
+    printf("  test_override_token_mint_unread\n");
+    mock_mem_reset();
+    mock_dynamic_token_info_reset();
+    cs_display_renderer_reset();
+
+    uint8_t field_mint[32];
+    memset(field_mint, 0xAA, 32);
+    mock_dynamic_token_info_set(field_mint, "AAA", 6);
+    uint8_t port_account[32];
+    memset(port_account, 0xCC, 32);
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "Amount";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = CS_PARAM_TYPE_TOKEN_AMOUNT;
+    template.display_fields[0]
+        .argument.format.token_amount.mint_source = CS_TOKEN_MINT_ACCOUNT_INDEX;
+    template.display_fields[0].argument.format.token_amount.ref.account_index = 3;
+    template.display_field_count = 1;
+
+    cs_value_flow_port_t ports[1];
+    memset(ports, 0, sizeof(ports));
+    template.ports = ports;
+    template.port_count = 1;
+
+    // 1_500_000 = 1.5 at 6 decimals
+    uint8_t value[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
+    instr.resolved_count = 1;
+    instr.field_mint[0] = field_mint;
+
+    cs_resolved_port_t resolved_ports[1];
+    memset(resolved_ports, 0, sizeof(resolved_ports));
+    resolved_ports[0].resolved = true;
+    resolved_ports[0].account = port_account;
+    resolved_ports[0].account_index = 3;  // same slot as the mint reference
+    resolved_ports[0].token_kind = CS_TOKEN_KIND_RESOLVE;
+    resolved_ports[0].mint = NULL;
+    // No binding covers the account, so metadata resolution falls back to the account itself.
+    resolved_ports[0].account_display_mint = port_account;
+    instr.resolved_ports = resolved_ports;
+    instr.resolved_port_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(strcmp(get_flat(1)->value, "1500000 ???") == 0);
+
+    cs_display_renderer_reset();
+    mock_dynamic_token_info_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 // The amount override also applies to a TOKEN_AMOUNT field, not only PARAM_AMOUNT.
 static void test_override_amount_on_token_amount_field(void) {
     printf("  test_override_amount_on_token_amount_field\n");
@@ -3503,6 +3561,7 @@ int main(void) {
     test_override_output_port_wins();
     test_override_output_port_wins_output_streamed_first();
     test_override_token_mint_no_match();
+    test_override_token_mint_unread();
     test_override_amount_on_token_amount_field();
     test_override_multi_field_isolation();
     test_multi_instruction_flat_layout();

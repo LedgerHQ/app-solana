@@ -93,6 +93,8 @@ typedef struct cs_resolved_port_s {
     bool is_symbolic;
     uint8_t token_kind;   // enum cs_token_kind
     const uint8_t *mint;  // resolved mint pubkey, or NULL
+    // Mint that token amount metadata resolution gives for `account`, or NULL.
+    const uint8_t *account_display_mint;
 } cs_resolved_port_t;
 
 // Resolved form of one HIDE_RULE: the concrete target account.
@@ -190,6 +192,9 @@ typedef struct cs_merge_context_s {
 
 // Whether a port contributes a leg and a screen line, which only an ACTIVE port does.
 bool cs_port_is_active(const cs_resolved_port_t *port);
+
+// Whether a port means to name a token and the device could not read which.
+bool cs_port_token_is_unread(const cs_resolved_port_t *port);
 
 // Run the merge engine over the walked instructions. Fills survivors[i] = true for each
 // instruction that should be displayed, and rewrites the junction ports of the survivors

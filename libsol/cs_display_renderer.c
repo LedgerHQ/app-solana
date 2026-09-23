@@ -1454,6 +1454,13 @@ static void apply_port_overrides(const cs_instruction_result_t *instruction,
                 PRINTF(
                     "apply_port_overrides: token mint overridden by "
                     "port\n");
+            } else if (port != NULL && cs_port_token_is_unread(port)) {
+                // A merge can repoint the port away from the slot, so the mint follows the
+                // account the port names.
+                *mint = port->account_display_mint;
+                PRINTF("apply_port_overrides: port token unread, mint of the port account\n");
+            } else {
+                PRINTF("apply_port_overrides: field keeps its own mint\n");
             }
         }
     }

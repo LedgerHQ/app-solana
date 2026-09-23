@@ -159,6 +159,23 @@ static const uint8_t *resolve_field_mint(const mint_binding_map_t *map, const ui
     return token_ref;
 }
 
+// Resolve the token amount metadata mint of each port's own account.
+static void resolve_port_display_mints(cs_instruction_result_t *instruction_result,
+                                       const mint_binding_map_t *mint_map) {
+    for (size_t p = 0; p < instruction_result->resolved_port_count; p++) {
+        if (instruction_result->resolved_ports[p].account == NULL) {
+            PRINTF("finalize cs: port %d names no account, no display mint\n", (int) p);
+            continue;
+        }
+        instruction_result->resolved_ports[p].account_display_mint =
+            resolve_field_mint(mint_map, instruction_result->resolved_ports[p].account);
+        PRINTF("finalize cs: port %d display mint=%.*H\n",
+               (int) p,
+               PUBKEY_SIZE,
+               instruction_result->resolved_ports[p].account_display_mint);
+    }
+}
+
 // Resolve an instruction accounts-array index to its pubkey. Returns NULL when the index is
 // out of range, or when an ALT-loaded key has no attested resolution.
 static const uint8_t *pubkey_from_account_index(const cs_transaction_t *cs_tx,
@@ -1489,6 +1506,7 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
                     walked_instructions[i].field_mint[f]);
             }
         }
+        resolve_port_display_mints(&walked_instructions[i], mint_map);
     }
 
     // Resolve RESOLVE-kind port token mints against the same completed map.
