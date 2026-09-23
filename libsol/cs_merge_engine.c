@@ -633,8 +633,8 @@ static enum cs_item_role classify_item_role(const cs_instruction_result_t *item)
                                                                      CS_PORT_DIRECTION_OUTPUT,
                                                                      leg);
         if (input_port == NULL || output_port == NULL) {
-            PRINTF("classify_item_role: leg %d missing, treated as a relay\n", (int) leg);
-            return CS_ITEM_ROLE_RELAY;
+            PRINTF("classify_item_role: leg %d missing, transformer\n", (int) leg);
+            return CS_ITEM_ROLE_TRANSFORMER;
         }
         changes_form = legs_change_form(input_port, output_port, leg);
     }
