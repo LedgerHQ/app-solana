@@ -982,6 +982,38 @@ static void test_transformer_survives_over_rule_default(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// A leg whose token went unread may carry any token, so only a resolved leg can say the form
+// did not change: the instruction survives as a transformer instead of being folded away.
+static void test_unread_far_leg_token_makes_a_transformer(void) {
+    printf("  test_unread_far_leg_token_makes_a_transformer\n");
+    mock_mem_reset();
+
+    test_item_t unread;
+    test_item_t transfer;
+    item_init(&unread);
+    item_init(&transfer);
+    item_add_port(&unread, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&unread, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_value_kind(&unread, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&unread, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_unresolved_token(&unread, 0);
+    item_set_port_mint(&unread, 1, MINT_X);
+    item_add_port(&transfer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&transfer, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_value_kind(&transfer, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_value_kind(&transfer, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&transfer, 0, MINT_X);
+    item_set_port_mint(&transfer, 1, MINT_X);
+
+    cs_instruction_result_t items[2] = {unread.result, transfer.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == false);
+    assert(items[0].resolved_ports[1].account == ACCT_DEST);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // ---- Symbolic junction ------------------------------------------------------
 
 // The wrap chain collapses: the reset vouches for the junction balance, no other
@@ -3357,6 +3389,33 @@ static void test_hide_account_effects_amount_mismatch_stays_visible(void) {
     assert(survivors[1] == true);
 }
 
+// A hidden leg whose token went unread may carry any token, so a survivor moving the same
+// figure on the same account under a stated mint does not re-display it.
+static void test_hide_account_effects_unread_token_stays_visible(void) {
+    printf("  test_hide_account_effects_unread_token_stays_visible\n");
+    mock_mem_reset();
+    test_item_t hidden;
+    test_item_t survivor;
+    item_init(&hidden);
+    item_init(&survivor);
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&hidden, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_unresolved_token(&hidden, 0);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&survivor, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&survivor, 0, MINT_X);
+
+    cs_instruction_result_t items[2] = {hidden.result, survivor.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+}
+
 // A whole-balance hidden leg carries no number, so nothing can be said to re-display it: the
 // instruction stays visible even though a survivor moves value on the same account.
 static void test_hide_account_effects_symbolic_hidden_stays_visible(void) {
@@ -3415,12 +3474,15 @@ static void test_hide_account_effects_mint_binding(void) {
     item_init(&hidden);
     item_init(&survivor);
     item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&hidden, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&hidden, 0, MINT_X);
     item_set_mint_assoc(&hidden, ACCT_JUNCTION, MINT_X);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
     item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&survivor, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&survivor, 0, MINT_X);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
@@ -3429,17 +3491,20 @@ static void test_hide_account_effects_mint_binding(void) {
     assert(survivors[0] == false);
     assert(survivors[1] == true);
 
-    // The survivor shows a different mint, so the bound mint is not re-displayed.
+    // The survivor re-displays the hidden leg but not the mint the target is bound to.
     mock_mem_reset();
     item_init(&hidden);
     item_init(&survivor);
     item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&hidden, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&hidden, 0, MINT_Y);
     item_set_mint_assoc(&hidden, ACCT_JUNCTION, MINT_X);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
     item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&survivor, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&survivor, 0, MINT_Y);
 
     cs_instruction_result_t mismatch[2] = {hidden.result, survivor.result};
@@ -4348,6 +4413,7 @@ int main(void) {
     test_incomplete_writable_list_stops_the_scan();
 
     test_transformer_survives_over_rule_default();
+    test_unread_far_leg_token_makes_a_transformer();
 
     test_symbolic_junction_collapses();
     test_symbolic_junction_without_reset_refused();
@@ -4443,6 +4509,7 @@ int main(void) {
     test_hide_account_effects_no_survivor_stays_visible();
     test_hide_account_effects_value_flow_covered();
     test_hide_account_effects_amount_mismatch_stays_visible();
+    test_hide_account_effects_unread_token_stays_visible();
     test_hide_account_effects_symbolic_hidden_stays_visible();
     test_hide_account_effects_symbolic_survivor_stays_visible();
     test_hide_account_effects_mint_binding();

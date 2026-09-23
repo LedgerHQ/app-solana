@@ -519,8 +519,8 @@ static enum cs_merge_rule determine_junction_rule(const cs_instruction_result_t 
 enum cs_item_role {
     // Both sides pair up one-for-one in the same form: the item only relays value.
     CS_ITEM_ROLE_RELAY = 0,
-    // A pair changes value kind or mint, and the item names an amount somewhere, so
-    // it can display the movement it performs and must survive a collapse.
+    // A pair changes value kind or mint, or carries an unread token, and the item names an
+    // amount somewhere, so it can display the movement it performs and must survive a collapse.
     CS_ITEM_ROLE_TRANSFORMER,
     // Changes the form of value while declaring no amount at all. It cannot display
     // the movement, so it must not claim survivorship over a counterpart that can.
@@ -541,7 +541,7 @@ static bool all_ports_symbolic(const cs_instruction_result_t *item) {
     return true;
 }
 
-// Whether value comes out of one leg pair in a different form than it went in, which is
+// Whether value can come out of one leg pair in a different form than it went in, which is
 // what separates an instruction that converts value from one that merely passes it on.
 static bool legs_change_form(const cs_resolved_port_t *input_port,
                              const cs_resolved_port_t *output_port,
@@ -552,10 +552,19 @@ static bool legs_change_form(const cs_resolved_port_t *input_port,
         PRINTF("legs_change_form: leg %d changes value kind\n", (int) leg);
         return true;
     }
-    // One token in, another out is the swap case. An unresolved mint asserts nothing, so
-    // it is not read as a change.
-    if (input_port->mint != NULL && output_port->mint != NULL &&
-        memcmp(input_port->mint, output_port->mint, PUBKEY_SIZE) != 0) {
+    const uint8_t *input_mint = NULL;
+    const uint8_t *output_mint = NULL;
+    enum cs_token_identity input_identity = port_token_identity(input_port, &input_mint);
+    enum cs_token_identity output_identity = port_token_identity(output_port, &output_mint);
+    // A leg whose token went unread can carry any token, so it cannot keep the form.
+    if (input_identity == CS_TOKEN_IDENTITY_UNKNOWN ||
+        output_identity == CS_TOKEN_IDENTITY_UNKNOWN) {
+        PRINTF("legs_change_form: leg %d states no readable token\n", (int) leg);
+        return true;
+    }
+    // One token in, another out is the swap case.
+    if (input_identity == CS_TOKEN_IDENTITY_MINT && output_identity == CS_TOKEN_IDENTITY_MINT &&
+        memcmp(input_mint, output_mint, PUBKEY_SIZE) != 0) {
         PRINTF("legs_change_form: leg %d changes mint\n", (int) leg);
         return true;
     }
@@ -2354,6 +2363,28 @@ static bool survivor_consumes_scoped_reset(size_t current_index,
     return false;
 }
 
+// Whether a survivor port shows the token a hidden port moves.
+static bool token_is_covered(const cs_resolved_port_t *hidden_port,
+                             const cs_resolved_port_t *visible_port) {
+    const uint8_t *hidden_mint = NULL;
+    const uint8_t *visible_mint = NULL;
+    enum cs_token_identity hidden_identity = port_token_identity(hidden_port, &hidden_mint);
+    enum cs_token_identity visible_identity = port_token_identity(visible_port, &visible_mint);
+    bool covered = false;
+    if (hidden_identity == CS_TOKEN_IDENTITY_ABSENT) {
+        PRINTF("token_is_covered: hidden leg claims no token\n");
+        covered = true;
+    } else if (hidden_identity == CS_TOKEN_IDENTITY_UNKNOWN) {
+        PRINTF("token_is_covered: hidden leg states no readable token\n");
+    } else if (visible_identity != CS_TOKEN_IDENTITY_MINT) {
+        PRINTF("token_is_covered: survivor leg states no mint\n");
+    } else {
+        covered = (memcmp(hidden_mint, visible_mint, PUBKEY_SIZE) == 0);
+        PRINTF("token_is_covered: stated mints agree=%d\n", covered);
+    }
+    return covered;
+}
+
 // Whether a survivor port faithfully re-displays a hidden port's effect on their shared
 // account: a concrete amount shown as the same number, under the same token and value kind.
 static bool port_effect_is_covered(const cs_resolved_port_t *hidden_port,
@@ -2389,12 +2420,8 @@ static bool port_effect_is_covered(const cs_resolved_port_t *hidden_port,
             return false;
         }
     }
-    // A hidden mint must be the very mint the survivor shows; a hidden leg with no mint puts no
-    // token constraint on the cover.
-    if (hidden_port->mint != NULL &&
-        (visible_port->mint == NULL ||
-         memcmp(hidden_port->mint, visible_port->mint, PUBKEY_SIZE) != 0)) {
-        PRINTF("port_effect_is_covered: mints differ\n");
+    if (!token_is_covered(hidden_port, visible_port)) {
+        PRINTF("port_effect_is_covered: token not re-displayed\n");
         return false;
     }
     if (hidden_port->value_kind != visible_port->value_kind) {
