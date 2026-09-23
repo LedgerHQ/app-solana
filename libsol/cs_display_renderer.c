@@ -1400,12 +1400,72 @@ static const cs_resolved_port_t *find_port_by_argument_path(
     return match;
 }
 
-// Override a field's leaf and mint from a value-flow port before formatting.
-static void apply_port_overrides(const cs_instruction_result_t *instruction,
-                                 const cs_display_field_t *display_field,
-                                 idl_resolved_leaf_t *override_leaf,
-                                 const idl_resolved_leaf_t **leaf,
-                                 const uint8_t **mint) {
+// Point a TOKEN_AMOUNT field at the token a merge rewrote its amount port to. Returns -1
+// when the field states its units itself or the port's figure is not measured in its token.
+static int take_units_from_rewritten_port(const cs_display_field_t *display_field,
+                                          const cs_resolved_port_t *amount_port,
+                                          const uint8_t **mint) {
+    if (amount_port->units == CS_PORT_UNITS_SPLIT) {
+        PRINTF("take_units_from_rewritten_port: figure measured in another token\n");
+        return -1;
+    }
+    if (display_field->argument.param_type != CS_PARAM_TYPE_TOKEN_AMOUNT ||
+        display_field->argument.format.token_amount.mint_source != CS_TOKEN_MINT_ACCOUNT_INDEX) {
+        PRINTF("take_units_from_rewritten_port: field states fixed units, param_type=%d\n",
+               display_field->argument.param_type);
+        return -1;
+    }
+    // A decimals override is the scale of the token the descriptor was written for.
+    if (display_field->argument.format.token_amount.has_decimals) {
+        PRINTF("take_units_from_rewritten_port: field overrides the decimals\n");
+        return -1;
+    }
+    const uint8_t *port_mint = cs_port_stated_mint(amount_port);
+    if (port_mint == NULL) {
+        PRINTF("take_units_from_rewritten_port: port states no readable mint\n");
+        return -1;
+    }
+    *mint = port_mint;
+    PRINTF("take_units_from_rewritten_port: mint of the amount port\n");
+    return 0;
+}
+
+// Take a TOKEN_AMOUNT field's mint from the port covering its mint slot. Returns -1 when a
+// merge rewrote that port apart from the field's amount.
+static int take_mint_from_slot_port(const cs_instruction_result_t *instruction,
+                                    const cs_display_field_t *display_field,
+                                    const uint8_t **mint) {
+    const cs_resolved_port_t *port = find_port_by_account_index(
+        instruction->template,
+        instruction->resolved_ports,
+        instruction->resolved_port_count,
+        display_field->argument.format.token_amount.ref.account_index);
+    if (port != NULL && port->units != CS_PORT_UNITS_ORIGINAL) {
+        PRINTF("take_mint_from_slot_port: slot port rewritten apart from the amount\n");
+        return -1;
+    }
+    if (port != NULL && port->mint != NULL) {
+        *mint = port->mint;
+        PRINTF("take_mint_from_slot_port: token mint overridden by port\n");
+    } else if (port != NULL && cs_port_token_is_unread(port)) {
+        // A merge can repoint the port away from the slot, so the mint follows the
+        // account the port names.
+        *mint = port->account_display_mint;
+        PRINTF("take_mint_from_slot_port: port token unread, mint of the port account\n");
+    } else {
+        PRINTF("take_mint_from_slot_port: field keeps its own mint\n");
+    }
+    return 0;
+}
+
+// Override a field's leaf and mint from a value-flow port before formatting. Returns -1 when
+// the field cannot show the port's figure in the units the figure is measured in.
+static int apply_port_overrides(const cs_instruction_result_t *instruction,
+                                const cs_display_field_t *display_field,
+                                idl_resolved_leaf_t *override_leaf,
+                                const idl_resolved_leaf_t **leaf,
+                                const uint8_t **mint) {
+    int status = 0;
     if (display_field->source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
         const cs_resolved_port_t *port = find_port_by_account_index(
             instruction->template,
@@ -1422,48 +1482,37 @@ static void apply_port_overrides(const cs_instruction_result_t *instruction,
                 "port\n");
         }
     } else if (display_field->source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+        const cs_resolved_port_t *amount_port = NULL;
         if (display_field->argument.param_type == CS_PARAM_TYPE_AMOUNT ||
             display_field->argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT) {
-            const cs_resolved_port_t *port = find_port_by_argument_path(
-                instruction->template,
-                instruction->resolved_ports,
-                instruction->resolved_port_count,
-                display_field->argument.path,
-                display_field->argument.path_size);
-            if (port != NULL) {
+            amount_port = find_port_by_argument_path(instruction->template,
+                                                     instruction->resolved_ports,
+                                                     instruction->resolved_port_count,
+                                                     display_field->argument.path,
+                                                     display_field->argument.path_size);
+            if (amount_port != NULL) {
                 memcpy(override_leaf, *leaf, sizeof(*override_leaf));
-                override_leaf->value = port->amount_le;
-                override_leaf->value_size = port->amount_size;
-                override_leaf->kind = port->amount_leaf_kind;
+                override_leaf->value = amount_port->amount_le;
+                override_leaf->value_size = amount_port->amount_size;
+                override_leaf->kind = amount_port->amount_leaf_kind;
                 *leaf = override_leaf;
                 PRINTF(
                     "apply_port_overrides: amount field overridden by "
                     "port\n");
             }
         }
-        if (display_field->argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT &&
-            display_field->argument.format.token_amount.mint_source ==
-                CS_TOKEN_MINT_ACCOUNT_INDEX) {
-            const cs_resolved_port_t *port = find_port_by_account_index(
-                instruction->template,
-                instruction->resolved_ports,
-                instruction->resolved_port_count,
-                display_field->argument.format.token_amount.ref.account_index);
-            if (port != NULL && port->mint != NULL) {
-                *mint = port->mint;
-                PRINTF(
-                    "apply_port_overrides: token mint overridden by "
-                    "port\n");
-            } else if (port != NULL && cs_port_token_is_unread(port)) {
-                // A merge can repoint the port away from the slot, so the mint follows the
-                // account the port names.
-                *mint = port->account_display_mint;
-                PRINTF("apply_port_overrides: port token unread, mint of the port account\n");
-            } else {
-                PRINTF("apply_port_overrides: field keeps its own mint\n");
-            }
+        if (amount_port != NULL && amount_port->units != CS_PORT_UNITS_ORIGINAL) {
+            PRINTF("apply_port_overrides: amount port units=%d\n", amount_port->units);
+            status = take_units_from_rewritten_port(display_field, amount_port, mint);
+        } else if (display_field->argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT &&
+                   display_field->argument.format.token_amount.mint_source ==
+                       CS_TOKEN_MINT_ACCOUNT_INDEX) {
+            status = take_mint_from_slot_port(instruction, display_field, mint);
+        } else {
+            PRINTF("apply_port_overrides: field keeps its own units\n");
         }
     }
+    return status;
 }
 
 static bool is_native_program(const uint8_t program_id[PUBKEY_SIZE]) {
@@ -1679,11 +1728,15 @@ static int render_field(cs_display_instruction_t *display_instruction,
     const idl_resolved_leaf_t *leaf = &instruction->resolved[field_index].values[value_index];
     const uint8_t *mint = instruction->field_mint[field_index];
     idl_resolved_leaf_t override_leaf;
-    apply_port_overrides(instruction,
-                         &instruction->template->display_fields[field_index],
-                         &override_leaf,
-                         &leaf,
-                         &mint);
+    if (apply_port_overrides(instruction,
+                             &instruction->template->display_fields[field_index],
+                             &override_leaf,
+                             &leaf,
+                             &mint) != 0) {
+        PRINTF("render_field: field=%u units do not match its amount\n",
+               (unsigned) field_index);
+        return -1;
+    }
 
     // Sizing from the field's own formatter and value is what lets a long string, a wide
     // scale or a long trusted name render instead of being refused for overflowing a

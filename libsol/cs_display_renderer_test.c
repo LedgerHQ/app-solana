@@ -2998,6 +2998,214 @@ static void test_override_amount_on_token_amount_field(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// Render one amount field fed by a port in the `units` state a merge left it in. The field's
+// own mint is AAA and the port states BBB, both at 6 decimals, and the port's figure is 1.5.
+// Returns the renderer status and copies the rendered value on success.
+static int render_merged_amount(uint8_t param_type,
+                                uint8_t mint_source,
+                                bool has_decimals,
+                                uint8_t units,
+                                char *value_out,
+                                size_t value_out_size) {
+    mock_mem_reset();
+    mock_dynamic_token_info_reset();
+    cs_display_renderer_reset();
+
+    uint8_t field_mint[32];
+    memset(field_mint, 0xAA, 32);
+    mock_dynamic_token_info_set(field_mint, "AAA", 6);
+    uint8_t port_mint[32];
+    memset(port_mint, 0xBB, 32);
+    mock_dynamic_token_info_set(port_mint, "BBB", 6);
+    uint8_t path[] = {0x00};
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Swap";
+    template.display_fields[0].name = "You Pay";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = param_type;
+    template.display_fields[0].argument.path = path;
+    template.display_fields[0].argument.path_size = sizeof(path);
+    if (param_type == CS_PARAM_TYPE_TOKEN_AMOUNT) {
+        template.display_fields[0].argument.format.token_amount.mint_source = mint_source;
+        // A slot no port covers, so only the amount port can speak for the token.
+        template.display_fields[0].argument.format.token_amount.ref.account_index = 7;
+        template.display_fields[0].argument.format.token_amount.has_decimals = has_decimals;
+        template.display_fields[0].argument.format.token_amount.decimals = 6;
+    } else {
+        template.display_fields[0].argument.format.amount.decimals = 6;
+    }
+    template.display_field_count = 1;
+
+    cs_value_flow_port_t ports[1];
+    memset(ports, 0, sizeof(ports));
+    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
+    ports[0].amount.has_value = true;
+    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    ports[0].amount.value.payload = path;
+    ports[0].amount.value.payload_size = sizeof(path);
+    template.ports = ports;
+    template.port_count = 1;
+
+    uint8_t field_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
+    uint8_t port_amount[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};   // 1_500_000
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
+    instr.resolved_count = 1;
+    instr.field_mint[0] = field_mint;
+
+    cs_resolved_port_t resolved_ports[1];
+    memset(resolved_ports, 0, sizeof(resolved_ports));
+    resolved_ports[0].resolved = true;
+    resolved_ports[0].amount_kind = CS_AMOUNT_KIND_NUMERIC;
+    resolved_ports[0].amount_le = port_amount;
+    resolved_ports[0].amount_size = sizeof(port_amount);
+    resolved_ports[0].amount_leaf_kind = IDL_KIND_U64;
+    resolved_ports[0].token_kind = CS_TOKEN_KIND_DIRECT;
+    resolved_ports[0].mint = port_mint;
+    resolved_ports[0].units = units;
+    instr.resolved_ports = resolved_ports;
+    instr.resolved_port_count = 1;
+
+    bool survivor = true;
+    int status = cs_display_renderer_run(&instr, 1, &survivor);
+    if (status == 0) {
+        strlcpy(value_out, get_flat(1)->value, value_out_size);
+    }
+
+    cs_display_renderer_reset();
+    mock_dynamic_token_info_reset();
+    assert(mock_mem_outstanding() == 0);
+    return status;
+}
+
+// A field whose mint comes from an account takes the token of the port its amount comes
+// from once a merge rewrote that token, and keeps its own otherwise.
+static void test_rewritten_units_follow_the_amount_port(void) {
+    printf("  test_rewritten_units_follow_the_amount_port\n");
+    char value[32];
+    assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                CS_TOKEN_MINT_ACCOUNT_INDEX,
+                                false,
+                                CS_PORT_UNITS_REWRITTEN,
+                                value,
+                                sizeof(value)) == 0);
+    assert(strcmp(value, "1.5 BBB") == 0);
+    assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                CS_TOKEN_MINT_ACCOUNT_INDEX,
+                                false,
+                                CS_PORT_UNITS_ORIGINAL,
+                                value,
+                                sizeof(value)) == 0);
+    assert(strcmp(value, "1.5 AAA") == 0);
+}
+
+// A field that states its units itself cannot show a figure a merge brought in from
+// another token, so the renderer refuses rather than scale it as the field's own token.
+static void test_rewritten_units_refused_under_fixed_units(void) {
+    printf("  test_rewritten_units_refused_under_fixed_units\n");
+    char value[32];
+    assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                CS_TOKEN_MINT_NATIVE,
+                                false,
+                                CS_PORT_UNITS_REWRITTEN,
+                                value,
+                                sizeof(value)) == -1);
+    assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                CS_TOKEN_MINT_CONSTANT,
+                                false,
+                                CS_PORT_UNITS_REWRITTEN,
+                                value,
+                                sizeof(value)) == -1);
+    assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                CS_TOKEN_MINT_NONE,
+                                false,
+                                CS_PORT_UNITS_REWRITTEN,
+                                value,
+                                sizeof(value)) == -1);
+    assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                CS_TOKEN_MINT_ACCOUNT_INDEX,
+                                true,
+                                CS_PORT_UNITS_REWRITTEN,
+                                value,
+                                sizeof(value)) == -1);
+    assert(render_merged_amount(CS_PARAM_TYPE_AMOUNT,
+                                CS_TOKEN_MINT_NONE,
+                                false,
+                                CS_PORT_UNITS_REWRITTEN,
+                                value,
+                                sizeof(value)) == -1);
+}
+
+// A port whose figure is measured in another token than it states has no units to show it
+// in, whatever the field's formatter.
+static void test_split_units_refused(void) {
+    printf("  test_split_units_refused\n");
+    char value[32];
+    assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                CS_TOKEN_MINT_ACCOUNT_INDEX,
+                                false,
+                                CS_PORT_UNITS_SPLIT,
+                                value,
+                                sizeof(value)) == -1);
+}
+
+// The port covering the field's mint slot was rewritten to another token while the field's
+// amount comes from elsewhere, so that token does not measure the figure shown.
+static void test_rewritten_slot_port_refused(void) {
+    printf("  test_rewritten_slot_port_refused\n");
+    mock_mem_reset();
+    mock_dynamic_token_info_reset();
+    cs_display_renderer_reset();
+
+    uint8_t field_mint[32];
+    memset(field_mint, 0xAA, 32);
+    mock_dynamic_token_info_set(field_mint, "AAA", 6);
+    uint8_t port_mint[32];
+    memset(port_mint, 0xBB, 32);
+    mock_dynamic_token_info_set(port_mint, "BBB", 6);
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Swap";
+    template.display_fields[0].name = "Minimum Received";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = CS_PARAM_TYPE_TOKEN_AMOUNT;
+    template.display_fields[0]
+        .argument.format.token_amount.mint_source = CS_TOKEN_MINT_ACCOUNT_INDEX;
+    template.display_fields[0].argument.format.token_amount.ref.account_index = 3;
+    template.display_field_count = 1;
+
+    cs_value_flow_port_t ports[1];
+    memset(ports, 0, sizeof(ports));
+    template.ports = ports;
+    template.port_count = 1;
+
+    uint8_t value[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
+    instr.resolved_count = 1;
+    instr.field_mint[0] = field_mint;
+
+    cs_resolved_port_t resolved_ports[1];
+    memset(resolved_ports, 0, sizeof(resolved_ports));
+    resolved_ports[0].resolved = true;
+    resolved_ports[0].account_index = 3;
+    resolved_ports[0].token_kind = CS_TOKEN_KIND_DIRECT;
+    resolved_ports[0].mint = port_mint;
+    resolved_ports[0].units = CS_PORT_UNITS_REWRITTEN;
+    instr.resolved_ports = resolved_ports;
+    instr.resolved_port_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    mock_dynamic_token_info_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 // Two fields each covered by a distinct port: each field takes its own port's
 // value with no cross-contamination between fields.
 static void test_override_multi_field_isolation(void) {
@@ -3564,6 +3772,10 @@ int main(void) {
     test_override_token_mint_unread();
     test_override_amount_on_token_amount_field();
     test_override_multi_field_isolation();
+    test_rewritten_units_follow_the_amount_port();
+    test_rewritten_units_refused_under_fixed_units();
+    test_split_units_refused();
+    test_rewritten_slot_port_refused();
     test_multi_instruction_flat_layout();
     test_multi_instruction_flat_layout_with_fees();
     test_single_instruction_with_fees_no_separators();

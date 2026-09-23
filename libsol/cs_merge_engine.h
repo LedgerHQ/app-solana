@@ -67,6 +67,17 @@ enum cs_port_activation {
     CS_PORT_ACTIVATION_UNRESOLVED,
 };
 
+// What the merge did to the units a port's figure is measured in, relative to the token the
+// port's own descriptor was written for.
+enum cs_port_units {
+    // Value 0, so a port no merge rewrote keeps its descriptor's units.
+    CS_PORT_UNITS_ORIGINAL = 0,
+    // The port states another token than before, and its figure is measured in that token.
+    CS_PORT_UNITS_REWRITTEN,
+    // The port's figure is measured in another token than the one the port states.
+    CS_PORT_UNITS_SPLIT,
+};
+
 // Resolved form of one VALUE_FLOW_PORT, produced by the finalize walk. Concrete
 // values mirror the descriptor port in cs_value_flow_port_t. Borrowed pointers
 // reference the buffered transaction / ALT cache / token-account cache / template.
@@ -95,6 +106,7 @@ typedef struct cs_resolved_port_s {
     const uint8_t *mint;  // resolved mint pubkey, or NULL
     // Mint that token amount metadata resolution gives for `account`, or NULL.
     const uint8_t *account_display_mint;
+    uint8_t units;  // enum cs_port_units, written by the merge
 } cs_resolved_port_t;
 
 // Resolved form of one HIDE_RULE: the concrete target account.
@@ -195,6 +207,10 @@ bool cs_port_is_active(const cs_resolved_port_t *port);
 
 // Whether a port means to name a token and the device could not read which.
 bool cs_port_token_is_unread(const cs_resolved_port_t *port);
+
+// Mint of the token a port states, the wrapped-SOL mint for a NATIVE port. Returns NULL when
+// the port states no readable token.
+const uint8_t *cs_port_stated_mint(const cs_resolved_port_t *port);
 
 // Run the merge engine over the walked instructions. Fills survivors[i] = true for each
 // instruction that should be displayed, and rewrites the junction ports of the survivors

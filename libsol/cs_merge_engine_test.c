@@ -979,6 +979,7 @@ static void test_transformer_survives_over_rule_default(void) {
     assert(survivors[1] == false);
     // The swap now names the final destination instead of the intermediate account.
     assert(items[0].resolved_ports[1].account == ACCT_DEST);
+    assert(items[0].resolved_ports[1].units == CS_PORT_UNITS_ORIGINAL);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -1053,6 +1054,38 @@ static void test_unread_far_leg_token_propagates_between_transformers(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// The downstream swap survives two chained swaps and takes on the upstream input, which is
+// a token its own descriptor did not describe.
+static void test_chained_transformers_rewrite_the_units(void) {
+    printf("  test_chained_transformers_rewrite_the_units\n");
+    mock_mem_reset();
+
+    test_item_t first_swap;
+    test_item_t second_swap;
+    item_init(&first_swap);
+    item_init(&second_swap);
+    item_add_port(&first_swap, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&first_swap, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_mint(&first_swap, 0, MINT_X);
+    item_set_port_mint(&first_swap, 1, MINT_Y);
+    item_add_port(&second_swap, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&second_swap, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_50);
+    item_set_port_mint(&second_swap, 0, MINT_Y);
+    item_set_port_mint(&second_swap, 1, MINT_Z);
+
+    cs_instruction_result_t items[2] = {first_swap.result, second_swap.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[0].amount_le == AMT_100);
+    assert(items[1].resolved_ports[0].mint == MINT_X);
+    assert(items[1].resolved_ports[0].units == CS_PORT_UNITS_REWRITTEN);
+    assert(cs_port_stated_mint(&items[1].resolved_ports[0]) == MINT_X);
+    assert(items[1].resolved_ports[1].units == CS_PORT_UNITS_ORIGINAL);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // ---- Symbolic junction ------------------------------------------------------
 
 // The wrap chain collapses: the reset vouches for the junction balance, no other
@@ -1082,6 +1115,49 @@ static void test_symbolic_junction_collapses(void) {
     assert(items[1].resolved_ports[1].mint == MINT_X);
     assert(items[1].resolved_ports[1].amount_le == AMT_100);
     assert(items[1].resolved_ports[1].is_symbolic == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The wrap chain keeps the transfer's figure of lamports under the token the wrap produced,
+// so the leg no longer states the token its figure is measured in.
+static void test_kept_figure_under_another_token_is_split(void) {
+    printf("  test_kept_figure_under_another_token_is_split\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_wrap_chain(&create, &transfer, &wrap);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[2] == false);
+    assert(items[1].resolved_ports[1].amount_le == AMT_100);
+    assert(items[1].resolved_ports[1].mint == MINT_X);
+    assert(items[1].resolved_ports[1].units == CS_PORT_UNITS_SPLIT);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Wrapping into wrapped SOL states the token lamports already are, so the kept figure is still
+// measured in the token the leg states.
+static void test_kept_figure_under_its_own_token_keeps_the_units(void) {
+    printf("  test_kept_figure_under_its_own_token_keeps_the_units\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    build_wrap_chain(&create, &transfer, &wrap);
+    item_set_port_mint(&wrap, 1, MINT_WSOL);
+
+    cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[2] == false);
+    assert(items[1].resolved_ports[1].amount_le == AMT_100);
+    assert(items[1].resolved_ports[1].mint == MINT_WSOL);
+    assert(items[1].resolved_ports[1].units == CS_PORT_UNITS_ORIGINAL);
     assert(mock_mem_outstanding() == 0);
 }
 
@@ -4454,8 +4530,11 @@ int main(void) {
     test_transformer_survives_over_rule_default();
     test_unread_far_leg_token_makes_a_transformer();
     test_unread_far_leg_token_propagates_between_transformers();
+    test_chained_transformers_rewrite_the_units();
 
     test_symbolic_junction_collapses();
+    test_kept_figure_under_another_token_is_split();
+    test_kept_figure_under_its_own_token_keeps_the_units();
     test_symbolic_junction_without_reset_refused();
     test_reset_scope_program_mismatch_refused();
     test_reset_scope_program_only_admits();

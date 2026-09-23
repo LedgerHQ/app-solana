@@ -303,6 +303,37 @@ static enum cs_token_identity port_token_identity(const cs_resolved_port_t *port
     return identity;
 }
 
+const uint8_t *cs_port_stated_mint(const cs_resolved_port_t *port) {
+    const uint8_t *mint = NULL;
+    if (port_token_identity(port, &mint) != CS_TOKEN_IDENTITY_MINT) {
+        PRINTF("cs_port_stated_mint: the port states no readable mint\n");
+        mint = NULL;
+    }
+    return mint;
+}
+
+// Whether two ports state the very same token identity. An unknown is the same as nothing,
+// since two unread tokens can be any two tokens.
+static bool ports_state_same_token(const cs_resolved_port_t *first,
+                                   const cs_resolved_port_t *second) {
+    const uint8_t *first_mint = NULL;
+    const uint8_t *second_mint = NULL;
+    enum cs_token_identity first_identity = port_token_identity(first, &first_mint);
+    enum cs_token_identity second_identity = port_token_identity(second, &second_mint);
+    bool same = false;
+    if (first_identity == CS_TOKEN_IDENTITY_MINT && second_identity == CS_TOKEN_IDENTITY_MINT) {
+        same = (memcmp(first_mint, second_mint, PUBKEY_SIZE) == 0);
+    } else if (first_identity == CS_TOKEN_IDENTITY_ABSENT &&
+               second_identity == CS_TOKEN_IDENTITY_ABSENT) {
+        same = true;
+    }
+    PRINTF("ports_state_same_token: first=%d second=%d same=%d\n",
+           first_identity,
+           second_identity,
+           same);
+    return same;
+}
+
 // Whether two junction legs can be carrying the same token.
 static bool tokens_compatible(const cs_resolved_port_t *output_port,
                               const cs_resolved_port_t *input_port) {
@@ -1726,12 +1757,43 @@ static void copy_port_token(cs_resolved_port_t *destination, const cs_resolved_p
     PRINTF("copy_port_token: token_kind=%d\n", destination->token_kind);
 }
 
+// Units state of a survivor leg rebuilt from the figure of one port and the token of another,
+// which may be the same port.
+static enum cs_port_units rewritten_leg_units(const cs_resolved_port_t *survivor_before,
+                                              const cs_resolved_port_t *figure_source,
+                                              const cs_resolved_port_t *token_source) {
+    enum cs_port_units units;
+    if (figure_source->units == CS_PORT_UNITS_SPLIT) {
+        PRINTF("rewritten_leg_units: the figure already came apart from its token\n");
+        units = CS_PORT_UNITS_SPLIT;
+    } else if (figure_source != token_source && !tokens_compatible(figure_source, token_source)) {
+        PRINTF("rewritten_leg_units: figure and token come from legs of different tokens\n");
+        units = CS_PORT_UNITS_SPLIT;
+    } else if (survivor_before->units != CS_PORT_UNITS_ORIGINAL) {
+        PRINTF("rewritten_leg_units: the leg was already rewritten\n");
+        units = CS_PORT_UNITS_REWRITTEN;
+    } else if (token_source != survivor_before &&
+               !ports_state_same_token(survivor_before, token_source)) {
+        PRINTF("rewritten_leg_units: the leg now states another token\n");
+        units = CS_PORT_UNITS_REWRITTEN;
+    } else {
+        PRINTF("rewritten_leg_units: the leg keeps the token it was described with\n");
+        units = CS_PORT_UNITS_ORIGINAL;
+    }
+    return units;
+}
+
 // Repoint one junction leg of the survivor at the real counterparty, read from the
 // matching far leg of the instruction being folded away. Without this the survivor would
 // still name the intermediate account the value merely passed through.
 static void rewrite_junction_leg(cs_resolved_port_t *survivor_port,
                                  const cs_resolved_port_t *replacement,
                                  enum cs_merge_rule rule) {
+    cs_resolved_port_t survivor_before;
+    memcpy(&survivor_before, survivor_port, sizeof(survivor_before));
+    const cs_resolved_port_t *figure_source = replacement;
+    const cs_resolved_port_t *token_source = replacement;
+
     if (rule == CS_MERGE_RULE_EXACT_RELAY) {
         // The two legs agreed on the amount, so the far leg is right about everything and
         // can be taken as it stands.
@@ -1747,6 +1809,9 @@ static void rewrite_junction_leg(cs_resolved_port_t *survivor_port,
         copy_port_amount_and_value_kind(survivor_port, replacement);
         if (port_has_token(replacement)) {
             copy_port_token(survivor_port, replacement);
+        } else {
+            PRINTF("rewrite_junction_leg: symbolic survivor leg keeps its own token\n");
+            token_source = &survivor_before;
         }
     } else {
         // This leg does name an amount. Build the result from the replacement, then take
@@ -1757,13 +1822,18 @@ static void rewrite_junction_leg(cs_resolved_port_t *survivor_port,
         if (merged.is_symbolic) {
             PRINTF("rewrite_junction_leg: concrete survivor amount kept over a symbolic one\n");
             copy_port_amount_and_value_kind(&merged, survivor_port);
+            figure_source = &survivor_before;
         }
         if (!port_has_token(&merged) && port_has_token(survivor_port)) {
             PRINTF("rewrite_junction_leg: replacement inherits the survivor token\n");
             copy_port_token(&merged, survivor_port);
+            token_source = &survivor_before;
         }
         copy_port_value(survivor_port, &merged);
     }
+
+    survivor_port->units = rewritten_leg_units(&survivor_before, figure_source, token_source);
+    PRINTF("rewrite_junction_leg: units=%d\n", survivor_port->units);
 }
 
 // Fold the consumed instruction into the survivor.
