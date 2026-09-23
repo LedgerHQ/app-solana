@@ -142,8 +142,13 @@ static int parse_stake_authorize_instruction(Parser *parser,
     // Skip clock sysvar
     BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
-    // Custodian is optional, don't BAIL_IF()
-    instruction_accounts_iterator_next(&it, &info->custodian);
+    info->custodian = NULL;
+    // Custodian is optional
+    if (instruction_accounts_iterator_next(&it, &info->custodian) == 0) {
+        PRINTF("Stake authorize with custodian\n");
+    } else {
+        PRINTF("Stake authorize without custodian\n");
+    }
 
     BAIL_IF(parse_pubkey(parser, &info->new_authority));
     BAIL_IF(parse_stake_authorize(parser, &info->authorize));
@@ -163,8 +168,13 @@ static int parse_stake_authorize_checked_instruction(Parser *parser,
     BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->new_authority));
-    // Custodian is optional, don't BAIL_IF()
-    instruction_accounts_iterator_next(&it, &info->custodian);
+    info->custodian = NULL;
+    // Custodian is optional
+    if (instruction_accounts_iterator_next(&it, &info->custodian) == 0) {
+        PRINTF("Stake authorize checked with custodian\n");
+    } else {
+        PRINTF("Stake authorize checked without custodian\n");
+    }
 
     BAIL_IF(parse_stake_authorize(parser, &info->authorize));
 
@@ -579,11 +589,32 @@ int print_stake_initialize_info(const char *primary_title,
         summary_item_set_pubkey(item, "New withdraw auth", info->withdraw_authority);
     }
 
-    int64_t lockup_time = info->lockup.unix_timestamp;
-    uint64_t lockup_epoch = info->lockup.epoch;
+    int64_t lockup_time = 0;
+    uint64_t lockup_epoch = 0;
+    bool has_custodian = false;
+    if (info->lockup.present & StakeLockupHasTimestamp) {
+        lockup_time = info->lockup.unix_timestamp;
+        PRINTF("lockup_time=%lld\n", lockup_time);
+    } else {
+        PRINTF("No lockup timestamp\n");
+    }
+    if (info->lockup.present & StakeLockupHasEpoch) {
+        lockup_epoch = info->lockup.epoch;
+        PRINTF("lockup_epoch=%llu\n", lockup_epoch);
+    } else {
+        PRINTF("No lockup epoch\n");
+    }
+    if (info->lockup.present & StakeLockupHasCustodian) {
+        has_custodian = !pubkeys_equal(info->lockup.custodian, &default_pubkey);
+        PRINTF("has_custodian=%d\n", has_custodian);
+    } else {
+        PRINTF("No lockup custodian\n");
+    }
     bool has_lockup = lockup_time > 0 || lockup_epoch > 0;
-    bool has_custodian = (info->lockup.present & StakeLockupHasCustodian) &&
-                         !pubkeys_equal(info->lockup.custodian, &default_pubkey);
+    if (has_lockup && !(info->lockup.present & StakeLockupHasCustodian)) {
+        PRINTF("Lockup without custodian\n");
+        return 1;
+    }
     if (has_lockup) {
         if (lockup_time > 0) {
             item = transaction_summary_general_item();
@@ -597,9 +628,11 @@ int print_stake_initialize_info(const char *primary_title,
     }
 
     if (has_lockup || has_custodian) {
+        PRINTF("Display lockup authority\n");
         item = transaction_summary_general_item();
         summary_item_set_pubkey(item, "Lockup authority", info->lockup.custodian);
     } else if (print_config->expert_mode) {
+        PRINTF("Display no lockup\n");
         item = transaction_summary_general_item();
         summary_item_set_string(item, "Lockup", "None");
     }
