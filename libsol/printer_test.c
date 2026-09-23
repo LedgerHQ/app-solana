@@ -166,17 +166,10 @@ void test_print_indexed_title() {
 
 void test_print_summary() {
     char summary[27];
-    assert(print_summary("GADFVW3UXVKDOU626XUPYDJU2BFCGFJHQ6SREYOZ6IJV4XSHOALEQN2I",
-                         summary,
-                         sizeof(summary),
-                         12,
-                         12) == 0);
+    const char *long_input = "GADFVW3UXVKDOU626XUPYDJU2BFCGFJHQ6SREYOZ6IJV4XSHOALEQN2I";
+    assert(print_summary(long_input, summary, sizeof(summary), 12, 12) == 0);
     assert_string_equal(summary, "GADFVW3UXVKD..4XSHOALEQN2I");
-    assert(print_summary("GADFVW3UXVKDOU626XUPYDJU2BFCGFJHQ6SREYOZ6IJV4XSHOALEQN2I",
-                         summary,
-                         sizeof(summary),
-                         6,
-                         6) == 0);
+    assert(print_summary(long_input, summary, sizeof(summary), 6, 6) == 0);
     assert_string_equal(summary, "GADFVW..LEQN2I");
 
     const char *test_fits = "short enough";
@@ -184,6 +177,10 @@ void test_print_summary() {
     assert_string_equal(summary, test_fits);
 
     assert(print_summary("buffer too small", NULL, 0, 12, 12) == 1);
+
+    assert(print_summary(long_input, summary, sizeof(summary), SIZE_MAX - 1, 0) == 1);
+    assert(print_summary(long_input, summary, sizeof(summary), 0, SIZE_MAX) == 1);
+    assert(print_summary(long_input, summary, 26, 12, 12) == 1);
 }
 
 void test_print_i64() {

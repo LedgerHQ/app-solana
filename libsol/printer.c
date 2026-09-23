@@ -179,16 +179,27 @@ int print_summary(const char *in,
                   size_t out_length,
                   size_t left_length,
                   size_t right_length) {
-    BAIL_IF(out_length <= (left_length + right_length + 2));
+    // Subtractions keep the capacity check free of wrap: both ends, "..", and the NUL must fit
+    if (left_length >= out_length || right_length >= out_length - left_length ||
+        out_length - left_length - right_length <= 2) {
+        PRINTF("Summary ends %u and %u do not fit in %u bytes\n",
+               left_length,
+               right_length,
+               out_length);
+        return 1;
+    }
     size_t in_length = strlen(in);
+    PRINTF("in_length=%u\n", in_length);
     if ((in_length + 1) > out_length) {
+        PRINTF("Shortening the input to its two ends\n");
         memcpy(out, in, left_length);
         out[left_length] = '.';
         out[left_length + 1] = '.';
         memcpy(out + left_length + 2, in + in_length - right_length, right_length);
         out[left_length + right_length + 2] = '\0';
     } else {
-        print_string(in, out, out_length);
+        PRINTF("Copying the input in full\n");
+        BAIL_IF(print_string(in, out, out_length));
     }
 
     return 0;
