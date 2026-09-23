@@ -116,12 +116,17 @@ int print_amount(uint64_t amount, char *out, size_t out_length) {
 }
 
 int print_sized_string(const SizedString *string, char *out, size_t out_length) {
+    if (out_length == 0) {
+        PRINTF("print_sized_string called with an empty output buffer\n");
+        return -1;
+    }
     size_t len = MIN(out_length, string->length);
     strncpy(out, string->string, len);
     if (string->length < out_length) {
         out[string->length] = '\0';
         return 0;
     } else {
+        PRINTF("Truncating sized string of length %llu\n", string->length);
         out[--out_length] = '\0';
         if (out_length != 0) {
             /* signal truncation */
@@ -132,9 +137,14 @@ int print_sized_string(const SizedString *string, char *out, size_t out_length) 
 }
 
 int print_string(const char *in, char *out, size_t out_length) {
+    if (out_length == 0) {
+        PRINTF("print_string called with an empty output buffer\n");
+        return -1;
+    }
     strncpy(out, in, out_length);
     int rc = (out[--out_length] != '\0');
     if (rc) {
+        PRINTF("Truncating string to %u characters\n", out_length);
         /* ensure the output is NUL terminated */
         out[out_length] = '\0';
         if (out_length != 0) {

@@ -124,6 +124,10 @@ void test_print_sized_string() {
 
     assert(print_sized_string(&string, buf, 1) == 1);
     assert_string_equal(buf, "");
+
+    char guard[4] = "AAA";
+    assert(print_sized_string(&string, guard + 2, 0) == -1);
+    assert_string_equal(guard, "AAA");
 }
 
 void test_print_string() {
@@ -137,6 +141,10 @@ void test_print_string() {
     assert_string_equal("~", buf);
     assert(print_string("too_long", buf, 1) == 1);
     assert_string_equal("", buf);
+
+    char guard[4] = "AAA";
+    assert(print_string("too_long", guard + 2, 0) == -1);
+    assert_string_equal(guard, "AAA");
 }
 
 void test_print_indexed_title() {
