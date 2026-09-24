@@ -3742,6 +3742,94 @@ static void test_hide_account_effects_scoped_reset(void) {
     assert(out_of_scope_survivors[2] == true);
 }
 
+// Run a hidden instruction resetting the target in the SPL domain of reset_mint against a survivor
+// moving value on the target in the given domain, and return whether the hidden one stays visible.
+static bool reset_hidden_stays_visible(const uint8_t *reset_mint,
+                                       uint8_t survivor_value_kind,
+                                       const uint8_t *survivor_mint) {
+    printf("    reset_hidden_stays_visible: survivor value kind %d\n", survivor_value_kind);
+    mock_mem_reset();
+    test_item_t hidden;
+    test_item_t survivor;
+    item_init(&hidden);
+    item_init(&survivor);
+    item_add_reset(&hidden, ACCT_JUNCTION, NULL);
+    item_set_last_reset_token_domain(&hidden, reset_mint);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_account(&survivor, ACCT_JUNCTION);
+    item_set_port_value_kind(&survivor, 0, survivor_value_kind);
+    if (survivor_mint != NULL) {
+        item_set_port_mint(&survivor, 0, survivor_mint);
+    }
+
+    cs_instruction_result_t items[2] = {hidden.result, survivor.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[1] == true);
+    return survivors[0];
+}
+
+// A reset is consumed only by a survivor port in the reset's own domain, and a reset with no
+// resolved domain is consumed by no port.
+static void test_hide_account_effects_reset_domain(void) {
+    printf("  test_hide_account_effects_reset_domain\n");
+    assert(reset_hidden_stays_visible(MINT_X, CS_VALUE_KIND_SPL_TOKEN, MINT_X) == false);
+    assert(reset_hidden_stays_visible(MINT_X, CS_VALUE_KIND_NATIVE, NULL) == true);
+    assert(reset_hidden_stays_visible(MINT_X, CS_VALUE_KIND_SPL_TOKEN, MINT_Y) == true);
+    assert(reset_hidden_stays_visible(NULL, CS_VALUE_KIND_SPL_TOKEN, MINT_X) == true);
+}
+
+// Run a hidden instruction resetting the target in the SPL domain of reset_mint, scoped to the
+// token program, against a survivor of the given program moving MINT_X value on the target, and
+// return whether the hidden one stays visible.
+static bool scoped_reset_hidden_stays_visible(const uint8_t *survivor_program,
+                                              const uint8_t *reset_mint,
+                                              bool survivor_lists_target) {
+    printf("    scoped_reset_hidden_stays_visible: survivor program 0x%02x lists target %d\n",
+           survivor_program[0],
+           survivor_lists_target);
+    mock_mem_reset();
+    test_item_t hidden;
+    test_item_t survivor;
+    item_init(&hidden);
+    item_init(&survivor);
+    item_add_reset(&hidden, ACCT_JUNCTION, NULL);
+    item_set_last_reset_token_domain(&hidden, reset_mint);
+    item_set_last_reset_scope(&hidden, PROGRAM_TOKEN, NULL, 0);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_set_identity(&survivor, survivor_program, NULL, 0);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_set_port_value_kind(&survivor, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&survivor, 0, MINT_X);
+    if (survivor_lists_target) {
+        item_add_account(&survivor, ACCT_JUNCTION);
+    }
+
+    cs_instruction_result_t items[2] = {hidden.result, survivor.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[1] == true);
+    return survivors[0];
+}
+
+// A survivor port on the target consumes a scoped reset only in the reset's domain and when the
+// survivor folded in an instruction the scope authorises. A scoped reset with no resolved domain
+// is consumed by nothing.
+static void test_hide_account_effects_scoped_reset_port(void) {
+    printf("  test_hide_account_effects_scoped_reset_port\n");
+    assert(scoped_reset_hidden_stays_visible(PROGRAM_TOKEN, MINT_X, false) == false);
+    assert(scoped_reset_hidden_stays_visible(PROGRAM_OTHER, MINT_X, true) == true);
+    assert(scoped_reset_hidden_stays_visible(PROGRAM_TOKEN, MINT_Y, false) == true);
+    assert(scoped_reset_hidden_stays_visible(PROGRAM_TOKEN, NULL, true) == true);
+}
+
 // A survivor that renders the target but never re-displays a hidden value-flow effect leaves the
 // instruction visible: representation alone is not coverage.
 static void test_hide_account_effects_represented_not_covered(void) {
@@ -4634,6 +4722,8 @@ int main(void) {
     test_hide_account_effects_mint_binding();
     test_hide_account_effects_owner_binding();
     test_hide_account_effects_scoped_reset();
+    test_hide_account_effects_reset_domain();
+    test_hide_account_effects_scoped_reset_port();
     test_hide_account_effects_represented_not_covered();
     test_hide_account_effects_no_effect_represented_hides();
     test_hide_account_effects_coverer_hidden_earlier();

@@ -2376,6 +2376,22 @@ static bool instruction_has_active_port_on(const cs_instruction_result_t *item,
     return false;
 }
 
+static bool instruction_has_active_port_in_domain(const cs_instruction_result_t *item,
+                                                  const value_domain_t *domain) {
+    for (size_t p = 0; p < item->resolved_port_count; p++) {
+        value_domain_t port_value_domain;
+        if (cs_port_is_active(&item->resolved_ports[p]) &&
+            port_domain(&item->resolved_ports[p], &port_value_domain) &&
+            value_domains_match(&port_value_domain, domain)) {
+            PRINTF("instruction_has_active_port_in_domain: port %d moves value in the domain\n",
+                   (int) p);
+            return true;
+        }
+    }
+    PRINTF("instruction_has_active_port_in_domain: no port moves value in the domain\n");
+    return false;
+}
+
 // Whether the instruction shows the account on screen: a resolved ACCOUNT_PATH field carrying
 // its pubkey, which the renderer will not skip.
 static bool instruction_displays_account(const cs_instruction_result_t *item,
@@ -2407,8 +2423,34 @@ static bool instruction_lists_account_raw(const cs_instruction_result_t *item,
     return false;
 }
 
-// Whether a survivor consumes a hidden reset on the target: it lists the account raw and folded
-// in an instruction the reset's scope authorises to consume that reset.
+// Whether a survivor is, or folded in, an instruction the reset's scope authorises to consume it.
+static bool survivor_folds_scoped_consumer(size_t current_index,
+                                           size_t reset_index,
+                                           const cs_instruction_result_t *walked_instructions,
+                                           size_t count,
+                                           const merge_scratch_t *scratch,
+                                           size_t survivor_index) {
+    // A scope narrows to one program's own entry points; NULL means the reset changed the
+    // account itself.
+    const cs_reset_scope_t *scope = NULL;
+    if (walked_instructions[current_index].template->account_resets[reset_index].has_scope) {
+        scope = &walked_instructions[current_index].template->account_resets[reset_index].scope;
+    }
+    for (size_t k = 0; k < count; k++) {
+        if (scratch->states[survivor_index].merged_from[k] &&
+            reset_scope_admits(scope, &walked_instructions[k])) {
+            PRINTF("survivor_folds_scoped_consumer: survivor %d folded in scoped consumer %d\n",
+                   (int) survivor_index,
+                   (int) k);
+            return true;
+        }
+    }
+    PRINTF("survivor_folds_scoped_consumer: survivor %d folded in no scoped consumer\n",
+           (int) survivor_index);
+    return false;
+}
+
+// Whether a survivor lists the target raw and folded in a consumer the reset's scope authorises.
 static bool survivor_consumes_scoped_reset(size_t current_index,
                                            size_t reset_index,
                                            const cs_instruction_result_t *walked_instructions,
@@ -2421,24 +2463,14 @@ static bool survivor_consumes_scoped_reset(size_t current_index,
                (int) survivor_index);
         return false;
     }
-    // A scope narrows to one program's own entry points; NULL means the reset changed the
-    // account itself, so reset_scope_admits then holds for anyone.
-    const cs_reset_scope_t *scope = NULL;
-    if (walked_instructions[current_index].template->account_resets[reset_index].has_scope) {
-        scope = &walked_instructions[current_index].template->account_resets[reset_index].scope;
-    }
-    for (size_t k = 0; k < count; k++) {
-        if (scratch->states[survivor_index].merged_from[k] &&
-            reset_scope_admits(scope, &walked_instructions[k])) {
-            PRINTF("survivor_consumes_scoped_reset: survivor %d folded in scoped consumer %d\n",
-                   (int) survivor_index,
-                   (int) k);
-            return true;
-        }
-    }
-    PRINTF("survivor_consumes_scoped_reset: survivor %d folded in no scoped consumer\n",
+    PRINTF("survivor_consumes_scoped_reset: survivor %d lists the account raw\n",
            (int) survivor_index);
-    return false;
+    return survivor_folds_scoped_consumer(current_index,
+                                          reset_index,
+                                          walked_instructions,
+                                          count,
+                                          scratch,
+                                          survivor_index);
 }
 
 // Whether a survivor port shows the token a hidden port moves.
@@ -2537,8 +2569,7 @@ static bool port_effect_covered_somewhere(const cs_resolved_port_t *hidden_port,
     return false;
 }
 
-// Whether any survivor consumes one hidden reset on the target: it moves value on the account,
-// or lists it raw while folding a consumer the reset's scope authorises.
+// Whether any survivor authorised by the reset's scope consumes one hidden reset on the target.
 static bool reset_effect_covered_somewhere(size_t current_index,
                                            size_t reset_index,
                                            const uint8_t *target,
@@ -2546,18 +2577,28 @@ static bool reset_effect_covered_somewhere(size_t current_index,
                                            const cs_instruction_result_t *walked_instructions,
                                            size_t count,
                                            const merge_scratch_t *scratch) {
+    value_domain_t reset_value_domain;
+    if (!reset_domain(&walked_instructions[current_index].resolved_resets[reset_index],
+                      &reset_value_domain)) {
+        PRINTF("reset_effect_covered_somewhere: reset has no domain, nothing consumes it\n");
+        return false;
+    }
+    bool is_scoped = walked_instructions[current_index].template->account_resets[reset_index].has_scope;
+    PRINTF("reset_effect_covered_somewhere: is_scoped=%d\n", is_scoped);
     for (size_t j = 0; j < count; j++) {
-        if (!is_covering_survivor(survivors, walked_instructions, j, current_index)) {
+        if (!is_covering_survivor(survivors, walked_instructions, j, current_index) ||
+            !survivor_folds_scoped_consumer(current_index,
+                                            reset_index,
+                                            walked_instructions,
+                                            count,
+                                            scratch,
+                                            j)) {
             continue;
         }
-        if (instruction_has_active_port_on(&walked_instructions[j], target) ||
-            survivor_consumes_scoped_reset(current_index,
-                                           reset_index,
-                                           walked_instructions,
-                                           count,
-                                           scratch,
-                                           j,
-                                           target)) {
+        // A raw listing names no domain, so it consumes only a scoped reset, whose scoped
+        // consumer is what relied on it.
+        if (instruction_has_active_port_in_domain(&walked_instructions[j], &reset_value_domain) ||
+            (is_scoped && instruction_lists_account_raw(&walked_instructions[j], target))) {
             PRINTF("reset_effect_covered_somewhere: survivor %d consumes the reset\n", (int) j);
             return true;
         }
