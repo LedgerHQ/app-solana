@@ -6706,6 +6706,33 @@ def test_cs_trusted_name_version_pinned_to_two(backend, sol):
     assert exc_info.value.status == ErrorType.INVALID_TRUSTED_NAME
 
 
+@pytest.mark.parametrize("major_offset, minor_offset, patch_offset, expired", [
+    (0, -1, 0, True),
+    (0, 0, 0, False),
+    (0, 0, 1, False),
+    (1, -1, 0, False),
+])
+def test_cs_trusted_name_not_valid_after(backend, sol, major_offset, minor_offset, patch_offset,
+                                         expired):
+    """A trusted name is refused once the application version is higher than NOT_VALID_AFTER.
+    The versions are compared major first, then minor, then patch."""
+    major, minor, patch = sol.get_app_configuration()[2:5]
+    not_valid_after = (major + major_offset, minor + minor_offset, patch + patch_offset)
+    message = _craft_single_instruction_message(
+        sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000))
+    _begin_session(sol, message)
+
+    if expired:
+        with pytest.raises(ExceptionRAPDU) as exc_info:
+            sol.provide_cs_trusted_name(address=b'\x44' * 32, name="Expiring",
+                                        not_valid_after=not_valid_after)
+        assert exc_info.value.status == ErrorType.INVALID_TRUSTED_NAME
+    else:
+        sol.provide_cs_trusted_name(address=b'\x44' * 32, name="Expiring",
+                                    not_valid_after=not_valid_after)
+    _wipe_session(sol)
+
+
 def test_cs_trusted_name_at_sdk_maximum_renders(backend, sol, scenario_navigator,
                                                 root_pytest_dir):
     """A 64-character name, the longest the SDK TLV parser accepts, is cached and displayed

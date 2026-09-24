@@ -21,6 +21,34 @@
 // accepts every version it knows, so the one this app reads is pinned here.
 #define TRUSTED_NAME_STRUCT_VERSION 2
 
+// Returns true when the application version is higher than NOT_VALID_AFTER
+static bool is_trusted_name_expired(const tlv_trusted_name_out_t *tlv_output) {
+    bool expired = false;
+    if (!tlv_output->not_valid_after_received) {
+        PRINTF("Trusted name has no expiry\n");
+    } else {
+        PRINTF("Trusted name not valid after %u.%u.%u, application is %u.%u.%u\n",
+               tlv_output->not_valid_after.major,
+               tlv_output->not_valid_after.minor,
+               tlv_output->not_valid_after.patch,
+               MAJOR_VERSION,
+               MINOR_VERSION,
+               PATCH_VERSION);
+        if (tlv_output->not_valid_after.major != MAJOR_VERSION) {
+            PRINTF("Expiry decided by major version\n");
+            expired = tlv_output->not_valid_after.major < MAJOR_VERSION;
+        } else if (tlv_output->not_valid_after.minor != MINOR_VERSION) {
+            PRINTF("Expiry decided by minor version\n");
+            expired = tlv_output->not_valid_after.minor < MINOR_VERSION;
+        } else {
+            PRINTF("Expiry decided by patch version\n");
+            expired = tlv_output->not_valid_after.patch < PATCH_VERSION;
+        }
+    }
+    PRINTF("expired=%d\n", expired);
+    return expired;
+}
+
 static int handle_provide_trusted_name_internal(void) {
     tlv_trusted_name_out_t tlv_output = {0};
 
@@ -36,6 +64,11 @@ static int handle_provide_trusted_name_internal(void) {
         PRINTF("Error: trusted name struct version %d, expected %d\n",
                tlv_output.version,
                TRUSTED_NAME_STRUCT_VERSION);
+        return -1;
+    }
+
+    if (is_trusted_name_expired(&tlv_output)) {
+        PRINTF("Error: expired trusted name\n");
         return -1;
     }
 

@@ -1,4 +1,5 @@
-from typing import List, Generator, Optional
+import struct
+from typing import List, Generator, Optional, Tuple
 from enum import IntEnum
 from contextlib import contextmanager
 
@@ -440,7 +441,8 @@ class SolanaClient:
                                 source: int = 0x01,       # CRYPTO_ASSET_LIST
                                 chain_id: int = 900,      # Solana mainnet
                                 signer_key_id: int = 0,   # test key
-                                version: int = 2):
+                                version: int = 2,
+                                not_valid_after: Optional[Tuple[int, int, int]] = None):
         """Provide a generic clear-signing TRUSTED_NAME descriptor (INS 0x29).
 
         ADDRESS is raw 32 bytes, no challenge is used, the accepted (type, source) are
@@ -454,6 +456,8 @@ class SolanaClient:
         payload += format_tlv(TrustedNameTag.TRUSTED_NAME, name_bytes)
         payload += format_tlv(TrustedNameTag.CHAIN_ID, chain_id)
         payload += format_tlv(TrustedNameTag.ADDRESS, address)
+        if not_valid_after is not None:
+            payload += format_tlv(TrustedNameTag.NOT_VALID_AFTER, struct.pack(">BBH", *not_valid_after))
         payload += format_tlv(TrustedNameTag.SIGNER_KEY_ID, signer_key_id)
         payload += format_tlv(TrustedNameTag.SIGNER_ALGO, 1)  # secp256k1
         payload += format_tlv(TrustedNameTag.DER_SIGNATURE,
