@@ -362,27 +362,130 @@ typedef struct walk_scatter_target_s {
     size_t index;  // display field / port / reset / hide-rule index (unused for OWNER)
 } walk_scatter_target_t;
 
+// ARGUMENT_PATH registrations for one walk.
+typedef struct argument_match_set_s {
+    idl_match_path_t *paths;
+    walk_scatter_target_t *targets;
+    size_t count;
+    size_t capacity;
+} argument_match_set_t;
+
 // Register one ARGUMENT_PATH VALUE path into the walker match set, recording where
-// its result is scattered. Returns 0, -1 when the path length is out of range.
-static int match_set_register(idl_match_path_t *paths,
-                              walk_scatter_target_t *targets,
-                              size_t *count,
+// its result is scattered. A set without storage only counts the path. Returns 0, -1 when
+// the path length is out of range or the set is full.
+static int match_set_register(argument_match_set_t *match_set,
                               const uint8_t *path,
                               size_t path_size,
                               uint8_t kind,
                               size_t index) {
+    PRINTF("finalize cs: register argument path kind=%d index=%u\n", kind, index);
     if (path_size == 0 || path_size > UINT8_MAX) {
-        PRINTF("finalize cs: argument path size %d out of range\n", (int) path_size);
+        PRINTF("finalize cs: argument path size %u out of range\n", path_size);
         return -1;
     }
-    paths[*count].path = path;
-    paths[*count].path_size = (uint8_t) path_size;
-    // A display field renders one line per element; every other site reads one value and
-    // has nowhere to put a second, so a path iterating into one aborts the walk.
-    paths[*count].allow_iteration = (kind == WALK_SCATTER_DISPLAY_FIELD);
-    targets[*count].kind = kind;
-    targets[*count].index = index;
-    (*count)++;
+    if (match_set->paths != NULL) {
+        if (match_set->count >= match_set->capacity) {
+            PRINTF("finalize cs: argument match set full at %u entries\n", match_set->capacity);
+            return -1;
+        }
+        PRINTF("finalize cs: argument path stored at %u\n", match_set->count);
+        match_set->paths[match_set->count].path = path;
+        match_set->paths[match_set->count].path_size = (uint8_t) path_size;
+        // A display field renders one line per element; every other site reads one value and
+        // has nowhere to put a second, so a path iterating into one aborts the walk.
+        match_set->paths[match_set->count].allow_iteration = (kind == WALK_SCATTER_DISPLAY_FIELD);
+        match_set->targets[match_set->count].kind = kind;
+        match_set->targets[match_set->count].index = index;
+    } else {
+        PRINTF("finalize cs: argument path counted\n");
+    }
+    match_set->count++;
+    return 0;
+}
+
+// Register every ARGUMENT_PATH VALUE of the template into the walker match set. Returns 0,
+// -1 on error.
+static int register_argument_paths(const cs_instruction_template_t *template,
+                                   argument_match_set_t *match_set) {
+    PRINTF("finalize cs: register argument paths, storage=%d\n", match_set->paths != NULL);
+    // One walk resolves every ARGUMENT_PATH VALUE, so each match records where its result
+    // goes.
+    int register_status = 0;
+    for (size_t f = 0; f < template->display_field_count && register_status == 0; f++) {
+        if (template->display_fields[f].source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            register_status = match_set_register(match_set,
+                                                 template->display_fields[f].argument.path,
+                                                 template->display_fields[f].argument.path_size,
+                                                 WALK_SCATTER_DISPLAY_FIELD,
+                                                 f);
+        }
+    }
+    for (size_t p = 0; p < template->port_count && register_status == 0; p++) {
+        if (template->ports[p].amount.kind == CS_AMOUNT_KIND_NUMERIC &&
+            template->ports[p].amount.has_value &&
+            template->ports[p].amount.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            register_status = match_set_register(match_set,
+                                                 template->ports[p].amount.value.payload,
+                                                 template->ports[p].amount.value.payload_size,
+                                                 WALK_SCATTER_PORT_AMOUNT,
+                                                 p);
+        }
+        if (register_status == 0 && template->ports[p].has_token &&
+            template->ports[p].token.kind == CS_TOKEN_KIND_DIRECT &&
+            template->ports[p].token.has_value &&
+            template->ports[p].token.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            register_status = match_set_register(match_set,
+                                                 template->ports[p].token.value.payload,
+                                                 template->ports[p].token.value.payload_size,
+                                                 WALK_SCATTER_PORT_MINT,
+                                                 p);
+        }
+    }
+    for (size_t r = 0; r < template->account_reset_count && register_status == 0; r++) {
+        if (template->account_resets[r].has_reset_value &&
+            template->account_resets[r].reset_value.has_value &&
+            template->account_resets[r].reset_value.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            register_status = match_set_register(
+                match_set,
+                template->account_resets[r].reset_value.value.payload,
+                template->account_resets[r].reset_value.value.payload_size,
+                WALK_SCATTER_RESET_AMOUNT,
+                r);
+        }
+        if (register_status == 0 && template->account_resets[r].has_token &&
+            template->account_resets[r].token.kind == CS_TOKEN_KIND_DIRECT &&
+            template->account_resets[r].token.has_value &&
+            template->account_resets[r].token.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            register_status = match_set_register(
+                match_set,
+                template->account_resets[r].token.value.payload,
+                template->account_resets[r].token.value.payload_size,
+                WALK_SCATTER_RESET_MINT,
+                r);
+        }
+    }
+    for (size_t h = 0; h < template->hide_rule_count && register_status == 0; h++) {
+        if (template->hide_rules[h].target.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+            register_status = match_set_register(match_set,
+                                                 template->hide_rules[h].target.payload,
+                                                 template->hide_rules[h].target.payload_size,
+                                                 WALK_SCATTER_HIDE_TARGET,
+                                                 h);
+        }
+    }
+    if (register_status == 0 && template->has_owner_assoc &&
+        template->owner_assoc_owner.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+        register_status = match_set_register(match_set,
+                                             template->owner_assoc_owner.payload,
+                                             template->owner_assoc_owner.payload_size,
+                                             WALK_SCATTER_OWNER,
+                                             0);
+    }
+    if (register_status != 0) {
+        PRINTF("finalize cs: argument path registration failed\n");
+        return -1;
+    }
+    PRINTF("finalize cs: %u argument paths registered\n", match_set->count);
     return 0;
 }
 
@@ -649,8 +752,7 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   const uint8_t *program_id,
                                   const cs_instruction_template_t *template,
                                   cs_instruction_result_t *result,
-                                  idl_match_path_t *argument_paths,
-                                  walk_scatter_target_t *scatter_targets,
+                                  const argument_match_set_t *match_set,
                                   idl_resolved_slot_t *walker_results,
                                   mint_binding_map_t *mint_map,
                                   owner_binding_map_t *owner_map) {
@@ -661,104 +763,11 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         return -1;
     }
 
-    // One walk resolves every ARGUMENT_PATH VALUE, so each match records where its result
-    // goes.
-    size_t match_count = 0;
-    int register_status = 0;
-    for (size_t f = 0; f < template->display_field_count && register_status == 0; f++) {
-        if (template->display_fields[f].source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            register_status = match_set_register(argument_paths,
-                                                 scatter_targets,
-                                                 &match_count,
-                                                 template->display_fields[f].argument.path,
-                                                 template->display_fields[f].argument.path_size,
-                                                 WALK_SCATTER_DISPLAY_FIELD,
-                                                 f);
-        }
-    }
-    for (size_t p = 0; p < template->port_count && register_status == 0; p++) {
-        if (template->ports[p].amount.kind == CS_AMOUNT_KIND_NUMERIC &&
-            template->ports[p].amount.has_value &&
-            template->ports[p].amount.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            register_status = match_set_register(argument_paths,
-                                                 scatter_targets,
-                                                 &match_count,
-                                                 template->ports[p].amount.value.payload,
-                                                 template->ports[p].amount.value.payload_size,
-                                                 WALK_SCATTER_PORT_AMOUNT,
-                                                 p);
-        }
-        if (register_status == 0 && template->ports[p].has_token &&
-            template->ports[p].token.kind == CS_TOKEN_KIND_DIRECT &&
-            template->ports[p].token.has_value &&
-            template->ports[p].token.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            register_status = match_set_register(argument_paths,
-                                                 scatter_targets,
-                                                 &match_count,
-                                                 template->ports[p].token.value.payload,
-                                                 template->ports[p].token.value.payload_size,
-                                                 WALK_SCATTER_PORT_MINT,
-                                                 p);
-        }
-    }
-    for (size_t r = 0; r < template->account_reset_count && register_status == 0; r++) {
-        if (template->account_resets[r].has_reset_value &&
-            template->account_resets[r].reset_value.has_value &&
-            template->account_resets[r].reset_value.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            register_status = match_set_register(
-                argument_paths,
-                scatter_targets,
-                &match_count,
-                template->account_resets[r].reset_value.value.payload,
-                template->account_resets[r].reset_value.value.payload_size,
-                WALK_SCATTER_RESET_AMOUNT,
-                r);
-        }
-        if (register_status == 0 && template->account_resets[r].has_token &&
-            template->account_resets[r].token.kind == CS_TOKEN_KIND_DIRECT &&
-            template->account_resets[r].token.has_value &&
-            template->account_resets[r].token.value.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            register_status = match_set_register(
-                argument_paths,
-                scatter_targets,
-                &match_count,
-                template->account_resets[r].token.value.payload,
-                template->account_resets[r].token.value.payload_size,
-                WALK_SCATTER_RESET_MINT,
-                r);
-        }
-    }
-    for (size_t h = 0; h < template->hide_rule_count && register_status == 0; h++) {
-        if (template->hide_rules[h].target.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            register_status = match_set_register(argument_paths,
-                                                 scatter_targets,
-                                                 &match_count,
-                                                 template->hide_rules[h].target.payload,
-                                                 template->hide_rules[h].target.payload_size,
-                                                 WALK_SCATTER_HIDE_TARGET,
-                                                 h);
-        }
-    }
-    if (register_status == 0 && template->has_owner_assoc &&
-        template->owner_assoc_owner.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
-        register_status = match_set_register(argument_paths,
-                                             scatter_targets,
-                                             &match_count,
-                                             template->owner_assoc_owner.payload,
-                                             template->owner_assoc_owner.payload_size,
-                                             WALK_SCATTER_OWNER,
-                                             0);
-    }
-    if (register_status != 0) {
-        idl_pool_reset();
-        return -1;
-    }
-
     int walk_status = idl_walker_run(instruction->data,
                                      instruction->data_length,
                                      program_id,
-                                     argument_paths,
-                                     match_count,
+                                     match_set->paths,
+                                     match_set->count,
                                      walker_results);
     idl_pool_reset();
     if (walk_status != 0) {
@@ -770,9 +779,9 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
     // the use site's own answer; a path whose parent the walk never visited refuses the
     // transaction wherever it sits.
     const uint8_t *owner_walker_pubkey = NULL;
-    for (size_t w = 0; w < match_count; w++) {
-        size_t index = scatter_targets[w].index;
-        if (scatter_targets[w].kind == WALK_SCATTER_DISPLAY_FIELD) {
+    for (size_t w = 0; w < match_set->count; w++) {
+        size_t index = match_set->targets[w].index;
+        if (match_set->targets[w].kind == WALK_SCATTER_DISPLAY_FIELD) {
             if (walker_results[w].value_count == 0 && !walker_results[w].parent_visited) {
                 PRINTF("finalize cs: display field %d path is unreached\n", (int) index);
                 return -1;
@@ -787,18 +796,18 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         enum slot_outcome outcome;
         if (single_value_outcome(&walker_results[w], &leaf, &outcome) != 0) {
             PRINTF("finalize cs: scatter kind %d index %d reads one value\n",
-                   scatter_targets[w].kind,
+                   match_set->targets[w].kind,
                    (int) index);
             return -1;
         }
         if (outcome == SLOT_OUTCOME_UNREACHED) {
             PRINTF("finalize cs: scatter kind %d index %d path is unreached\n",
-                   scatter_targets[w].kind,
+                   match_set->targets[w].kind,
                    (int) index);
             return -1;
         }
 
-        switch (scatter_targets[w].kind) {
+        switch (match_set->targets[w].kind) {
             case WALK_SCATTER_PORT_AMOUNT:
                 // An amount the device could not read is not an amount of zero, and the
                 // program is free to read a missing one as the whole balance. The port
@@ -875,7 +884,7 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                 }
                 break;
             default:
-                PRINTF("finalize cs: unknown scatter kind %d\n", scatter_targets[w].kind);
+                PRINTF("finalize cs: unknown scatter kind %d\n", match_set->targets[w].kind);
                 return -1;
         }
     }
@@ -1134,18 +1143,32 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
         return -1;
     }
 
-    // Scratch sized to the largest possible ARGUMENT_PATH match count.
-    size_t max_paths = field_count + template->port_count * 2 + template->account_reset_count +
-                       template->hide_rule_count + 1;
-    idl_match_path_t *argument_paths = NULL;
-    walk_scatter_target_t *scatter_targets = NULL;
+    // A first registration pass without storage sizes the scratch for the second one.
+    argument_match_set_t match_set = {.paths = NULL, .targets = NULL, .count = 0, .capacity = 0};
+    if (register_argument_paths(template, &match_set) != 0) {
+        PRINTF("finalize cs: argument path count failed\n");
+        return -1;
+    }
+    match_set.capacity = match_set.count;
+    match_set.count = 0;
+    PRINTF("finalize cs: argument path capacity=%u\n", match_set.capacity);
     idl_resolved_slot_t *walker_results = NULL;
     int rc = 0;
-    if (!APP_MEM_CALLOC((void **) &argument_paths, max_paths * sizeof(*argument_paths)) ||
-        !APP_MEM_CALLOC((void **) &scatter_targets, max_paths * sizeof(*scatter_targets)) ||
-        !APP_MEM_CALLOC((void **) &walker_results, max_paths * sizeof(*walker_results))) {
-        PRINTF("finalize cs: walk scratch allocation failed\n");
-        rc = -1;
+    if (match_set.capacity > 0) {
+        if (!APP_MEM_CALLOC((void **) &match_set.paths,
+                            match_set.capacity * sizeof(*match_set.paths)) ||
+            !APP_MEM_CALLOC((void **) &match_set.targets,
+                            match_set.capacity * sizeof(*match_set.targets)) ||
+            !APP_MEM_CALLOC((void **) &walker_results,
+                            match_set.capacity * sizeof(*walker_results))) {
+            PRINTF("finalize cs: walk scratch allocation failed\n");
+            rc = -1;
+        }
+    } else {
+        PRINTF("finalize cs: no argument path to walk\n");
+    }
+    if (rc == 0) {
+        rc = register_argument_paths(template, &match_set);
     }
     if (rc == 0) {
         rc = walk_instruction_inner(cs_tx,
@@ -1154,8 +1177,7 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
                                     program_id,
                                     template,
                                     result,
-                                    argument_paths,
-                                    scatter_targets,
+                                    &match_set,
                                     walker_results,
                                     mint_map,
                                     owner_map);
@@ -1165,14 +1187,14 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
     if (walker_results != NULL) {
         // Every slot a display field took over was zeroed at the handover, so what is left
         // here is what no use site kept.
-        idl_walker_free_slots(walker_results, max_paths);
+        idl_walker_free_slots(walker_results, match_set.capacity);
         APP_MEM_FREE_AND_NULL((void **) &walker_results);
     }
-    if (scatter_targets != NULL) {
-        APP_MEM_FREE_AND_NULL((void **) &scatter_targets);
+    if (match_set.targets != NULL) {
+        APP_MEM_FREE_AND_NULL((void **) &match_set.targets);
     }
-    if (argument_paths != NULL) {
-        APP_MEM_FREE_AND_NULL((void **) &argument_paths);
+    if (match_set.paths != NULL) {
+        APP_MEM_FREE_AND_NULL((void **) &match_set.paths);
     }
     return rc;
 }

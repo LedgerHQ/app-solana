@@ -1600,12 +1600,14 @@ def _build_hide_rule(*, target_account_index: int, condition: int = HIDE_CONDITI
 
 def _build_account_reset(*, account_index: int, require_zero: bool = True,
                          value_kind: int = PORT_VALUE_KIND_NATIVE,
-                         token_mint: bytes = None,
-                         reset_constant: bytes = None, scope_program_id: bytes = None,
+                         token_mint: bytes = None, token_mint_path: bytes = None,
+                         reset_constant: bytes = None, reset_path: bytes = None,
+                         scope_program_id: bytes = None,
                          scope_discriminators: list = None) -> bytes:
-    """An ACCOUNT_RESET in one balance domain, with an optional CONSTANT reset value and
-    RESET_SCOPE. A native reset carries no token and takes REQUIRE_NATIVE_PRE_BALANCE_ZERO;
-    an SPL one names its mint and takes REQUIRE_PRE_BALANCE_ZERO."""
+    """An ACCOUNT_RESET in one balance domain, with an optional reset value and RESET_SCOPE.
+    The mint and the reset value are CONSTANT, or ARGUMENT_PATH when the `_path` form is given.
+    A native reset carries no token and takes REQUIRE_NATIVE_PRE_BALANCE_ZERO; an SPL one
+    names its mint and takes REQUIRE_PRE_BALANCE_ZERO."""
     payload = (format_tlv(ACCOUNT_RESET_TAG_VERSION, 1)
                + format_tlv(ACCOUNT_RESET_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_ACCOUNT_RESET)
                + format_tlv(ACCOUNT_RESET_TAG_ACCOUNT_INDEX, account_index)
@@ -1614,12 +1616,22 @@ def _build_account_reset(*, account_index: int, require_zero: bool = True,
         payload += format_tlv(ACCOUNT_RESET_TAG_REQUIRE_NATIVE_ZERO, 1 if require_zero else 0)
     else:
         payload += format_tlv(ACCOUNT_RESET_TAG_REQUIRE_ZERO, 1 if require_zero else 0)
+        if token_mint_path is not None:
+            mint_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
+                          + format_tlv(ValueTag.PAYLOAD, token_mint_path))
+        else:
+            mint_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
+                          + format_tlv(ValueTag.PAYLOAD, token_mint))
         token_value = (format_tlv(TOKEN_VALUE_TAG_KIND, TOKEN_KIND_DIRECT)
-                       + format_tlv(TOKEN_VALUE_TAG_VALUE,
-                                    format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
-                                    + format_tlv(ValueTag.PAYLOAD, token_mint)))
+                       + format_tlv(TOKEN_VALUE_TAG_VALUE, mint_value))
         payload += format_tlv(ACCOUNT_RESET_TAG_TOKEN, token_value)
-    if reset_constant is not None:
+    if reset_path is not None:
+        reset_value = (format_tlv(AMOUNT_VALUE_TAG_KIND, AMOUNT_KIND_NUMERIC)
+                       + format_tlv(AMOUNT_VALUE_TAG_VALUE,
+                                    format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
+                                    + format_tlv(ValueTag.PAYLOAD, reset_path)))
+        payload += format_tlv(ACCOUNT_RESET_TAG_RESET_VALUE, reset_value)
+    elif reset_constant is not None:
         reset_value = (format_tlv(AMOUNT_VALUE_TAG_KIND, AMOUNT_KIND_NUMERIC)
                        + format_tlv(AMOUNT_VALUE_TAG_VALUE,
                                     format_tlv(ValueTag.SOURCE, VALUE_SOURCE_CONSTANT)
@@ -2003,6 +2015,65 @@ def test_cs_account_reset_forwarded(backend, sol):
     )
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, account_reset)
+
+    rapdu = sol.finalize_generic_clear_signing()
+    assert rapdu.status == 0x9000
+    _wipe_session(sol)
+
+
+# Two SPL_TOKEN resets that each read both their amount and their mint from the arguments.
+#   [0] STRUCT(0x20) field_count=5 refs=[1,2,3,2,3]
+#   [1] BYTES_FIXED(0x12) fixed_size=1   (consumes the discriminator)
+#   [2] U64(0x04)
+#   [3] PUBKEY_32(0x11)
+RESET_PATHS_POOL = bytes([4, IDL_KIND_STRUCT, 5, 1, 2, 3, 2, 3,
+                          IDL_KIND_BYTES_FIXED, 0x00, 0x01, IDL_KIND_U64, IDL_KIND_PUBKEY_32])
+RESET_PATHS_PATH_FIRST_AMOUNT = b'\x01\x01'
+RESET_PATHS_PATH_FIRST_MINT = b'\x01\x02'
+RESET_PATHS_PATH_SECOND_AMOUNT = b'\x01\x03'
+RESET_PATHS_PATH_SECOND_MINT = b'\x01\x04'
+RESET_PATHS_FIRST_ACCOUNT = b'\x51' * 32
+RESET_PATHS_SECOND_ACCOUNT = b'\x52' * 32
+
+
+def test_cs_account_reset_amount_and_mint_paths_walked(backend, sol):
+    """Each reset registers two ARGUMENT_PATHs with the walk, its amount and its DIRECT mint.
+    Every one of them is resolved and the session finalizes."""
+    data = (BRIDGE_DISCRIMINATOR
+            + struct.pack("<Q", 0) + CHAIN_MINT
+            + struct.pack("<Q", 5_000_000) + CHAIN_MINT)
+    message = _craft_instruction_with_accounts(sol, BRIDGE_PROGRAM_ID, data,
+                                               [RESET_PATHS_FIRST_ACCOUNT,
+                                                RESET_PATHS_SECOND_ACCOUNT])
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(RESET_PATHS_PATH_SECOND_AMOUNT)
+    first_reset = _build_account_reset(account_index=1,
+                                       require_zero=False,
+                                       value_kind=PORT_VALUE_KIND_SPL_TOKEN,
+                                       token_mint_path=RESET_PATHS_PATH_FIRST_MINT,
+                                       reset_path=RESET_PATHS_PATH_FIRST_AMOUNT)
+    second_reset = _build_account_reset(account_index=2,
+                                        require_zero=False,
+                                        value_kind=PORT_VALUE_KIND_SPL_TOKEN,
+                                        token_mint_path=RESET_PATHS_PATH_SECOND_MINT,
+                                        reset_path=RESET_PATHS_PATH_SECOND_AMOUNT)
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_ACCOUNT_RESET, first_reset),
+                                              (SUBSTRUCTURE_TYPE_ACCOUNT_RESET, second_reset)])
+
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=RESET_PATHS_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, first_reset)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, second_reset)
 
     rapdu = sol.finalize_generic_clear_signing()
     assert rapdu.status == 0x9000
