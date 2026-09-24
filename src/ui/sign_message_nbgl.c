@@ -110,6 +110,7 @@ enum DisplayFlags review_display_flags(void) {
 // simultaneously
 static nbgl_contentTagValue_t *get_review_pair(uint8_t index) {
     PRINTF("get_review_pair index = %d\n", index);
+    explicit_bzero(&G_current_pair, sizeof(G_current_pair));
     // We use a rotating access to the displayed_slots buffers to ensure there
     // is no overwrite by adjacent indexes
     uint8_t slot = index % ARRAY_COUNT(displayed_slots);

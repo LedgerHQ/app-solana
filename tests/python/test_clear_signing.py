@@ -19,7 +19,7 @@ from application_client.solana import (SolanaClient, INS, CLA, P2_NONE, P1_NON_C
                                       InstructionInfoTag, ValueTag, AccountConstraint,
                                       build_account_schema, pack_account_constraint)
 from application_client.solana_signing_partners import GENERIC_CLEAR_SIGNING_PARTNER
-from application_client.solana_cmd_builder import verify_signature
+from application_client.solana_cmd_builder import verify_signature, V0OffchainMessage
 from application_client.tlv import format_tlv
 from application_client import solana_utils as SOL
 
@@ -2944,6 +2944,33 @@ def test_cs_symbolic_junction_collapse_rejected(backend, sol, scenario_navigator
             scenario_navigator.review_reject(path=root_pytest_dir)
     assert exc_info.value.status == ErrorType.USER_CANCEL
     _wipe_session(sol)
+
+
+def test_cs_rejected_review_leaves_next_review_unchanged(backend, sol, navigator,
+                                                         scenario_navigator, root_pytest_dir):
+    """A clear-signing review rejected on its first separator page, then an off-chain message
+    review that must show the screens of test_sign_offchain_message_v0_ascii_ok."""
+    if backend.device.is_nano:
+        pytest.skip("Nano review rejection is reachable only after the last pair")
+
+    _begin_session(sol, _craft_transfer_wrap_message(sol))
+    _provide_transfer_wrap(sol)
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        with sol.send_prompt_ui_display():
+            navigator.navigate([NavInsID.SWIPE_CENTER_TO_LEFT,
+                                NavInsID.USE_CASE_REVIEW_REJECT,
+                                NavInsID.USE_CASE_CHOICE_CONFIRM])
+    assert exc_info.value.status == ErrorType.USER_CANCEL
+    _wipe_session(sol)
+    backend.wait_for_home_screen()
+
+    from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+    message = V0OffchainMessage(b"Test message", from_public_key).serialize()
+    with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+        scenario_navigator.review_approve(path=root_pytest_dir,
+                                          test_name="test_sign_offchain_message_v0_ascii_ok")
+    verify_signature(from_public_key, message, sol.get_async_response().data)
 
 
 # ── Full instruction display ──────────────────────────────────────────────────
