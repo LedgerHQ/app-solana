@@ -96,8 +96,12 @@ ENABLE_DYNAMIC_ALLOC = 1
 ########################################
 #        SDK Stack protection          #
 ########################################
-# Undo STACK_PROTECTOR pending investigations
-# ENABLE_STACK_PROTECTOR=1
+ENABLE_STACK_PROTECTOR = 1
+
+########################################
+#       Link time optimization         #
+########################################
+ENABLE_LINK_TIME_OPTIMIZATION = 1
 # --8<-- [end:variables]
 
 ########################################
