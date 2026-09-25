@@ -93,6 +93,9 @@ int copy_and_decode_pubkey(const buffer_t in_encoded_address,
                            char *out_encoded_address,
                            uint8_t *decoded_address);
 
+// Returns true when the application version is higher than the given version
+bool is_expired(uint8_t major, uint8_t minor, uint16_t patch);
+
 void debug_print_u64(const char *prefix, uint64_t u64);
 
 #define HAS_MASK(value, mask) (((value) & (mask)) == (mask))

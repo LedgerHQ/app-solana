@@ -9,6 +9,7 @@
 #include "cs_transaction.h"
 #include "cs_trusted_name_cache.h"
 #include "tlv_use_case_trusted_name.h"
+#include "utils.h"
 
 #include "sol/printer.h"
 #include "sol/pubkey.h"
@@ -20,34 +21,6 @@
 // Serialization version the clear-signing spec mandates for TRUSTED_NAME. The SDK use case
 // accepts every version it knows, so the one this app reads is pinned here.
 #define TRUSTED_NAME_STRUCT_VERSION 2
-
-// Returns true when the application version is higher than NOT_VALID_AFTER
-static bool is_trusted_name_expired(const tlv_trusted_name_out_t *tlv_output) {
-    bool expired = false;
-    if (!tlv_output->not_valid_after_received) {
-        PRINTF("Trusted name has no expiry\n");
-    } else {
-        PRINTF("Trusted name not valid after %u.%u.%u, application is %u.%u.%u\n",
-               tlv_output->not_valid_after.major,
-               tlv_output->not_valid_after.minor,
-               tlv_output->not_valid_after.patch,
-               MAJOR_VERSION,
-               MINOR_VERSION,
-               PATCH_VERSION);
-        if (tlv_output->not_valid_after.major != MAJOR_VERSION) {
-            PRINTF("Expiry decided by major version\n");
-            expired = tlv_output->not_valid_after.major < MAJOR_VERSION;
-        } else if (tlv_output->not_valid_after.minor != MINOR_VERSION) {
-            PRINTF("Expiry decided by minor version\n");
-            expired = tlv_output->not_valid_after.minor < MINOR_VERSION;
-        } else {
-            PRINTF("Expiry decided by patch version\n");
-            expired = tlv_output->not_valid_after.patch < PATCH_VERSION;
-        }
-    }
-    PRINTF("expired=%d\n", expired);
-    return expired;
-}
 
 static int handle_provide_trusted_name_internal(void) {
     tlv_trusted_name_out_t tlv_output = {0};
@@ -67,7 +40,11 @@ static int handle_provide_trusted_name_internal(void) {
         return -1;
     }
 
-    if (is_trusted_name_expired(&tlv_output)) {
+    if (!tlv_output.not_valid_after_received) {
+        PRINTF("Trusted name has no expiry\n");
+    } else if (is_expired(tlv_output.not_valid_after.major,
+                          tlv_output.not_valid_after.minor,
+                          tlv_output.not_valid_after.patch)) {
         PRINTF("Error: expired trusted name\n");
         return -1;
     }

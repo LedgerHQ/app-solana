@@ -415,7 +415,8 @@ class SolanaClient:
                              trusted_name: bytes,
                              address: bytes,
                              chain_id: int,
-                             challenge: Optional[int] = None):
+                             challenge: Optional[int] = None,
+                             not_valid_after: Optional[Tuple[int, int, int]] = None):
         payload = format_tlv(TrustedNameTag.STRUCTURE_TYPE, STRUCTURE_TYPE.TRUSTED_NAME)
         payload += format_tlv(TrustedNameTag.VERSION, 2)
         payload += format_tlv(TrustedNameTag.TRUSTED_NAME_TYPE, 0x06)
@@ -424,6 +425,8 @@ class SolanaClient:
         payload += format_tlv(TrustedNameTag.CHAIN_ID, chain_id)
         payload += format_tlv(TrustedNameTag.ADDRESS, address)
         payload += format_tlv(TrustedNameTag.TRUSTED_NAME_SOURCE_CONTRACT, source_contract)
+        if not_valid_after is not None:
+            payload += format_tlv(TrustedNameTag.NOT_VALID_AFTER, struct.pack(">BBH", *not_valid_after))
         if challenge is not None:
             payload += format_tlv(TrustedNameTag.CHALLENGE, challenge)
         payload += format_tlv(TrustedNameTag.SIGNER_KEY_ID, 0)  # test key

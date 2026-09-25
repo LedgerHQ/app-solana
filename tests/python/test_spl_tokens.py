@@ -85,6 +85,35 @@ class TestTrustedName:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
 
+    @pytest.mark.parametrize("minor_offset, expired", [(-1, True), (0, False)])
+    def test_solana_trusted_name_not_valid_after(self, sol, minor_offset, expired):
+        """A trusted info is refused once the application version is higher than NOT_VALID_AFTER."""
+        major, minor, patch = sol.get_app_configuration()[2:5]
+        not_valid_after = (major, minor + minor_offset, patch)
+        destination_ata = str(get_associated_token_address(
+            Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
+            Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
+        ))
+        challenge = sol.get_challenge()
+
+        if expired:
+            with pytest.raises(ExceptionRAPDU) as e:
+                sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
+                                         destination_ata.encode('utf-8'),
+                                         SOL.FOREIGN_ADDRESS_STR.encode('utf-8'),
+                                         101,
+                                         challenge=challenge,
+                                         not_valid_after=not_valid_after)
+            assert e.value.status == ErrorType.INVALID_TRUSTED_INFO
+        else:
+            sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
+                                     destination_ata.encode('utf-8'),
+                                     SOL.FOREIGN_ADDRESS_STR.encode('utf-8'),
+                                     101,
+                                     challenge=challenge,
+                                     not_valid_after=not_valid_after)
+
+
     def test_solana_trusted_name_undisplayable_decimals(self, sol):
         # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)

@@ -207,3 +207,26 @@ void debug_print_u64(const char *prefix, uint64_t u64) {
     UNUSED(u64);
 #endif
 }
+
+bool is_expired(uint8_t major, uint8_t minor, uint16_t patch) {
+    bool expired = false;
+    PRINTF("Not valid after %u.%u.%u, application is %u.%u.%u\n",
+           major,
+           minor,
+           patch,
+           MAJOR_VERSION,
+           MINOR_VERSION,
+           PATCH_VERSION);
+    if (major != MAJOR_VERSION) {
+        PRINTF("Expiry decided by major version\n");
+        expired = major < MAJOR_VERSION;
+    } else if (minor != MINOR_VERSION) {
+        PRINTF("Expiry decided by minor version\n");
+        expired = minor < MINOR_VERSION;
+    } else {
+        PRINTF("Expiry decided by patch version\n");
+        expired = patch < PATCH_VERSION;
+    }
+    PRINTF("expired=%d\n", expired);
+    return expired;
+}

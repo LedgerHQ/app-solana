@@ -48,6 +48,15 @@ static int handle_provide_trusted_info_internal(void) {
         return -1;
     }
 
+    if (!tlv_output.not_valid_after_received) {
+        PRINTF("Trusted info has no expiry\n");
+    } else if (is_expired(tlv_output.not_valid_after.major,
+                          tlv_output.not_valid_after.minor,
+                          tlv_output.not_valid_after.patch)) {
+        PRINTF("Error: expired trusted info\n");
+        return -1;
+    }
+
     // Check solana specific required tags
     if (!tlv_output.source_contract_received || !tlv_output.challenge_received) {
         PRINTF("Error: missing Solana required fields\n");
