@@ -2273,6 +2273,65 @@ static void test_reset_before_the_junction_admits(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// An instruction drains an account whole, hands a stated amount on, and declares the drained
+// account empty afterwards. That reset holds once the drain has read the balance, so it
+// cannot bound what was read, and the withdrawal must not show 100 leaving that account.
+static void test_own_reset_does_not_vouch_for_its_own_drain(void) {
+    printf("  test_own_reset_does_not_vouch_for_its_own_drain\n");
+    mock_mem_reset();
+
+    test_item_t sweep;
+    test_item_t withdraw;
+    item_init(&sweep);
+    item_init(&withdraw);
+
+    item_add_balance_port(&sweep, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE);
+    item_add_port(&sweep, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_reset(&sweep, ACCT_SOURCE, NULL);
+
+    item_add_port(&withdraw, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&withdraw, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[2] = {sweep.result, withdraw.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == true);
+    assert(items[0].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[0].resolved_ports[0].is_symbolic == true);
+    assert(items[1].resolved_ports[0].account == ACCT_JUNCTION);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The upstream participant declares the junction reset, and the downstream one drains the
+// junction whole. The reset holds before the drain reads the junction, so it vouches for it.
+static void test_upstream_reset_vouches_for_downstream_drain(void) {
+    printf("  test_upstream_reset_vouches_for_downstream_drain\n");
+    mock_mem_reset();
+
+    test_item_t fill;
+    test_item_t drain;
+    item_init(&fill);
+    item_init(&drain);
+
+    item_add_port(&fill, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&fill, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_reset(&fill, ACCT_JUNCTION, NULL);
+    item_set_last_reset_scope(&fill, PROGRAM_OTHER, NULL, 0);
+
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_identity(&drain, PROGRAM_OTHER, DRAIN_DATA, sizeof(DRAIN_DATA));
+
+    cs_instruction_result_t items[2] = {fill.result, drain.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == false);
+    assert(items[0].resolved_ports[1].account == ACCT_DEST);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // ---- Unbounded symbolic fill ------------------------------------------------
 
 // An upstream instruction fills the junction by an amount nobody states, and a downstream
@@ -4776,6 +4835,8 @@ int main(void) {
     test_declined_junction_stops_the_scan();
     test_reset_after_the_junction_refused();
     test_reset_before_the_junction_admits();
+    test_own_reset_does_not_vouch_for_its_own_drain();
+    test_upstream_reset_vouches_for_downstream_drain();
     test_unbounded_symbolic_fill_refused();
     test_unbounded_symbolic_fill_vouched_far_side_collapses();
     test_numeric_far_side_collapses();

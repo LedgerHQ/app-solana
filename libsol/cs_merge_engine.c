@@ -40,8 +40,8 @@ typedef struct value_domain_s {
 typedef struct safe_account_s {
     value_domain_t domain;
     // Instruction that declared the reset, or ATTESTED_DECLARER_INDEX. The guard needs it
-    // twice: to check the reset precedes the junction, and to exempt that instruction's own
-    // write of the account.
+    // to place the reset in time against the legs it vouches for, and to exempt that
+    // instruction's own write of the account.
     size_t declarer_index;
     // Restricts which instruction may rely on the reset. NULL admits any of them.
     const cs_reset_scope_t *scope;
@@ -56,6 +56,9 @@ typedef struct guarded_account_s {
     value_domain_t domain;
     bool survivor_owns_leg;
     bool consumed_owns_leg;
+    // Set when that instruction's leg on the domain is an input, which reads the balance.
+    bool survivor_reads_balance;
+    bool consumed_reads_balance;
 } guarded_account_t;
 
 // The scratch one guard call fills, carrying the room it was allocated with. The two
@@ -1337,11 +1340,13 @@ static bool reset_scope_admits(const cs_reset_scope_t *scope,
     return false;
 }
 
-// Whether one reset declaration vouches for this account, towards this consumer, at a
-// junction starting on `junction_index`.
+// Whether one reset declaration vouches for this account, towards the instruction at
+// `leg_owner_index` resting a leg on it, at a junction starting on `junction_index`.
 static bool safe_account_entry_covers(const safe_account_t *entry,
                                       const value_domain_t *domain,
-                                      const cs_instruction_result_t *consumer,
+                                      const cs_instruction_result_t *leg_owner,
+                                      size_t leg_owner_index,
+                                      bool owner_reads_balance,
                                       size_t junction_index) {
     if (!value_domains_match(&entry->domain, domain)) {
         return false;
@@ -1357,7 +1362,19 @@ static bool safe_account_entry_covers(const safe_account_t *entry,
                (int) junction_index);
         return false;
     }
-    return reset_scope_admits(entry->scope, consumer);
+    // A reset lands after its declarer's own legs, so it says nothing about the balance
+    // its declarer reads.
+    if (owner_reads_balance && entry->declarer_index != ATTESTED_DECLARER_INDEX &&
+        entry->declarer_index >= leg_owner_index) {
+        PRINTF("safe_account_entry_covers: reset declared at %d does not precede the read at %d\n",
+               (int) entry->declarer_index,
+               (int) leg_owner_index);
+        return false;
+    }
+    PRINTF("safe_account_entry_covers: reset declared at %d is in time for leg owner %d\n",
+           (int) entry->declarer_index,
+           (int) leg_owner_index);
+    return reset_scope_admits(entry->scope, leg_owner);
 }
 
 // Whether anything in the transaction vouches for this account towards one instruction
@@ -1365,12 +1382,16 @@ static bool safe_account_entry_covers(const safe_account_t *entry,
 static bool safe_account_admits(const merge_scratch_t *scratch,
                                 const value_domain_t *domain,
                                 const cs_instruction_result_t *leg_owner,
+                                size_t leg_owner_index,
+                                bool owner_reads_balance,
                                 size_t junction_index) {
     // The declarations are alternatives, so one that covers the junction is enough.
     for (size_t s = 0; s < scratch->safe_account_count; s++) {
         if (safe_account_entry_covers(&scratch->safe_accounts[s],
                                       domain,
                                       leg_owner,
+                                      leg_owner_index,
+                                      owner_reads_balance,
                                       junction_index)) {
             return true;
         }
@@ -1382,21 +1403,30 @@ static bool safe_account_admits(const merge_scratch_t *scratch,
 // Whether every instruction resting a symbolic leg on this account is vouched for.
 static bool guarded_account_is_vouched(const merge_scratch_t *scratch,
                                        const guarded_account_t *guarded,
-                                       const cs_instruction_result_t *survivor,
-                                       const cs_instruction_result_t *consumed,
+                                       const cs_instruction_result_t *walked_instructions,
+                                       size_t survivor_index,
+                                       size_t consumed_index,
                                        size_t junction_index) {
     // A reset scoped to one program vouches for that program only, and any other program
     // still sees the account's full balance. Whichever instruction survives keeps its
     // whole-balance leg on the review, so a scope admitting one side and not the other
     // vouches for nothing the user is shown.
     bool vouched = true;
-    if (guarded->survivor_owns_leg &&
-        !safe_account_admits(scratch, &guarded->domain, survivor, junction_index)) {
+    if (guarded->survivor_owns_leg && !safe_account_admits(scratch,
+                                                           &guarded->domain,
+                                                           &walked_instructions[survivor_index],
+                                                           survivor_index,
+                                                           guarded->survivor_reads_balance,
+                                                           junction_index)) {
         PRINTF("guarded_account_is_vouched: no reset admits the surviving leg\n");
         vouched = false;
     }
-    if (guarded->consumed_owns_leg &&
-        !safe_account_admits(scratch, &guarded->domain, consumed, junction_index)) {
+    if (guarded->consumed_owns_leg && !safe_account_admits(scratch,
+                                                           &guarded->domain,
+                                                           &walked_instructions[consumed_index],
+                                                           consumed_index,
+                                                           guarded->consumed_reads_balance,
+                                                           junction_index)) {
         PRINTF("guarded_account_is_vouched: no reset admits the consumed leg\n");
         vouched = false;
     }
@@ -1406,18 +1436,30 @@ static bool guarded_account_is_vouched(const merge_scratch_t *scratch,
 // Whether one reset declaration vouches for either of the legs resting on this account.
 static bool entry_covers_a_leg_owner(const safe_account_t *entry,
                                      const guarded_account_t *guarded,
-                                     const cs_instruction_result_t *survivor,
-                                     const cs_instruction_result_t *consumed,
+                                     const cs_instruction_result_t *walked_instructions,
+                                     size_t survivor_index,
+                                     size_t consumed_index,
                                      size_t junction_index) {
     bool covers = false;
     if (guarded->survivor_owns_leg &&
-        safe_account_entry_covers(entry, &guarded->domain, survivor, junction_index)) {
+        safe_account_entry_covers(entry,
+                                  &guarded->domain,
+                                  &walked_instructions[survivor_index],
+                                  survivor_index,
+                                  guarded->survivor_reads_balance,
+                                  junction_index)) {
         covers = true;
     }
     if (guarded->consumed_owns_leg &&
-        safe_account_entry_covers(entry, &guarded->domain, consumed, junction_index)) {
+        safe_account_entry_covers(entry,
+                                  &guarded->domain,
+                                  &walked_instructions[consumed_index],
+                                  consumed_index,
+                                  guarded->consumed_reads_balance,
+                                  junction_index)) {
         covers = true;
     }
+    PRINTF("entry_covers_a_leg_owner: covers=%d\n", covers);
     return covers;
 }
 
@@ -1426,8 +1468,9 @@ static bool entry_covers_a_leg_owner(const safe_account_t *entry,
 // so counting it as a depositor would leave every create-then-use pair uncollapsible.
 static bool declares_admitting_reset(const merge_scratch_t *scratch,
                                      const guarded_account_t *guarded,
-                                     const cs_instruction_result_t *survivor,
-                                     const cs_instruction_result_t *consumed,
+                                     const cs_instruction_result_t *walked_instructions,
+                                     size_t survivor_index,
+                                     size_t consumed_index,
                                      size_t junction_index,
                                      size_t instruction_index) {
     // Reusing the same predicate as the vouching check keeps the two in step: a reset too
@@ -1437,8 +1480,9 @@ static bool declares_admitting_reset(const merge_scratch_t *scratch,
         if (scratch->safe_accounts[s].declarer_index == instruction_index &&
             entry_covers_a_leg_owner(&scratch->safe_accounts[s],
                                      guarded,
-                                     survivor,
-                                     consumed,
+                                     walked_instructions,
+                                     survivor_index,
+                                     consumed_index,
                                      junction_index)) {
             PRINTF("declares_admitting_reset: instruction %d is the reset declarer\n",
                    (int) instruction_index);
@@ -1489,6 +1533,7 @@ static bool instruction_may_deposit(const cs_instruction_result_t *item, const u
 static int record_symbolic_leg(const guarded_account_list_t *guarded,
                                size_t *guarded_count,
                                const cs_resolved_port_t *port,
+                               uint8_t direction,
                                bool owned_by_survivor) {
     // A leg the device cannot place in a domain is one nothing can vouch for, so it is
     // listed with an unresolved account and the guard refuses over it.
@@ -1514,49 +1559,71 @@ static int record_symbolic_leg(const guarded_account_list_t *guarded,
         memcpy(&guarded->entries[slot].domain, &domain, sizeof(domain));
         guarded->entries[slot].survivor_owns_leg = false;
         guarded->entries[slot].consumed_owns_leg = false;
+        guarded->entries[slot].survivor_reads_balance = false;
+        guarded->entries[slot].consumed_reads_balance = false;
         (*guarded_count)++;
         PRINTF("record_symbolic_leg: %d domains listed\n", (int) *guarded_count);
     }
+    PRINTF("record_symbolic_leg: leg direction=%d\n", direction);
     if (owned_by_survivor) {
         PRINTF("record_symbolic_leg: the survivor owns the leg on domain %d\n", (int) slot);
         guarded->entries[slot].survivor_owns_leg = true;
+        if (direction == CS_PORT_DIRECTION_INPUT) {
+            guarded->entries[slot].survivor_reads_balance = true;
+        }
     } else {
         PRINTF("record_symbolic_leg: the consumed side owns the leg on domain %d\n", (int) slot);
         guarded->entries[slot].consumed_owns_leg = true;
+        if (direction == CS_PORT_DIRECTION_INPUT) {
+            guarded->entries[slot].consumed_reads_balance = true;
+        }
     }
     return 0;
 }
 
-// Which leg has to be vouched for before the survivor may adopt one symbolic far leg of a
-// downstream consumed instruction. Returns NULL when nothing further is needed.
-static const cs_resolved_port_t *downstream_far_leg_bound(const cs_instruction_result_t *consumed,
-                                                          const cs_resolved_port_t *far_leg,
-                                                          size_t leg) {
-    const cs_resolved_port_t *bound = NULL;
+// Record the leg that has to be vouched for before the survivor may adopt one symbolic far
+// leg of a downstream consumed instruction, if any.
+// Returns 0, -1 when the leg cannot be listed.
+static int record_downstream_far_leg_bound(const cs_instruction_result_t *consumed,
+                                           const cs_resolved_port_t *far_leg,
+                                           size_t leg,
+                                           const guarded_account_list_t *guarded,
+                                           size_t *guarded_count) {
+    int rc = 0;
     // Legs pair by position, the same pairing the rewrite reads them with, so this leg's
     // junction side is the junction-facing port at the same index.
     size_t junction_index = nth_directional_port_index(consumed, CS_PORT_DIRECTION_INPUT, leg);
     if (junction_index == SIZE_MAX) {
         // Nothing the device can name feeds this leg, so it is unbounded in its own right
         // rather than assumed harmless.
-        PRINTF("downstream_far_leg_bound: leg %d faces no junction leg\n", (int) leg);
-        bound = far_leg;
+        PRINTF("record_downstream_far_leg_bound: leg %d faces no junction leg\n", (int) leg);
+        rc = record_symbolic_leg(guarded,
+                                 guarded_count,
+                                 far_leg,
+                                 CS_PORT_DIRECTION_OUTPUT,
+                                 false);
     } else if (consumed->resolved_ports[junction_index].is_symbolic) {
         // A symbolic junction leg is collected as a leg in its own right, so asking for it
         // to be vouched for twice would add nothing.
-        PRINTF("downstream_far_leg_bound: leg %d is fed by a junction leg already listed\n",
+        PRINTF("record_downstream_far_leg_bound: leg %d is fed by a junction leg already listed\n",
                (int) leg);
     } else {
         // The junction leg names a number, which settles the junction and says nothing
         // about what leaves on this side: the two legs of one instruction are not required
         // to balance. What bounds this leg is the junction holding only what the chain put
         // there, so handing all of it on moves exactly that much.
-        PRINTF("downstream_far_leg_bound: leg %d needs its junction port %d vouched for\n",
+        PRINTF("record_downstream_far_leg_bound: leg %d needs its junction port %d vouched for\n",
                (int) leg,
                (int) junction_index);
-        bound = &consumed->resolved_ports[junction_index];
+        // The consumed instruction reads that junction balance, so a reset scope has to
+        // admit it.
+        rc = record_symbolic_leg(guarded,
+                                 guarded_count,
+                                 &consumed->resolved_ports[junction_index],
+                                 CS_PORT_DIRECTION_INPUT,
+                                 false);
     }
-    return bound;
+    return rc;
 }
 
 // List the accounts a collapse would take on trust for the legs it propagates onto the
@@ -1591,12 +1658,11 @@ static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *
                     "collect_unbounded_propagated_accounts: far leg %d hands on a whole "
                     "balance\n",
                     (int) leg);
-                const cs_resolved_port_t *bound = downstream_far_leg_bound(consumed, far_leg, leg);
-                if (bound != NULL) {
-                    // The consumed instruction is the one reading that balance, so it is
-                    // the party a reset scope has to admit.
-                    rc = record_symbolic_leg(guarded, guarded_count, bound, false);
-                }
+                rc = record_downstream_far_leg_bound(consumed,
+                                                     far_leg,
+                                                     leg,
+                                                     guarded,
+                                                     guarded_count);
             }
         }
     } else {
@@ -1617,6 +1683,7 @@ static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *
                 rc = record_symbolic_leg(guarded,
                                          guarded_count,
                                          &consumed->resolved_ports[p],
+                                         CS_PORT_DIRECTION_INPUT,
                                          false);
             }
         }
@@ -1651,14 +1718,22 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
         if (survivor->template->ports[p].direction == survivor_direction &&
             cs_port_is_active(&survivor->resolved_ports[p]) &&
             survivor->resolved_ports[p].is_symbolic) {
-            rc = record_symbolic_leg(guarded, out_count, &survivor->resolved_ports[p], true);
+            rc = record_symbolic_leg(guarded,
+                                     out_count,
+                                     &survivor->resolved_ports[p],
+                                     survivor_direction,
+                                     true);
         }
     }
     for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
         if (consumed->template->ports[p].direction == consumed_direction &&
             cs_port_is_active(&consumed->resolved_ports[p]) &&
             consumed->resolved_ports[p].is_symbolic) {
-            rc = record_symbolic_leg(guarded, out_count, &consumed->resolved_ports[p], false);
+            rc = record_symbolic_leg(guarded,
+                                     out_count,
+                                     &consumed->resolved_ports[p],
+                                     consumed_direction,
+                                     false);
         }
     }
     // Then the far side the collapse propagates onto the survivor, which faces no junction
@@ -1742,8 +1817,9 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
         }
         if (!guarded_account_is_vouched(scratch,
                                         &guarded_accounts->entries[a],
-                                        &walked_instructions[survivor_index],
-                                        &walked_instructions[consumed_index],
+                                        walked_instructions,
+                                        survivor_index,
+                                        consumed_index,
                                         junction_index)) {
             PRINTF("symbolic_junction_guard: account %d is not vouched for\n", (int) a);
             return false;
@@ -1764,8 +1840,9 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
             }
             if (declares_admitting_reset(scratch,
                                          &guarded_accounts->entries[a],
-                                         &walked_instructions[survivor_index],
-                                         &walked_instructions[consumed_index],
+                                         walked_instructions,
+                                         survivor_index,
+                                         consumed_index,
                                          junction_index,
                                          i)) {
                 continue;
