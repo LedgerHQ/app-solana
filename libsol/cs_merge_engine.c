@@ -378,10 +378,11 @@ const uint8_t *cs_account_field_displayed_account(const cs_instruction_result_t 
             PRINTF("cs_account_field_displayed_account: field %u shows its own account\n",
                    (unsigned) field_index);
         } else {
-            PRINTF("cs_account_field_displayed_account: field %u resolves to no account, "
-                   "value_size=%u\n",
-                   (unsigned) field_index,
-                   (unsigned) item->resolved[field_index].values[0].value_size);
+            PRINTF(
+                "cs_account_field_displayed_account: field %u resolves to no account, "
+                "value_size=%u\n",
+                (unsigned) field_index,
+                (unsigned) item->resolved[field_index].values[0].value_size);
         }
     }
     return account;
@@ -1597,11 +1598,7 @@ static int record_downstream_far_leg_bound(const cs_instruction_result_t *consum
         // Nothing the device can name feeds this leg, so it is unbounded in its own right
         // rather than assumed harmless.
         PRINTF("record_downstream_far_leg_bound: leg %d faces no junction leg\n", (int) leg);
-        rc = record_symbolic_leg(guarded,
-                                 guarded_count,
-                                 far_leg,
-                                 CS_PORT_DIRECTION_OUTPUT,
-                                 false);
+        rc = record_symbolic_leg(guarded, guarded_count, far_leg, CS_PORT_DIRECTION_OUTPUT, false);
     } else if (consumed->resolved_ports[junction_index].is_symbolic) {
         // A symbolic junction leg is collected as a leg in its own right, so asking for it
         // to be vouched for twice would add nothing.
@@ -2731,7 +2728,9 @@ static bool reset_effect_covered_somewhere(size_t current_index,
         PRINTF("reset_effect_covered_somewhere: reset has no domain, nothing consumes it\n");
         return false;
     }
-    bool is_scoped = walked_instructions[current_index].template->account_resets[reset_index].has_scope;
+    bool is_scoped = walked_instructions[current_index]
+                         .template->account_resets[reset_index]
+                         .has_scope;
     PRINTF("reset_effect_covered_somewhere: is_scoped=%d\n", is_scoped);
     for (size_t j = 0; j < count; j++) {
         if (!is_covering_survivor(survivors, walked_instructions, j, current_index) ||

@@ -1495,8 +1495,7 @@ static int apply_port_overrides(const cs_instruction_result_t *instruction,
                                 const idl_resolved_leaf_t **leaf,
                                 const uint8_t **mint) {
     int status = 0;
-    if (instruction->template->display_fields[field_index].source ==
-        CS_VALUE_SOURCE_ACCOUNT_PATH) {
+    if (instruction->template->display_fields[field_index].source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
         status = override_account_leaf(instruction, field_index, override_leaf, leaf);
     } else if (instruction->template->display_fields[field_index].source ==
                CS_VALUE_SOURCE_ARGUMENT_PATH) {
@@ -1726,11 +1725,7 @@ static int render_field(cs_display_instruction_t *display_instruction,
     const idl_resolved_leaf_t *leaf = &instruction->resolved[field_index].values[value_index];
     const uint8_t *mint = instruction->field_mint[field_index];
     idl_resolved_leaf_t override_leaf;
-    if (apply_port_overrides(instruction,
-                             field_index,
-                             &override_leaf,
-                             &leaf,
-                             &mint) != 0) {
+    if (apply_port_overrides(instruction, field_index, &override_leaf, &leaf, &mint) != 0) {
         PRINTF("render_field: field=%u port override refused\n", (unsigned) field_index);
         return -1;
     }

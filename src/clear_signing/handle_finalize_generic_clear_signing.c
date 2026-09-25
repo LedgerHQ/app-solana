@@ -167,8 +167,9 @@ static void resolve_port_display_mints(cs_instruction_result_t *instruction_resu
             PRINTF("finalize cs: port %d names no account, no display mint\n", (int) p);
             continue;
         }
-        instruction_result->resolved_ports[p].account_display_mint =
-            resolve_field_mint(mint_map, instruction_result->resolved_ports[p].account);
+        instruction_result->resolved_ports[p].account_display_mint = resolve_field_mint(
+            mint_map,
+            instruction_result->resolved_ports[p].account);
         PRINTF("finalize cs: port %d display mint=%.*H\n",
                (int) p,
                PUBKEY_SIZE,
