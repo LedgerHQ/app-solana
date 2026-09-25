@@ -86,10 +86,12 @@ class TestTrustedName:
 
 
     @pytest.mark.parametrize("minor_offset, expired", [(-1, True), (0, False)])
-    def test_solana_trusted_name_not_valid_after(self, sol, minor_offset, expired):
+    def test_solana_trusted_name_not_valid_after(self, sol, scenario_navigator, root_pytest_dir, minor_offset, expired):
         """A trusted info is refused once the application version is higher than NOT_VALID_AFTER."""
         major, minor, patch = sol.get_app_configuration()[2:5]
         not_valid_after = (major, minor + minor_offset, patch)
+        sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
             Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
@@ -112,6 +114,23 @@ class TestTrustedName:
                                      101,
                                      challenge=challenge,
                                      not_valid_after=not_valid_after)
+
+            transfer_instruction = transfer_checked(
+                TransferCheckedParams(
+                    program_id=TOKEN_PROGRAM_ID,
+                    source=sender_ata,
+                    mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
+                    dest=Pubkey.from_string(destination_ata),
+                    owner=sender_public_key,
+                    amount=1,
+                    decimals=6
+                )
+            )
+            message_data = sol.craft_tx([transfer_instruction], sender_public_key)
+            with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+                scenario_navigator.review_approve(path=root_pytest_dir)
+            signature: bytes = sol.get_async_response().data
+            verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
 
     def test_solana_trusted_name_undisplayable_decimals(self, sol):
