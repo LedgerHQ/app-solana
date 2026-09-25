@@ -525,7 +525,13 @@ static int print_float_generic(uint64_t bits,
     int e2;
     if (exp_field == 0) {
         if (frac == 0) {
-            return write_literal("0", out, out_length);
+            if (negative) {
+                PRINTF("print_float: negative zero\n");
+                return write_literal("-0", out, out_length);
+            } else {
+                PRINTF("print_float: positive zero\n");
+                return write_literal("0", out, out_length);
+            }
         }
         // Subnormal: no implicit leading bit.
         mantissa = frac;

@@ -77,14 +77,13 @@ static void test_specials(void) {
     printf("  test_specials\n");
     char out[80];
 
-    // +0 and -0 both render as "0".
     uint8_t pos_zero[8] = {0};
     assert(print_f64(pos_zero, out, sizeof(out)) == 0);
     assert_string_equal(out, "0");
 
     uint8_t neg_zero[8] = {0, 0, 0, 0, 0, 0, 0, 0x80};
     assert(print_f64(neg_zero, out, sizeof(out)) == 0);
-    assert_string_equal(out, "0");
+    assert_string_equal(out, "-0");
 
     // +Inf: exp all ones, frac zero.
     uint8_t pos_inf[8] = {0, 0, 0, 0, 0, 0, 0xF0, 0x7F};
@@ -101,6 +100,12 @@ static void test_specials(void) {
     assert_string_equal(out, "NaN");
 
     // f32 specials.
+    uint8_t f32_pos_zero[4] = {0, 0, 0, 0};
+    assert(print_f32(f32_pos_zero, out, sizeof(out)) == 0);
+    assert_string_equal(out, "0");
+    uint8_t f32_neg_zero[4] = {0, 0, 0, 0x80};
+    assert(print_f32(f32_neg_zero, out, sizeof(out)) == 0);
+    assert_string_equal(out, "-0");
     uint8_t f32_inf[4] = {0, 0, 0x80, 0x7F};
     assert(print_f32(f32_inf, out, sizeof(out)) == 0);
     assert_string_equal(out, "Infinity");
