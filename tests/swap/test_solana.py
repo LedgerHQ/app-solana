@@ -351,7 +351,7 @@ class TestsSolana:
 class SolanaPriorityFeesTests(GenericSolanaTests):
     def perform_final_tx(self, destination, send_amount, fees, memo):
         decoded_destination = SOLANA_ADDRESS_DECODER[destination]
-        # max_fee = FEE_LAMPORTS_PER_SIGNATURE * signatures + (unit_price * unit_limit) / MICRO_LAMPORT_MULTIPLIER
+        # max_fee = FEE_LAMPORTS_PER_SIGNATURE * signatures + ceil(unit_price * unit_limit / MICRO_LAMPORT_MULTIPLIER)
         # Message header hardcodes num_required_signatures = 2, so base fee = 10000
         # With unit_limit = MICRO_LAMPORT_MULTIPLIER, max_fee = 10000 + unit_price
         unit_limit = 1_000_000

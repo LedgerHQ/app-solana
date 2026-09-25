@@ -50,13 +50,14 @@ static int parse_loaded_accounts_data_size_limit(
 
 int calculate_max_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_fee) {
     uint64_t compute_fee = 0;
-    uint64_t base_fee = (uint64_t) FEE_LAMPORTS_PER_SIGNATURE * info->signatures_count;
-    PRINTF("Base fee from signatures: %llu\n", base_fee);
 
     if (info == NULL || max_fee == NULL) {
         PRINTF("calculate_max_fee invalid argument\n");
         return -1;
     }
+
+    uint64_t base_fee = (uint64_t) FEE_LAMPORTS_PER_SIGNATURE * info->signatures_count;
+    PRINTF("Base fee from signatures: %llu\n", base_fee);
 
     if (info->change_unit_price != NULL) {
         uint64_t max_compute = 0;
@@ -70,7 +71,14 @@ int calculate_max_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_fee) {
             PRINTF("Overflow in compute fee calculation, rejecting\n");
             return -1;
         }
-        compute_fee = (info->change_unit_price->units * max_compute) / MICRO_LAMPORT_MULTIPLIER;
+        uint64_t micro_lamport_fee = info->change_unit_price->units * max_compute;
+        PRINTF("micro_lamport_fee=%llu\n", micro_lamport_fee);
+        compute_fee = micro_lamport_fee / MICRO_LAMPORT_MULTIPLIER;
+        // the runtime charges a partial lamport as a full lamport
+        if (micro_lamport_fee % MICRO_LAMPORT_MULTIPLIER != 0) {
+            PRINTF("Compute fee rounded up to the next lamport\n");
+            compute_fee++;
+        }
         PRINTF("Fees from ComputeBudget: %llu\n", compute_fee);
     }
 

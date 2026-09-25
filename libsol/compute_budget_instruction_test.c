@@ -179,8 +179,27 @@ void test_calculate_max_fee_no_overflow_unit_compute() {
     };
     uint64_t fee = 0;
     assert(calculate_max_fee(&info, &fee) == 0);
-    // UINT64_MAX / 1000000 + 5000
-    assert(fee == UINT64_C(18446744073709551615) / 1000000 + 5000);
+    // UINT64_MAX / 1000000 rounded up + 5000
+    assert(fee == UINT64_C(18446744073709551615) / 1000000 + 1 + 5000);
+}
+
+// Compute fee rounds a partial lamport up and stays exact on a multiple of 10^6
+void test_calculate_max_fee_rounds_up() {
+    const uint64_t prices[] = {4, 5, 6};
+    const uint64_t expected_fees[] = {5001, 5001, 5002};
+    for (size_t i = 0; i < ARRAY_LEN(prices); i++) {
+        ComputeBudgetChangeUnitPriceInfo price = {.units = prices[i]};
+        ComputeBudgetChangeUnitLimitInfo limit = {.units = 200000};
+        ComputeBudgetFeeInfo info = {
+            .change_unit_price = &price,
+            .change_unit_limit = &limit,
+            .instructions_count = 1,
+            .signatures_count = 1,
+        };
+        uint64_t fee = 0;
+        assert(calculate_max_fee(&info, &fee) == 0);
+        assert(fee == expected_fees[i]);
+    }
 }
 
 // Boundary: max_compute=0 should yield base fee only
@@ -266,6 +285,7 @@ int main() {
     test_calculate_max_fee_overflow_rejects();
     test_calculate_max_fee_overflow_large_price_rejects();
     test_calculate_max_fee_no_overflow_unit_compute();
+    test_calculate_max_fee_rounds_up();
     test_calculate_max_fee_zero_compute();
     test_format_max_fee_price_and_limit();
     test_format_max_fee_price_default_limit();
