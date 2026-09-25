@@ -74,7 +74,7 @@ ifeq ($(COVERAGE),1)
 	CFLAGS += --coverage
 endif
 
-debug_CFLAGS = -g
+debug_CFLAGS = -g -fsanitize=undefined -fno-sanitize-recover=undefined
 release_CFLAGS = -O2
 
 libsol_source_files = $(filter-out %_test.c,$(shell find . -name "*.c"))
