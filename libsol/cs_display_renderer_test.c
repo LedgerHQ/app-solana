@@ -2562,6 +2562,32 @@ static void test_override_account_no_match(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// An ACCOUNT_PATH field with no port on its slot and no 32-byte value shows no account, so the
+// review is refused.
+static void test_override_account_field_without_account_refused(void) {
+    printf("  test_override_account_field_without_account_refused\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "To";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    allow_all_names(&template.display_fields[0]);
+    template.display_field_count = 1;
+
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_PUBKEY_32, NULL, 0);
+    instr.resolved_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == -1);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
 // A port whose amount is sourced from the same ARGUMENT_PATH as the field
 // substitutes the displayed amount with the port's (post-merge) value.
 static void test_override_amount_argument_path(void) {
@@ -3763,6 +3789,7 @@ int main(void) {
     test_render_raw_f64();
     test_override_account_address();
     test_override_account_no_match();
+    test_override_account_field_without_account_refused();
     test_override_amount_argument_path();
     test_override_token_mint();
     test_override_identity_when_value_matches();

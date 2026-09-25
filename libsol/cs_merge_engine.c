@@ -312,6 +312,78 @@ const uint8_t *cs_port_stated_mint(const cs_resolved_port_t *port) {
     return mint;
 }
 
+const cs_resolved_port_t *cs_find_port_by_account_index(const cs_instruction_result_t *item,
+                                                        uint8_t account_index) {
+    const cs_resolved_port_t *match = NULL;
+    bool match_is_output = false;
+    for (size_t p = 0; p < item->resolved_port_count; p++) {
+        if (!cs_port_is_active(&item->resolved_ports[p]) || !item->resolved_ports[p].resolved ||
+            item->resolved_ports[p].account_index != account_index) {
+            continue;
+        }
+        bool is_output = (item->template->ports[p].direction == CS_PORT_DIRECTION_OUTPUT);
+        if (match == NULL || is_output || !match_is_output) {
+            match = &item->resolved_ports[p];
+            match_is_output = is_output;
+        }
+    }
+    if (match != NULL) {
+        PRINTF("cs_find_port_by_account_index: slot %u matched, is_output=%d\n",
+               (unsigned) account_index,
+               match_is_output);
+    } else {
+        PRINTF("cs_find_port_by_account_index: no port on slot %u\n", (unsigned) account_index);
+    }
+    return match;
+}
+
+const uint8_t *cs_account_field_displayed_account(const cs_instruction_result_t *item,
+                                                  size_t field_index) {
+    if (field_index >= item->resolved_count) {
+        PRINTF("cs_account_field_displayed_account: field %u out of %u\n",
+               (unsigned) field_index,
+               (unsigned) item->resolved_count);
+        return NULL;
+    }
+    if (item->template->display_fields[field_index].source != CS_VALUE_SOURCE_ACCOUNT_PATH) {
+        PRINTF("cs_account_field_displayed_account: field %u source=%d is not an account\n",
+               (unsigned) field_index,
+               item->template->display_fields[field_index].source);
+        return NULL;
+    }
+    if (item->resolved[field_index].value_count > 1) {
+        PRINTF("cs_account_field_displayed_account: field %u holds %u values, not one slot\n",
+               (unsigned) field_index,
+               (unsigned) item->resolved[field_index].value_count);
+        return NULL;
+    }
+    const uint8_t *account = NULL;
+    if (item->resolved[field_index].value_count == 0) {
+        PRINTF("cs_account_field_displayed_account: field %u is unset, it is not displayed\n",
+               (unsigned) field_index);
+    } else {
+        const cs_resolved_port_t *port = cs_find_port_by_account_index(
+            item,
+            item->template->display_fields[field_index].account.index);
+        if (port != NULL) {
+            // A merge can repoint the port away from the slot, and the screen follows the port.
+            account = port->account;
+            PRINTF("cs_account_field_displayed_account: field %u shows its slot port account\n",
+                   (unsigned) field_index);
+        } else if (item->resolved[field_index].values[0].value_size == PUBKEY_SIZE) {
+            account = item->resolved[field_index].values[0].value;
+            PRINTF("cs_account_field_displayed_account: field %u shows its own account\n",
+                   (unsigned) field_index);
+        } else {
+            PRINTF("cs_account_field_displayed_account: field %u resolves to no account, "
+                   "value_size=%u\n",
+                   (unsigned) field_index,
+                   (unsigned) item->resolved[field_index].values[0].value_size);
+        }
+    }
+    return account;
+}
+
 // Whether two ports state the very same token identity. An unknown is the same as nothing,
 // since two unread tokens can be any two tokens.
 static bool ports_state_same_token(const cs_resolved_port_t *first,
@@ -2392,16 +2464,15 @@ static bool instruction_has_active_port_in_domain(const cs_instruction_result_t 
     return false;
 }
 
-// Whether the instruction shows the account on screen: a resolved ACCOUNT_PATH field carrying
-// its pubkey, which the renderer will not skip.
+// Whether an ACCOUNT_PATH field of the instruction shows the account on screen.
 static bool instruction_displays_account(const cs_instruction_result_t *item,
                                          const uint8_t *account) {
     for (size_t f = 0; f < item->resolved_count; f++) {
-        // An ACCOUNT_PATH field names one slot of the accounts array, so it holds one value.
-        if (item->template->display_fields[f].source == CS_VALUE_SOURCE_ACCOUNT_PATH &&
-            item->resolved[f].value_count == 1 &&
-            item->resolved[f].values[0].value_size == PUBKEY_SIZE &&
-            memcmp(item->resolved[f].values[0].value, account, PUBKEY_SIZE) == 0) {
+        if (item->template->display_fields[f].source != CS_VALUE_SOURCE_ACCOUNT_PATH) {
+            continue;
+        }
+        const uint8_t *shown_account = cs_account_field_displayed_account(item, f);
+        if (shown_account != NULL && memcmp(shown_account, account, PUBKEY_SIZE) == 0) {
             PRINTF("instruction_displays_account: field %d renders the account\n", (int) f);
             return true;
         }

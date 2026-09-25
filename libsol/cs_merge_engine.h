@@ -212,6 +212,15 @@ bool cs_port_token_is_unread(const cs_resolved_port_t *port);
 // the port states no readable token.
 const uint8_t *cs_port_stated_mint(const cs_resolved_port_t *port);
 
+// Active resolved port on an accounts-array slot, an output port before an input one. Returns
+// NULL when no port covers the slot.
+const cs_resolved_port_t *cs_find_port_by_account_index(const cs_instruction_result_t *item,
+                                                        uint8_t account_index);
+
+// Account an ACCOUNT_PATH field shows on screen. Returns NULL when the field shows no account.
+const uint8_t *cs_account_field_displayed_account(const cs_instruction_result_t *item,
+                                                  size_t field_index);
+
 // Run the merge engine over the walked instructions. Fills survivors[i] = true for each
 // instruction that should be displayed, and rewrites the junction ports of the survivors
 // with the endpoints and amounts propagated from the instructions they absorbed.

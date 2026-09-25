@@ -105,12 +105,15 @@ static void item_add_account(test_item_t *item, const uint8_t *account) {
     item->result.account_count++;
 }
 
-// Append an ACCOUNT_PATH display field resolving to a pubkey, so the instruction renders that
-// account on screen the way accountEffectsDisplayedElsewhere reads a survivor's witness.
-static void item_add_account_field(test_item_t *item, const uint8_t *account) {
+// Append an ACCOUNT_PATH display field on accounts-array slot `account_index` resolving to a
+// pubkey.
+static void item_add_account_field(test_item_t *item,
+                                   uint8_t account_index,
+                                   const uint8_t *account) {
     size_t f = item->template.display_field_count;
     assert(f < MAX_TEST_FIELDS);
     item->display_fields[f].source = CS_VALUE_SOURCE_ACCOUNT_PATH;
+    item->display_fields[f].account.index = account_index;
     item->resolved[f].values[0].kind = IDL_KIND_PUBKEY_32;
     item->resolved[f].values[0].value = account;
     item->resolved[f].values[0].value_size = 32;
@@ -3647,7 +3650,7 @@ static void test_hide_account_effects_owner_binding(void) {
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
     item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
-    item_add_account_field(&survivor, ACCT_JUNCTION);
+    item_add_account_field(&survivor, 0, ACCT_JUNCTION);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
     bool survivors[2] = {false, false};
@@ -3673,6 +3676,118 @@ static void test_hide_account_effects_owner_binding(void) {
     assert(cs_merge_engine_run(hidden_owner, 2, NULL, hidden_owner_survivors) == 0);
     assert(hidden_owner_survivors[0] == true);
     assert(hidden_owner_survivors[1] == true);
+}
+
+// A survivor's account field shows the account its slot port names after the merge, not the
+// account the field resolved to, and only the shown account covers an owner binding.
+static void test_hide_account_effects_owner_binding_after_merge(void) {
+    printf("  test_hide_account_effects_owner_binding_after_merge\n");
+    mock_mem_reset();
+
+    // The merge repoints the survivor's junction leg to ACCT_SOURCE, so ACCT_JUNCTION leaves the
+    // screen and its owner binding stays unshown.
+    test_item_t upstream;
+    test_item_t survivor;
+    test_item_t hidden;
+    item_init(&upstream);
+    item_init(&survivor);
+    item_init(&hidden);
+    item_add_port(&upstream, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&upstream, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_add_account_field(&survivor, 0, ACCT_JUNCTION);
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
+    item_set_owner_assoc(&hidden, ACCT_JUNCTION, SIGNER_OTHER);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+
+    cs_instruction_result_t items[3] = {upstream.result, survivor.result, hidden.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[0].account == ACCT_SOURCE);
+    assert(survivors[2] == true);
+
+    // The same field shows ACCT_SOURCE after the merge, which covers an owner binding on it.
+    mock_mem_reset();
+    item_init(&upstream);
+    item_init(&survivor);
+    item_init(&hidden);
+    item_add_port(&upstream, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&upstream, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_add_account_field(&survivor, 0, ACCT_JUNCTION);
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
+    item_set_owner_assoc(&hidden, ACCT_SOURCE, SIGNER_OTHER);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_SOURCE);
+
+    cs_instruction_result_t shown[3] = {upstream.result, survivor.result, hidden.result};
+    bool shown_survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(shown, 3, NULL, shown_survivors) == 0);
+    assert(shown_survivors[0] == false);
+    assert(shown_survivors[1] == true);
+    assert(shown_survivors[2] == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An unset account field is not on screen, even when a port covers its slot, so it covers no
+// owner binding.
+static void test_hide_account_effects_owner_binding_unset_field(void) {
+    printf("  test_hide_account_effects_owner_binding_unset_field\n");
+    mock_mem_reset();
+
+    test_item_t upstream;
+    test_item_t survivor;
+    test_item_t hidden;
+    item_init(&upstream);
+    item_init(&survivor);
+    item_init(&hidden);
+    item_add_port(&upstream, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&upstream, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_add_account_field(&survivor, 0, ACCT_JUNCTION);
+    survivor.resolved[0].value_count = 0;
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
+    item_set_owner_assoc(&hidden, ACCT_SOURCE, SIGNER_OTHER);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_SOURCE);
+
+    cs_instruction_result_t items[3] = {upstream.result, survivor.result, hidden.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[0].account == ACCT_SOURCE);
+    assert(survivors[2] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An account field holding several values names no single slot, so it shows no account even
+// when a port covers its slot.
+static void test_account_field_several_values_shows_no_account(void) {
+    printf("  test_account_field_several_values_shows_no_account\n");
+    mock_mem_reset();
+
+    test_item_t survivor;
+    item_init(&survivor);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_account_field(&survivor, 0, ACCT_JUNCTION);
+    assert(cs_account_field_displayed_account(&survivor.result, 0) == ACCT_JUNCTION);
+
+    survivor.resolved[0].value_count = 2;
+    assert(cs_account_field_displayed_account(&survivor.result, 0) == NULL);
+    assert(mock_mem_outstanding() == 0);
 }
 
 // A scoped reset is consumed when a survivor lists the target raw and folded in an instruction
@@ -3845,7 +3960,7 @@ static void test_hide_account_effects_represented_not_covered(void) {
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
     // Renders the target but moves no value on it.
-    item_add_account_field(&survivor, ACCT_JUNCTION);
+    item_add_account_field(&survivor, 0, ACCT_JUNCTION);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
     bool survivors[2] = {false, false};
@@ -4448,7 +4563,7 @@ static void test_declared_hidden_instruction_covers_nothing(void) {
                        ACCT_SOURCE);
     // The only other instruction naming the account declares no intent and no value flow, so
     // it is removed and has no screen on which to represent anything.
-    item_add_account_field(&cover, ACCT_SOURCE);
+    item_add_account_field(&cover, 0, ACCT_SOURCE);
     cover.template.operation_type = NULL;
 
     cs_instruction_result_t items[2] = {candidate.result, cover.result};
@@ -4721,6 +4836,9 @@ int main(void) {
     test_hide_account_effects_symbolic_survivor_stays_visible();
     test_hide_account_effects_mint_binding();
     test_hide_account_effects_owner_binding();
+    test_hide_account_effects_owner_binding_after_merge();
+    test_hide_account_effects_owner_binding_unset_field();
+    test_account_field_several_values_shows_no_account();
     test_hide_account_effects_scoped_reset();
     test_hide_account_effects_reset_domain();
     test_hide_account_effects_scoped_reset_port();
