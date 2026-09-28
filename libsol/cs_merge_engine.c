@@ -2705,23 +2705,59 @@ static bool port_effect_is_covered(const cs_resolved_port_t *hidden_port,
     return true;
 }
 
+// Whether every instruction a survivor accounts for, itself included, executes after the given
+// one.
+static bool survivor_runs_after_instruction(const merge_scratch_t *scratch,
+                                            size_t survivor_index,
+                                            size_t instruction_index) {
+    for (size_t k = 0; k <= instruction_index; k++) {
+        if (scratch->states[survivor_index].merged_from[k]) {
+            PRINTF("survivor_runs_after_instruction: survivor %d accounts for instruction %d\n",
+                   (int) survivor_index,
+                   (int) k);
+            return false;
+        }
+    }
+    PRINTF("survivor_runs_after_instruction: survivor %d runs after instruction %d\n",
+           (int) survivor_index,
+           (int) instruction_index);
+    return true;
+}
+
 // Whether any survivor re-displays one hidden port's effect on the target.
 static bool port_effect_covered_somewhere(const cs_resolved_port_t *hidden_port,
                                           const uint8_t *target,
                                           const bool *survivors,
                                           const cs_instruction_result_t *walked_instructions,
                                           size_t count,
-                                          size_t current_index) {
+                                          size_t current_index,
+                                          const merge_scratch_t *scratch) {
+    bool hidden_moves_value = !port_amount_is_zero(hidden_port);
+    PRINTF("port_effect_covered_somewhere: hidden_moves_value=%d\n", hidden_moves_value);
     for (size_t j = 0; j < count; j++) {
         if (!is_covering_survivor(survivors, walked_instructions, j, current_index)) {
             continue;
         }
+        // The survivor spends what the hidden leg credited only if it runs after it.
+        if (hidden_moves_value && !survivor_runs_after_instruction(scratch, j, current_index)) {
+            PRINTF("port_effect_covered_somewhere: survivor %d is no hand-off\n", (int) j);
+            continue;
+        }
         for (size_t p = 0; p < walked_instructions[j].resolved_port_count; p++) {
-            if (cs_port_is_active(&walked_instructions[j].resolved_ports[p]) &&
-                walked_instructions[j].resolved_ports[p].account != NULL &&
-                memcmp(walked_instructions[j].resolved_ports[p].account, target, PUBKEY_SIZE) ==
-                    0 &&
-                port_effect_is_covered(hidden_port, &walked_instructions[j].resolved_ports[p])) {
+            if (!cs_port_is_active(&walked_instructions[j].resolved_ports[p]) ||
+                walked_instructions[j].resolved_ports[p].account == NULL ||
+                memcmp(walked_instructions[j].resolved_ports[p].account, target, PUBKEY_SIZE) !=
+                    0) {
+                continue;
+            }
+            if (hidden_moves_value &&
+                walked_instructions[j].template->ports[p].direction != CS_PORT_DIRECTION_INPUT) {
+                PRINTF("port_effect_covered_somewhere: survivor %d port %d does not spend the "
+                       "target\n",
+                       (int) j,
+                       (int) p);
+            } else if (port_effect_is_covered(hidden_port,
+                                              &walked_instructions[j].resolved_ports[p])) {
                 PRINTF("port_effect_covered_somewhere: survivor %d re-displays the port\n",
                        (int) j);
                 return true;
@@ -2862,7 +2898,8 @@ static bool account_represented_by_survivor(const uint8_t *target,
 
 // Whether hiding the instruction loses nothing: a non-hidden survivor stands in for the target
 // and re-displays every effect the hidden instruction produced for it. Any doubt leaves it
-// visible: no target, no survivor standing in, a symbolic amount, an uncovered mint or owner.
+// visible: no target, no survivor standing in, a drained target, a symbolic amount, an
+// uncovered mint or owner.
 static bool condition_account_effects_displayed_elsewhere(
     const uint8_t *target,
     const bool *survivors,
@@ -2886,12 +2923,21 @@ static bool condition_account_effects_displayed_elsewhere(
                    PUBKEY_SIZE) != 0) {
             continue;
         }
-        if (!port_effect_covered_somewhere(&walked_instructions[current_index].resolved_ports[p],
-                                           target,
-                                           survivors,
-                                           walked_instructions,
-                                           count,
-                                           current_index)) {
+        // A hidden INPUT sends the value on through a leg no port on the target shows.
+        if (walked_instructions[current_index].template->ports[p].direction ==
+                CS_PORT_DIRECTION_INPUT &&
+            !port_amount_is_zero(&walked_instructions[current_index].resolved_ports[p])) {
+            PRINTF("condition_account_effects_displayed_elsewhere: port %d drains the target\n",
+                   (int) p);
+            ports_covered = false;
+        } else if (!port_effect_covered_somewhere(
+                       &walked_instructions[current_index].resolved_ports[p],
+                       target,
+                       survivors,
+                       walked_instructions,
+                       count,
+                       current_index,
+                       scratch)) {
             ports_covered = false;
         }
     }

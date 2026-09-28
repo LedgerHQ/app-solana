@@ -6023,10 +6023,10 @@ def test_cs_two_fields_same_argument_path(backend, sol, scenario_navigator, root
 
 
 # accountEffectsDisplayedElsewhere hides an instruction only when a non-hidden survivor
-# re-displays every effect it has on the target account. Two instructions each carry an input
-# port on the same target: they share no output, so no junction forms and neither merges. The
-# first names the hide condition on the target; the second re-displays the same amount, so the
-# first is hidden when the amounts match and shown when they diverge.
+# re-displays every effect it has on the target account. The first instruction credits the
+# target and names the hide condition on it. The second spends the target and the signer, so its
+# two inputs face one output and no junction merges them. The spend is a hand-off of the credit,
+# so the first is hidden when the amounts match and shown when they diverge.
 COVER_HIDDEN_PROGRAM_ID = b'\x41' * 32
 COVER_HIDDEN_DISCRIMINATOR = b'\x41'
 COVER_SURVIVOR_PROGRAM_ID = b'\x42' * 32
@@ -6058,12 +6058,12 @@ def _craft_cover_message(sol: SolanaClient, *, survivor_amount: int) -> bytes:
 
 
 def _provide_cover_hidden(sol: SolanaClient) -> None:
-    """The instruction to hide: an input port on the target and an accountEffectsDisplayedElse-
-    where rule aimed at it."""
+    """The instruction to hide: an output port on the target and an accountEffectsDisplayed-
+    Elsewhere rule aimed at it."""
     account_field = _build_account_display_field(COVER_SLOT_TARGET, "Account")
     port = _build_value_flow_port(account_index=COVER_SLOT_TARGET,
                                   amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
-                                  direction=PORT_DIRECTION_INPUT)
+                                  direction=PORT_DIRECTION_OUTPUT)
     hide_rule = _build_hide_rule(
         target_account_index=COVER_SLOT_TARGET,
         condition=HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE)
@@ -6086,16 +6086,20 @@ def _provide_cover_hidden(sol: SolanaClient) -> None:
 
 
 def _provide_cover_survivor(sol: SolanaClient) -> None:
-    """The survivor: an input port on the target plus the amount and account fields that
-    re-display the target's effect."""
+    """The survivor: input ports on the target and the signer plus the amount and account fields
+    that re-display the target's effect."""
     account_field = _build_account_display_field(COVER_SLOT_TARGET, "Account")
     amount_field = _build_amount_display_field(CHAIN_TRANSFER_PATH_AMOUNT, 9, "Amount")
     port = _build_value_flow_port(account_index=COVER_SLOT_TARGET,
                                   amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
                                   direction=PORT_DIRECTION_INPUT)
+    signer_port = _build_value_flow_port(account_index=COVER_SLOT_SIGNER,
+                                         amount_path=CHAIN_TRANSFER_PATH_AMOUNT,
+                                         direction=PORT_DIRECTION_INPUT)
     substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field),
                      (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field),
-                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)]
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, signer_port)]
 
     sol.provide_instruction_info(
         program_id=COVER_SURVIVOR_PROGRAM_ID,
@@ -6109,6 +6113,7 @@ def _provide_cover_survivor(sol: SolanaClient) -> None:
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, account_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, signer_port)
 
 
 def test_cs_account_effects_hides_covered_instruction(backend, sol, scenario_navigator,

@@ -321,6 +321,15 @@ static void item_add_creation_port(test_item_t *item, uint8_t direction, const u
     item->resolved_ports[item->template.port_count - 1].token_kind = CS_TOKEN_KIND_NULL;
 }
 
+// Append a spend from the account, then a second spend from ACCT_OTHER so that an earlier
+// single credit of the account offers a leg count the merge scan cannot pair.
+static void item_add_unmergeable_spend(test_item_t *item,
+                                       const uint8_t *account,
+                                       const uint8_t *amount_le) {
+    item_add_port(item, CS_PORT_DIRECTION_INPUT, account, amount_le);
+    item_add_port(item, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, amount_le);
+}
+
 // Instruction data of the wrap instruction used by the symbolic-junction fixtures.
 static const uint8_t WRAP_DATA[4] = {0x11, 0x22, 0x33, 0x44};
 
@@ -3507,7 +3516,7 @@ static void test_hide_account_effects_no_survivor_stays_visible(void) {
     mock_mem_reset();
     test_item_t candidate;
     item_init(&candidate);
-    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
+    item_add_port(&candidate, CS_PORT_DIRECTION_OUTPUT, ACCT_SOURCE, AMT_50);
     item_add_hide_rule(&candidate,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
@@ -3518,31 +3527,155 @@ static void test_hide_account_effects_no_survivor_stays_visible(void) {
     assert(survivor == true);
 }
 
-// The predicate reads a port on the target regardless of its direction, so these tests place
-// the hidden and covering ports on the same side to keep them off a junction the scan would
-// merge, isolating the hide decision.
+// Run a hidden instruction moving 50 on the target against a survivor moving the same 50 on it,
+// in the given directions and order, and return whether the hidden one is hidden.
+static bool directed_cover_hides(uint8_t hidden_direction,
+                                 uint8_t survivor_direction,
+                                 bool survivor_first) {
+    printf("    directed_cover_hides: hidden %d survivor %d survivor_first %d\n",
+           hidden_direction,
+           survivor_direction,
+           survivor_first);
+    mock_mem_reset();
+    test_item_t hidden;
+    test_item_t survivor;
+    item_init(&hidden);
+    item_init(&survivor);
+    item_add_port(&hidden, hidden_direction, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    if (survivor_direction == CS_PORT_DIRECTION_INPUT) {
+        item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
+    } else {
+        item_add_port(&survivor, survivor_direction, ACCT_JUNCTION, AMT_50);
+    }
 
-// A survivor whose port re-displays the same concrete amount on the target covers the hidden
-// instruction's value-flow effect, so it is hidden.
-static void test_hide_account_effects_value_flow_covered(void) {
-    printf("  test_hide_account_effects_value_flow_covered\n");
+    cs_instruction_result_t items[2] = {hidden.result, survivor.result};
+    size_t hidden_index = 0;
+    if (survivor_first) {
+        memcpy(&items[0], &survivor.result, sizeof(cs_instruction_result_t));
+        memcpy(&items[1], &hidden.result, sizeof(cs_instruction_result_t));
+        hidden_index = 1;
+    }
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[1 - hidden_index] == true);
+    return !survivors[hidden_index];
+}
+
+// A hidden leg moving value is covered only by a hand-off: its credit to the target, spent by a
+// later survivor.
+static void test_hide_account_effects_value_flow_needs_a_hand_off(void) {
+    printf("  test_hide_account_effects_value_flow_needs_a_hand_off\n");
+    assert(directed_cover_hides(CS_PORT_DIRECTION_OUTPUT, CS_PORT_DIRECTION_INPUT, false) == true);
+    assert(directed_cover_hides(CS_PORT_DIRECTION_INPUT, CS_PORT_DIRECTION_OUTPUT, false) == false);
+    assert(directed_cover_hides(CS_PORT_DIRECTION_INPUT, CS_PORT_DIRECTION_INPUT, false) == false);
+    assert(directed_cover_hides(CS_PORT_DIRECTION_OUTPUT, CS_PORT_DIRECTION_OUTPUT, false) ==
+           false);
+    assert(directed_cover_hides(CS_PORT_DIRECTION_OUTPUT, CS_PORT_DIRECTION_INPUT, true) == false);
+}
+
+// A survivor that folded in an instruction running before the hidden credit spent a balance the
+// credit never reached, so it is no hand-off even though it sits after the hidden instruction.
+static void test_hide_account_effects_hand_off_needs_every_merged_instruction_later(void) {
+    printf("  test_hide_account_effects_hand_off_needs_every_merged_instruction_later\n");
+    mock_mem_reset();
+    test_item_t upstream;
+    test_item_t hidden;
+    test_item_t survivor;
+    item_init(&upstream);
+    item_init(&hidden);
+    item_init(&survivor);
+    item_add_port(&upstream, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&upstream, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    // The second credit keeps the hidden instruction from collapsing with the survivor.
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_OTHER, AMT_100);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_SOURCE);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[3] = {upstream.result, hidden.result, survivor.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
+    assert(survivors[1] == true);
+    assert(survivors[2] == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A hidden drain of the target stays visible even when its credit of the same figure is covered.
+static void test_hide_account_effects_drain_beside_covered_credit_stays_visible(void) {
+    printf("  test_hide_account_effects_drain_beside_covered_credit_stays_visible\n");
     mock_mem_reset();
     test_item_t hidden;
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
     item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
+    item_add_port(&survivor, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
     bool survivors[2] = {false, false};
     assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
-    assert(survivors[0] == false);
+    assert(survivors[0] == true);
     assert(survivors[1] == true);
+}
+
+// Run a hidden creation marker on the target against a survivor moving zero on it, in the given
+// direction and order, and return whether the marker is hidden.
+static bool zero_leg_cover_hides(uint8_t survivor_direction, bool survivor_first) {
+    printf("    zero_leg_cover_hides: survivor %d survivor_first %d\n",
+           survivor_direction,
+           survivor_first);
+    mock_mem_reset();
+    test_item_t hidden;
+    test_item_t survivor;
+    item_init(&hidden);
+    item_init(&survivor);
+    item_add_creation_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_add_hide_rule(&hidden,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    if (survivor_direction == CS_PORT_DIRECTION_INPUT) {
+        item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_0);
+    } else {
+        item_add_port(&survivor, survivor_direction, ACCT_JUNCTION, AMT_0);
+    }
+
+    cs_instruction_result_t items[2] = {hidden.result, survivor.result};
+    size_t hidden_index = 0;
+    if (survivor_first) {
+        memcpy(&items[0], &survivor.result, sizeof(cs_instruction_result_t));
+        memcpy(&items[1], &hidden.result, sizeof(cs_instruction_result_t));
+        hidden_index = 1;
+    }
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[1 - hidden_index] == true);
+    return !survivors[hidden_index];
+}
+
+// A zero leg moves nothing, so a zero leg on the target in either direction and order covers it.
+static void test_hide_account_effects_zero_leg_has_no_direction(void) {
+    printf("  test_hide_account_effects_zero_leg_has_no_direction\n");
+    assert(zero_leg_cover_hides(CS_PORT_DIRECTION_INPUT, false) == true);
+    assert(zero_leg_cover_hides(CS_PORT_DIRECTION_OUTPUT, false) == true);
+    assert(zero_leg_cover_hides(CS_PORT_DIRECTION_INPUT, true) == true);
+    assert(zero_leg_cover_hides(CS_PORT_DIRECTION_OUTPUT, true) == true);
 }
 
 // A survivor showing a different amount on the target does not re-display the hidden effect, so
@@ -3554,12 +3687,12 @@ static void test_hide_account_effects_amount_mismatch_stays_visible(void) {
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_100);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_100);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
     bool survivors[2] = {false, false};
@@ -3577,14 +3710,14 @@ static void test_hide_account_effects_unread_token_stays_visible(void) {
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_set_port_value_kind(&hidden, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_unresolved_token(&hidden, 0);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
     item_set_port_value_kind(&survivor, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&survivor, 0, MINT_X);
 
@@ -3604,12 +3737,12 @@ static void test_hide_account_effects_symbolic_hidden_stays_visible(void) {
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
-    item_add_balance_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
     bool survivors[2] = {false, false};
@@ -3627,12 +3760,13 @@ static void test_hide_account_effects_symbolic_survivor_stays_visible(void) {
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
     item_add_balance_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
     bool survivors[2] = {false, false};
@@ -3652,7 +3786,7 @@ static void test_hide_account_effects_mint_binding(void) {
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_set_port_value_kind(&hidden, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&hidden, 0, MINT_X);
     item_set_mint_assoc(&hidden, ACCT_JUNCTION, MINT_X);
@@ -3660,7 +3794,7 @@ static void test_hide_account_effects_mint_binding(void) {
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
     item_set_port_value_kind(&survivor, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&survivor, 0, MINT_X);
 
@@ -3674,7 +3808,7 @@ static void test_hide_account_effects_mint_binding(void) {
     mock_mem_reset();
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_set_port_value_kind(&hidden, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&hidden, 0, MINT_Y);
     item_set_mint_assoc(&hidden, ACCT_JUNCTION, MINT_X);
@@ -3682,7 +3816,7 @@ static void test_hide_account_effects_mint_binding(void) {
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
     item_set_port_value_kind(&survivor, 0, CS_VALUE_KIND_SPL_TOKEN);
     item_set_port_mint(&survivor, 0, MINT_Y);
 
@@ -3704,13 +3838,13 @@ static void test_hide_account_effects_owner_binding(void) {
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_set_owner_assoc(&hidden, ACCT_JUNCTION, SIGNER_OTHER);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
     item_add_account_field(&survivor, 0, ACCT_JUNCTION);
 
     cs_instruction_result_t items[2] = {hidden.result, survivor.result};
@@ -3724,13 +3858,13 @@ static void test_hide_account_effects_owner_binding(void) {
     mock_mem_reset();
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_set_owner_assoc(&hidden, ACCT_JUNCTION, SIGNER_OTHER);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&survivor, ACCT_JUNCTION, AMT_50);
 
     cs_instruction_result_t hidden_owner[2] = {hidden.result, survivor.result};
     bool hidden_owner_survivors[2] = {false, false};
@@ -4015,7 +4149,7 @@ static void test_hide_account_effects_represented_not_covered(void) {
     test_item_t survivor;
     item_init(&hidden);
     item_init(&survivor);
-    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&hidden, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&hidden,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
@@ -4063,14 +4197,15 @@ static void test_hide_account_effects_coverer_hidden_earlier(void) {
     context_init(&ctx, SIGNER_DEVICE);
 
     // The only account carrying the target is itself hidden by an isSigner rule that fires
-    // first, since it sits at the lower index.
+    // first, since it sits at the lower index. Only a zero leg can be covered by an earlier
+    // instruction.
     test_item_t coverer;
     test_item_t candidate;
     item_init(&coverer);
     item_init(&candidate);
-    item_add_port(&coverer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&coverer, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_0);
     item_add_hide_rule(&coverer, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
-    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_creation_port(&candidate, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
     item_add_hide_rule(&candidate,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
@@ -4096,13 +4231,13 @@ static void test_hide_retracted_when_its_witness_is_hidden_later(void) {
     test_item_t witness;
     item_init(&candidate);
     item_init(&witness);
-    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&candidate, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&candidate,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    // Covers the candidate's effect, and its own rule owes nothing to anybody.
-    item_add_port(&witness, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    // Spends the candidate's credit, and its own rule owes nothing to anybody.
+    item_add_unmergeable_spend(&witness, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&witness, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
 
     cs_instruction_result_t items[2] = {candidate.result, witness.result};
@@ -4112,65 +4247,63 @@ static void test_hide_retracted_when_its_witness_is_hidden_later(void) {
     assert(survivors[1] == false);
 }
 
-// A chain of hides keeps hiding while one witness still shows: the backward pass retracts only
-// the hides that lost their coverage, never every hide it re-checks.
-static void test_hide_chain_keeps_hiding_while_a_witness_shows(void) {
-    printf("  test_hide_chain_keeps_hiding_while_a_witness_shows\n");
+// A hide keeps standing while one witness still shows: the backward pass re-runs the predicate
+// rather than following the witness that justified the hide first.
+static void test_hide_survives_on_any_witness_still_standing(void) {
+    printf("  test_hide_survives_on_any_witness_still_standing\n");
     mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
     test_item_t first;
     test_item_t second;
     test_item_t witness;
     item_init(&first);
     item_init(&second);
     item_init(&witness);
-    item_add_port(&first, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&first, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&first,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    item_add_port(&second, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
-    item_add_hide_rule(&second,
-                       0,
-                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
-                       ACCT_JUNCTION);
-    // Carries the same effect and no rule of its own, so it stays on screen for both.
-    item_add_port(&witness, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&second, ACCT_JUNCTION, AMT_50);
+    item_add_hide_rule(&second, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
+    // Spends the same credit and has no rule of its own, so it stays on screen.
+    item_add_unmergeable_spend(&witness, ACCT_JUNCTION, AMT_50);
 
     cs_instruction_result_t items[3] = {first.result, second.result, witness.result};
     bool survivors[3] = {false, false, false};
-    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(cs_merge_engine_run(items, 3, &ctx.context, survivors) == 0);
     assert(survivors[0] == false);
     assert(survivors[1] == false);
     assert(survivors[2] == true);
 }
 
-// A hide retracted by the backward pass becomes a witness for the hides below it, which is
+// A hide retracted by the backward pass becomes a witness for the hide below it, which is
 // what the reverse order buys: every potential witness settles before the hides leaning on it.
-static void test_retracted_hide_covers_the_instructions_below_it(void) {
-    printf("  test_retracted_hide_covers_the_instructions_below_it\n");
+static void test_retracted_hide_covers_the_instruction_below_it(void) {
+    printf("  test_retracted_hide_covers_the_instruction_below_it\n");
     mock_mem_reset();
     test_context_t ctx;
     context_init(&ctx, SIGNER_DEVICE);
 
-    // Four instructions carrying the same effect. The first three owe their hide to a witness,
-    // the last owes nothing, so the backward pass meets one hide it cannot retract.
+    // A chain of four instructions: each one credits its own account and spends the credit of
+    // the one before it. The first three owe their hide to the next one's spend, the last owes
+    // nothing, so the backward pass meets one hide it cannot retract.
+    const uint8_t *chain_accounts[4] = {ACCT_SOURCE, ACCT_JUNCTION, ACCT_DEST, ACCT_FAR};
     test_item_t items_under_test[4];
     for (size_t i = 0; i < 4; i++) {
         item_init(&items_under_test[i]);
-        item_add_port(&items_under_test[i], CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+        item_add_port(&items_under_test[i], CS_PORT_DIRECTION_OUTPUT, chain_accounts[i], AMT_50);
+        if (i > 0) {
+            item_add_unmergeable_spend(&items_under_test[i], chain_accounts[i - 1], AMT_50);
+        }
     }
-    item_add_hide_rule(&items_under_test[0],
-                       0,
-                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
-                       ACCT_JUNCTION);
-    item_add_hide_rule(&items_under_test[1],
-                       0,
-                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
-                       ACCT_JUNCTION);
-    item_add_hide_rule(&items_under_test[2],
-                       0,
-                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
-                       ACCT_JUNCTION);
+    for (size_t i = 0; i < 3; i++) {
+        item_add_hide_rule(&items_under_test[i],
+                           0,
+                           CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                           chain_accounts[i]);
+    }
     item_add_hide_rule(&items_under_test[3], 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
 
     cs_instruction_result_t items[4] = {items_under_test[0].result,
@@ -4180,8 +4313,9 @@ static void test_retracted_hide_covers_the_instructions_below_it(void) {
     bool survivors[4] = {false, false, false, false};
     assert(cs_merge_engine_run(items, 4, &ctx.context, survivors) == 0);
     // Instruction 3 keeps its own hide, so instruction 2 loses its witness and comes back.
-    // Instructions 1 and 0 then re-check against a visible instruction 2 and keep their hides.
-    assert(survivors[0] == false);
+    // Instruction 1 then re-checks against a visible instruction 2 and keeps its hide, which
+    // leaves instruction 0 without its witness.
+    assert(survivors[0] == true);
     assert(survivors[1] == false);
     assert(survivors[2] == true);
     assert(survivors[3] == false);
@@ -4200,13 +4334,13 @@ static void test_hide_second_rule_set_survives_the_retract_pass(void) {
     test_item_t witness;
     item_init(&candidate);
     item_init(&witness);
-    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_port(&candidate, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&candidate,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
     item_add_hide_rule(&candidate, 1, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
-    item_add_port(&witness, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, AMT_50);
+    item_add_unmergeable_spend(&witness, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&witness, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
 
     cs_instruction_result_t items[2] = {candidate.result, witness.result};
@@ -4666,7 +4800,7 @@ static void test_declared_hidden_instruction_covers_nothing(void) {
     test_item_t cover;
     item_init(&candidate);
     item_init(&cover);
-    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_100);
     item_add_hide_rule(&candidate,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
@@ -4941,7 +5075,10 @@ int main(void) {
     test_hide_and_within_rule_set();
     test_hide_unresolved_target_stays_visible();
     test_hide_account_effects_no_survivor_stays_visible();
-    test_hide_account_effects_value_flow_covered();
+    test_hide_account_effects_value_flow_needs_a_hand_off();
+    test_hide_account_effects_hand_off_needs_every_merged_instruction_later();
+    test_hide_account_effects_drain_beside_covered_credit_stays_visible();
+    test_hide_account_effects_zero_leg_has_no_direction();
     test_hide_account_effects_amount_mismatch_stays_visible();
     test_hide_account_effects_unread_token_stays_visible();
     test_hide_account_effects_symbolic_hidden_stays_visible();
@@ -4958,9 +5095,9 @@ int main(void) {
     test_hide_account_effects_no_effect_represented_hides();
     test_hide_account_effects_coverer_hidden_earlier();
     test_hide_retracted_when_its_witness_is_hidden_later();
-    test_hide_chain_keeps_hiding_while_a_witness_shows();
+    test_hide_survives_on_any_witness_still_standing();
     test_hide_second_rule_set_survives_the_retract_pass();
-    test_retracted_hide_covers_the_instructions_below_it();
+    test_retracted_hide_covers_the_instruction_below_it();
     test_hide_is_signer_via_owner_binding();
     test_hide_is_signer_owner_binding_not_yet_in_effect();
     test_active_when_is_signer_owner_binding_not_yet_in_effect();
