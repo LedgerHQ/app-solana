@@ -361,14 +361,16 @@ static void context_add_signer(test_context_t *ctx, const uint8_t *signer) {
     ctx->header.pubkeys_header.pubkeys_length++;
 }
 
-// Bind a token account to the wallet that owns it, as OWNER_ASSOC seeds the map.
+// Bind a token account to the wallet that owns it, from the given walked instruction on.
 static void context_add_owner_binding(test_context_t *ctx,
                                       const uint8_t *token_account,
-                                      const uint8_t *owner) {
+                                      const uint8_t *owner,
+                                      size_t first_instruction_in_effect) {
     size_t b = ctx->context.owner_binding_count;
     assert(b < MAX_TEST_SIGNERS);
     ctx->owner_bindings[b].token_account = token_account;
     ctx->owner_bindings[b].owner = owner;
+    ctx->owner_bindings[b].first_instruction_in_effect = first_instruction_in_effect;
     ctx->context.owner_binding_count++;
 }
 
@@ -4220,7 +4222,7 @@ static void test_hide_is_signer_via_owner_binding(void) {
     mock_mem_reset();
     test_context_t ctx;
     context_init(&ctx, SIGNER_DEVICE);
-    context_add_owner_binding(&ctx, ACCT_DEST, SIGNER_DEVICE);
+    context_add_owner_binding(&ctx, ACCT_DEST, SIGNER_DEVICE, 0);
 
     test_item_t candidate;
     item_init(&candidate);
@@ -4230,6 +4232,55 @@ static void test_hide_is_signer_via_owner_binding(void) {
     bool survivor = false;
     assert(cs_merge_engine_run(&candidate.result, 1, &ctx.context, &survivor) == 0);
     assert(survivor == false);
+}
+
+// An owner binding hides only the instructions from its first one in effect on.
+static void test_hide_is_signer_owner_binding_not_yet_in_effect(void) {
+    printf("  test_hide_is_signer_owner_binding_not_yet_in_effect\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    context_add_owner_binding(&ctx, ACCT_DEST, SIGNER_DEVICE, 1);
+
+    test_item_t earlier;
+    item_init(&earlier);
+    item_add_port(&earlier, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
+    item_add_hide_rule(&earlier, 0, CS_HIDE_CONDITION_IS_SIGNER, ACCT_DEST);
+    test_item_t later;
+    item_init(&later);
+    item_add_port(&later, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
+    item_add_hide_rule(&later, 0, CS_HIDE_CONDITION_IS_SIGNER, ACCT_DEST);
+
+    cs_instruction_result_t items[2] = {earlier.result, later.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(survivors[0] == true);
+    assert(survivors[1] == false);
+}
+
+// IS_SIGNER on an account whose owner binding is not in effect yet reports an unknown.
+static void test_active_when_is_signer_owner_binding_not_yet_in_effect(void) {
+    printf("  test_active_when_is_signer_owner_binding_not_yet_in_effect\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    context_add_owner_binding(&ctx, ACCT_DEST, SIGNER_DEVICE, 1);
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_IS_SIGNER};
+
+    test_item_t earlier;
+    item_init(&earlier);
+    item_add_port(&earlier, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_active_when(&earlier, 0, stream, sizeof(stream));
+    test_item_t later;
+    item_init(&later);
+    item_add_port(&later, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    item_set_port_active_when(&later, 0, stream, sizeof(stream));
+
+    cs_instruction_result_t items[2] = {earlier.result, later.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(earlier.resolved_ports[0].activation == CS_PORT_ACTIVATION_UNRESOLVED);
+    assert(later.resolved_ports[0].activation == CS_PORT_ACTIVATION_ACTIVE);
 }
 
 // isAnotherSigner hides a survivor whose target is a co-signer, but not the device signer.
@@ -4911,6 +4962,8 @@ int main(void) {
     test_hide_second_rule_set_survives_the_retract_pass();
     test_retracted_hide_covers_the_instructions_below_it();
     test_hide_is_signer_via_owner_binding();
+    test_hide_is_signer_owner_binding_not_yet_in_effect();
+    test_active_when_is_signer_owner_binding_not_yet_in_effect();
     test_hide_is_another_signer();
 
     test_active_when_multiple_predicates_anded();

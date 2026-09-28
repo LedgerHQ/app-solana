@@ -3126,24 +3126,30 @@ def test_cs_twenty_instructions_finalize(backend, sol):
     _wipe_session(sol)
 
 
-def test_cs_owner_assoc_forwarded(backend, sol):
-    """OWNER_ASSOC on the INSTRUCTION_INFO is stored and its owner (an ACCOUNT_PATH
-    VALUE) plus token account resolve into the owner-binding map at finalize."""
-    owner_pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
-    message = _craft_instruction_with_accounts(
+def test_owner_assoc_binding_applies_after_declaring_instruction(backend, sol,
+                                                                  scenario_navigator,
+                                                                  root_pytest_dir):
+    """Both instructions bind a token account to the device signer and hide on isSigner of
+    that account. The first instruction does not see its own binding and stays on screen.
+    The second sees the binding of the first and is hidden."""
+    token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    message = _craft_two_instructions_with_accounts(
         sol,
         BRIDGE_PROGRAM_ID,
         _bridge_instruction_data(1000, 5_000_000),
-        extra_accounts=[owner_pubkey],
+        first_extra=[token_account],
+        second_extra=[token_account],
     )
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    substructures_hash = _display_fields_hash(display_field)
+    hide_rule = _build_hide_rule(target_account_index=1)
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)])
 
-    # OWNER_ASSOC_ACCOUNT = token account index 0, OWNER = ACCOUNT_PATH index 1.
+    # OWNER_ASSOC_ACCOUNT = token account slot 1, OWNER = ACCOUNT_PATH slot 0, the device signer.
     owner_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
-                   + format_tlv(ValueTag.PAYLOAD, bytes([1])))
+                   + format_tlv(ValueTag.PAYLOAD, bytes([0])))
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
         discriminator=BRIDGE_DISCRIMINATOR,
@@ -3152,13 +3158,16 @@ def test_cs_owner_assoc_forwarded(backend, sol):
         substructures_hash=substructures_hash,
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
-        owner_assoc_account=0,
+        owner_assoc_account=1,
         owner_assoc_owner_value=owner_value,
     )
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
 
-    rapdu = sol.finalize_generic_clear_signing()
-    assert rapdu.status == 0x9000
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
     _wipe_session(sol)
 
 
@@ -3910,112 +3919,135 @@ def test_token_amount_decimals_override(backend, sol, scenario_navigator, root_p
     _wipe_session(sol)
 
 
-def test_token_amount_mint_assoc_priority_over_tas(backend, sol, scenario_navigator,
-                                                   root_pytest_dir):
-    """When both a MINT_ASSOC binding and a TOKEN_ACCOUNT_STATE entry map the same
-    token account, the MINT_ASSOC binding wins. The TAS deliberately maps the
-    account to USDC; the MINT_ASSOC binds it to the GORK mint, so 'GORK' is shown."""
+def test_mint_assoc_contradicting_attested_mint_refused(backend, sol):
+    """The transaction binds a token account to the GORK mint while its attested state names
+    USDC. The account cannot hold both, so the device refuses."""
     token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
-    mint_account = SOL.GORK_MINT_PUBLIC_KEY
     message = _craft_instruction_with_accounts(
         sol,
         BRIDGE_PROGRAM_ID,
         _bridge_instruction_data(1000, 1_500_000),
-        extra_accounts=[token_account, mint_account],
+        extra_accounts=[token_account, SOL.GORK_MINT_PUBLIC_KEY],
+    )
+    _begin_session(sol, message)
+
+    sol.provide_token_account_state(
+        challenge=sol.get_challenge(),
+        account_address=token_account,
+        mint=SOL.USDC_MINT_PUBLIC_KEY,
+        owner=b'\x33' * 32,
+        pre_balance=0,
+    )
+    _provide_assoc_template(sol, _build_display_field(BRIDGE_PATH_U32),
+                            mint_assoc_account=1, mint_assoc_mint=2)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_owner_assoc_contradicting_attested_owner_refused(backend, sol):
+    """The transaction binds a token account to one owner while its attested state names
+    another. The attested account is not the canonical ATA of its owner, and the device still
+    refuses."""
+    token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    bound_owner = b'\x33' * 32
+    message = _craft_instruction_with_accounts(
+        sol,
+        BRIDGE_PROGRAM_ID,
+        _bridge_instruction_data(1000, 5_000_000),
+        extra_accounts=[token_account, bound_owner],
+    )
+    _begin_session(sol, message)
+
+    sol.provide_token_account_state(
+        challenge=sol.get_challenge(),
+        account_address=token_account,
+        mint=SOL.USDC_MINT_PUBLIC_KEY,
+        owner=b'\x44' * 32,
+        pre_balance=0,
+    )
+    # OWNER_ASSOC_ACCOUNT = slot 1, OWNER = ACCOUNT_PATH slot 2.
+    owner_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
+                   + format_tlv(ValueTag.PAYLOAD, bytes([2])))
+    _provide_assoc_template(sol, _build_display_field(BRIDGE_PATH_U32),
+                            owner_assoc_account=1, owner_assoc_owner_value=owner_value)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+def test_assoc_agreeing_with_attested_state_accepted(backend, sol, scenario_navigator,
+                                                     root_pytest_dir):
+    """The transaction binds a token account to the GORK mint and to the device signer, and its
+    attested state names the same mint and owner. The device accepts the agreeing sources.
+    The attested mint applies to the declaring instruction too, so '1.5 GORK' is shown."""
+    token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
+    device_signer = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+    message = _craft_instruction_with_accounts(
+        sol,
+        BRIDGE_PROGRAM_ID,
+        _bridge_instruction_data(1000, 1_500_000),
+        extra_accounts=[token_account, SOL.GORK_MINT_PUBLIC_KEY],
     )
     _begin_session(sol, message)
 
     sol.provide_dynamic_token(ticker="GORK", magnitude=6, is_token_2022=False,
                               mint_address=SOL.GORK_MINT_ADDRESS)
-
-    challenge = sol.get_challenge()
     sol.provide_token_account_state(
-        challenge=challenge,
+        challenge=sol.get_challenge(),
         account_address=token_account,
-        mint=SOL.USDC_MINT_PUBLIC_KEY,  # deliberately different; must be ignored
-        owner=b'\x33' * 32,
+        mint=SOL.GORK_MINT_PUBLIC_KEY,
+        owner=device_signer,
         pre_balance=0,
     )
-
+    # OWNER_ASSOC_ACCOUNT = slot 1, OWNER = ACCOUNT_PATH slot 0, the device signer.
+    owner_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
+                   + format_tlv(ValueTag.PAYLOAD, bytes([0])))
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_ACCOUNT_PATH, token_payload=bytes([1]))
-    substructures_hash = _display_fields_hash(display_field)
+    _provide_assoc_template(sol, display_field,
+                            mint_assoc_account=1, mint_assoc_mint=2,
+                            owner_assoc_account=1, owner_assoc_owner_value=owner_value)
 
-    sol.provide_instruction_info(
-        program_id=BRIDGE_PROGRAM_ID,
-        discriminator=BRIDGE_DISCRIMINATOR,
-        operation_type="Transfer",
-        program_name="Bridge",
-        substructures_hash=substructures_hash,
-        idl_type_pool=BRIDGE_POOL,
-        idl_root_type=0,
-        mint_assoc_account=1,
-        mint_assoc_mint=2,
-    )
-
-    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
-
-    rapdu = sol.finalize_generic_clear_signing()
-    assert rapdu.status == 0x9000
-
+    assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():
         scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
-
     assert sol.get_async_response().status == 0x9000
     _wipe_session(sol)
 
 
-def test_token_amount_mint_assoc_covers_attested_state_without_mint(backend, sol,
-                                                                    scenario_navigator,
-                                                                    root_pytest_dir):
+def test_mint_assoc_attested_state_without_mint_accepted(backend, sol, scenario_navigator,
+                                                         root_pytest_dir):
     """The token account does not exist on chain yet, so its attested state names no mint.
-    The device must not read the absent field as a mint of its own: the MINT_ASSOC binding
-    the transaction carries is what resolves the ticker, and 'GORK' is shown."""
+    The absent field does not contradict the MINT_ASSOC binding, so the device accepts.
+    The declaring instruction does not see its own binding, so the amount shows raw."""
     token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
-    mint_account = SOL.GORK_MINT_PUBLIC_KEY
     message = _craft_instruction_with_accounts(
         sol,
         BRIDGE_PROGRAM_ID,
         _bridge_instruction_data(1000, 1_500_000),
-        extra_accounts=[token_account, mint_account],
+        extra_accounts=[token_account, SOL.GORK_MINT_PUBLIC_KEY],
     )
     _begin_session(sol, message)
-
-    sol.provide_dynamic_token(ticker="GORK", magnitude=6, is_token_2022=False,
-                              mint_address=SOL.GORK_MINT_ADDRESS)
 
     sol.provide_token_account_state(
         challenge=sol.get_challenge(),
         account_address=token_account,
         pre_balance=0,
     )
-
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_ACCOUNT_PATH, token_payload=bytes([1]))
-    substructures_hash = _display_fields_hash(display_field)
+    _provide_assoc_template(sol, display_field, mint_assoc_account=1, mint_assoc_mint=2)
 
-    sol.provide_instruction_info(
-        program_id=BRIDGE_PROGRAM_ID,
-        discriminator=BRIDGE_DISCRIMINATOR,
-        operation_type="Transfer",
-        program_name="Bridge",
-        substructures_hash=substructures_hash,
-        idl_type_pool=BRIDGE_POOL,
-        idl_root_type=0,
-        mint_assoc_account=1,
-        mint_assoc_mint=2,
-    )
-
-    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
-
-    rapdu = sol.finalize_generic_clear_signing()
-    assert rapdu.status == 0x9000
-
+    assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():
         scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
-
     assert sol.get_async_response().status == 0x9000
     _wipe_session(sol)
 
@@ -4055,7 +4087,7 @@ def _provide_assoc_template(sol: SolanaClient, display_field: bytes, **assoc_kwa
 
 def test_mint_assoc_conflicting_mints_refused(backend, sol):
     """Two instructions bind the same token account to two different mints. Both claims
-    cannot hold, and the first one would label every later amount, so the device refuses."""
+    cannot hold, so the device refuses."""
     token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     message = _craft_two_instructions_with_accounts(
         sol,
@@ -4078,8 +4110,8 @@ def test_mint_assoc_conflicting_mints_refused(backend, sol):
 def test_mint_assoc_repeated_identical_binding_accepted(backend, sol, scenario_navigator,
                                                         root_pytest_dir):
     """Two instructions bind the same token account to the same mint, as a repeated
-    idempotent create does. The claims agree, so the device keeps the one binding and
-    both amounts still read '5 GORK' from it."""
+    idempotent create does. The claims agree and the device accepts them. A binding applies
+    only after its declaring instruction: the first amount shows raw, the second '5 GORK'."""
     token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     message = _craft_two_instructions_with_accounts(
         sol,
@@ -4093,8 +4125,8 @@ def test_mint_assoc_repeated_identical_binding_accepted(backend, sol, scenario_n
     sol.provide_dynamic_token(ticker="GORK", magnitude=6, is_token_2022=False,
                               mint_address=SOL.GORK_MINT_ADDRESS)
 
-    # The TOKEN reference is the bound account itself, so the kept binding is what carries
-    # the ticker to the screen.
+    # The TOKEN reference is the bound account itself, so the binding is what carries the
+    # ticker to the screen.
     display_field = _build_token_amount_field_with_token(
         BRIDGE_PATH_U64, "Amount",
         token_source=VALUE_SOURCE_ACCOUNT_PATH, token_payload=bytes([1]))
@@ -4111,9 +4143,8 @@ def test_mint_assoc_repeated_identical_binding_accepted(backend, sol, scenario_n
 
 
 def test_owner_assoc_conflicting_owners_refused(backend, sol):
-    """Two instructions bind the same token account to two different owners. The signer
-    predicates and the hide rules would read whichever claim landed first, so the device
-    refuses."""
+    """Two instructions bind the same token account to two different owners. Both claims
+    cannot hold, so the device refuses."""
     token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     first_owner = b'\x33' * 32
     second_owner = b'\x44' * 32

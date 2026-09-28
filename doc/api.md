@@ -501,6 +501,11 @@ neither field to report, and the transaction's own `MINT_ASSOC` / `OWNER_ASSOC` 
 supply them where it creates the account. A state naming no mint vouches for the native
 domain alone, because the token domain it would speak for cannot be named.
 
+A `MINT_ASSOC` / `OWNER_ASSOC` binding applies only to the instructions after the one that
+declares it. The attested mint and owner apply to every instruction. `FINALIZE` fails when a
+binding names a mint or an owner other than the attested one. The attested owner is compared
+even when it fails the canonical ATA check that follows.
+
 A state naming no mint must carry a zero `PRE_BALANCE`. Otherwise the device refuses it,
 because a token balance with no mint belongs to no domain. `NATIVE_PRE_BALANCE` is not constrained: the
 native domain has no mint, and an address holds lamports before it is a token account, a

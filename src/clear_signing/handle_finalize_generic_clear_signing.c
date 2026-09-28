@@ -41,16 +41,16 @@ typedef struct mint_binding_s {
     const uint8_t *mint;
 } mint_binding_t;
 
-// The transaction-wide MINT_ASSOC map over caller-owned storage. Carrying the capacity beside
-// the count keeps every append able to refuse rather than run past the allocation.
+// The MINT_ASSOC map over caller-owned storage. Carrying the capacity beside the count keeps
+// every append able to refuse rather than run past the allocation.
 typedef struct mint_binding_map_s {
     mint_binding_t *bindings;
     size_t count;
     size_t capacity;
 } mint_binding_map_t;
 
-// The transaction-wide OWNER_ASSOC map over caller-owned storage, capacity included for the
-// same reason as the mint map.
+// The owner map over caller-owned storage, capacity included for the same reason as the mint
+// map.
 typedef struct owner_binding_map_s {
     cs_owner_binding_t *bindings;
     size_t count;
@@ -58,18 +58,24 @@ typedef struct owner_binding_map_s {
 } owner_binding_map_t;
 
 // Record a token account -> mint binding from a MINT_ASSOC pair. Returns 0, -1 when the
-// transaction already bound that account to another mint, or when the map is full.
+// transaction or the attested state gives that account another mint, or when the map is full.
 static int append_mint_binding(mint_binding_map_t *map,
                                const uint8_t *token_account,
                                const uint8_t *mint) {
+    const cs_token_account_t *attested = cs_token_account_cache_find(token_account);
+    if (attested != NULL && attested->has_mint &&
+        memcmp(attested->mint, mint, PUBKEY_SIZE) != 0) {
+        PRINTF("finalize cs: account %.*H bound to a mint its attested state denies, refusing\n",
+               PUBKEY_SIZE,
+               token_account);
+        return -1;
+    }
     const mint_binding_t *existing = NULL;
     for (size_t b = 0; b < map->count && existing == NULL; b++) {
         if (memcmp(map->bindings[b].token_account, token_account, PUBKEY_SIZE) == 0) {
             existing = &map->bindings[b];
         }
     }
-    // Two instructions naming different mints for one account cannot both hold, and nothing
-    // in the transaction says which one labels a later amount.
     if (existing != NULL && memcmp(existing->mint, mint, PUBKEY_SIZE) != 0) {
         PRINTF("finalize cs: account %.*H bound to two different mints, refusing to sign\n",
                PUBKEY_SIZE,
@@ -95,19 +101,29 @@ static int append_mint_binding(mint_binding_map_t *map,
     return 0;
 }
 
-// Record a token account -> owner binding from an OWNER_ASSOC pair. Returns 0, -1 when the
-// transaction already bound that account to another owner, or when the map is full.
+// Record a token account -> owner binding from an OWNER_ASSOC pair, in effect for the
+// instructions after the declaring one. Returns 0, -1 when the transaction or the attested
+// state gives that account another owner, or when the map is full.
 static int append_owner_binding(owner_binding_map_t *map,
                                 const uint8_t *token_account,
-                                const uint8_t *owner) {
+                                const uint8_t *owner,
+                                size_t declaring_instruction_index) {
+    // The attested owner is compared even when the canonical ATA check keeps it out of the
+    // map: it still states who owned the account.
+    const cs_token_account_t *attested = cs_token_account_cache_find(token_account);
+    if (attested != NULL && attested->has_owner &&
+        memcmp(attested->owner, owner, PUBKEY_SIZE) != 0) {
+        PRINTF("finalize cs: account %.*H bound to an owner its attested state denies, refusing\n",
+               PUBKEY_SIZE,
+               token_account);
+        return -1;
+    }
     const cs_owner_binding_t *existing = NULL;
     for (size_t b = 0; b < map->count && existing == NULL; b++) {
         if (memcmp(map->bindings[b].token_account, token_account, PUBKEY_SIZE) == 0) {
             existing = &map->bindings[b];
         }
     }
-    // An account with two declared owners leaves the signer predicates and the hide rules
-    // reading whichever claim landed first, so the transaction is refused instead.
     if (existing != NULL && memcmp(existing->owner, owner, PUBKEY_SIZE) != 0) {
         PRINTF("finalize cs: account %.*H bound to two different owners, refusing to sign\n",
                PUBKEY_SIZE,
@@ -127,8 +143,12 @@ static int append_owner_binding(owner_binding_map_t *map,
         }
         map->bindings[map->count].token_account = token_account;
         map->bindings[map->count].owner = owner;
+        map->bindings[map->count].first_instruction_in_effect = declaring_instruction_index + 1;
         map->count++;
-        PRINTF("finalize cs: owner binding added for account %.*H\n", PUBKEY_SIZE, token_account);
+        PRINTF("finalize cs: owner binding added for account %.*H from instruction %d\n",
+               PUBKEY_SIZE,
+               token_account,
+               (int) (declaring_instruction_index + 1));
     }
     return 0;
 }
@@ -620,7 +640,7 @@ static bool amount_leaf_kind_is_readable(uint8_t kind) {
 }
 
 // Resolve everything local to one port except ARGUMENT_PATH values (filled by the
-// walker scatter) and the RESOLVE mint (deferred to the binding second pass).
+// walker scatter) and the RESOLVE mint (read from the binding map afterwards).
 static int resolve_port_local(const cs_transaction_t *cs_tx,
                               const MessageHeader *header,
                               const Instruction *instruction,
@@ -662,7 +682,7 @@ static int resolve_port_local(const cs_transaction_t *cs_tx,
         }
 
         // DIRECT non-ARGUMENT_PATH mint resolves now; RESOLVE waits for the binding
-        // map (second pass); ARGUMENT_PATH mint is filled by the walker scatter.
+        // map; ARGUMENT_PATH mint is filled by the walker scatter.
         if (port->has_token && port->token.kind == CS_TOKEN_KIND_DIRECT && port->token.has_value &&
             port->token.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
             const uint8_t *mint = resolve_pubkey_value_direct(cs_tx,
@@ -746,6 +766,107 @@ static int result_field_set_single(cs_instruction_result_t *result,
     return 0;
 }
 
+// Resolve one instruction's RESOLVE-kind port token mints through the binding map. Returns 0,
+// -1 on error.
+static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
+                                              const MessageHeader *header,
+                                              const Instruction *instruction,
+                                              const cs_instruction_template_t *template,
+                                              cs_resolved_port_t *resolved_ports,
+                                              const mint_binding_map_t *mint_map) {
+    for (size_t p = 0; p < template->port_count; p++) {
+        if (!template->ports[p].has_token ||
+            template->ports[p].token.kind != CS_TOKEN_KIND_RESOLVE) {
+            continue;
+        }
+        // A port declaring no leg carries no token identity to bind.
+        if (!resolved_ports[p].resolved) {
+            PRINTF("finalize cs: port %d account is unset, no mint to bind\n", (int) p);
+            continue;
+        }
+        const uint8_t *token_ref;
+        if (template->ports[p].token.has_account) {
+            token_ref = pubkey_from_account_index(cs_tx,
+                                                  header,
+                                                  instruction,
+                                                  template->ports[p].token.account_index);
+        } else {
+            token_ref = resolved_ports[p].account;
+        }
+        if (token_ref == NULL) {
+            PRINTF("finalize cs: port %d RESOLVE token reference unresolved\n", (int) p);
+            return -1;
+        }
+        const uint8_t *mint = lookup_mint_binding(mint_map, token_ref);
+        if (mint == NULL && template->ports[p].token.has_fallback_account) {
+            mint = pubkey_from_account_index(cs_tx,
+                                             header,
+                                             instruction,
+                                             template->ports[p].token.fallback_account_index);
+            if (mint == NULL) {
+                PRINTF("finalize cs: port %d fallback account unresolved\n", (int) p);
+                return -1;
+            }
+        }
+        // No binding and no declared fallback leaves the port without a mint. The token
+        // account's own address is not one, and writing it here would answer with a mint the
+        // descriptor never named instead of reporting that none was read.
+        if (mint == NULL) {
+            PRINTF("finalize cs: port %d RESOLVE token bound to no mint\n", (int) p);
+        }
+        resolved_ports[p].mint = mint;
+    }
+    return 0;
+}
+
+// Resolve one instruction's RESOLVE-kind reset token mints through the binding map. Returns 0,
+// -1 on error.
+static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
+                                               const MessageHeader *header,
+                                               const Instruction *instruction,
+                                               const cs_instruction_template_t *template,
+                                               cs_resolved_reset_t *resolved_resets,
+                                               const mint_binding_map_t *mint_map) {
+    for (size_t r = 0; r < template->account_reset_count; r++) {
+        if (!template->account_resets[r].has_token ||
+            template->account_resets[r].token.kind != CS_TOKEN_KIND_RESOLVE) {
+            continue;
+        }
+        const uint8_t *token_ref;
+        if (template->account_resets[r].token.has_account) {
+            token_ref = pubkey_from_account_index(cs_tx,
+                                                  header,
+                                                  instruction,
+                                                  template->account_resets[r].token.account_index);
+        } else {
+            token_ref = resolved_resets[r].account;
+        }
+        if (token_ref == NULL) {
+            PRINTF("finalize cs: reset %d RESOLVE token reference unresolved\n", (int) r);
+            return -1;
+        }
+        const uint8_t *mint = lookup_mint_binding(mint_map, token_ref);
+        if (mint == NULL && template->account_resets[r].token.has_fallback_account) {
+            mint = pubkey_from_account_index(
+                cs_tx,
+                header,
+                instruction,
+                template->account_resets[r].token.fallback_account_index);
+            if (mint == NULL) {
+                PRINTF("finalize cs: reset %d fallback account unresolved\n", (int) r);
+                return -1;
+            }
+        }
+        // No binding and no declared fallback leaves the reset in no domain, which is what
+        // stops it from being matched against another claim whose mint is equally unknown.
+        if (mint == NULL) {
+            PRINTF("finalize cs: reset %d RESOLVE token bound to no mint\n", (int) r);
+        }
+        resolved_resets[r].mint = mint;
+    }
+    return 0;
+}
+
 // Fill one result slot from one parsed instruction. Returns 0, -1 on error.
 static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   const MessageHeader *header,
@@ -755,8 +876,10 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   cs_instruction_result_t *result,
                                   const argument_match_set_t *match_set,
                                   idl_resolved_slot_t *walker_results,
+                                  size_t walked_index,
                                   mint_binding_map_t *mint_map,
                                   owner_binding_map_t *owner_map) {
+    PRINTF("finalize cs: walking instruction %d\n", (int) walked_index);
     if (idl_pool_provide(template->idl_type_pool,
                          template->idl_type_pool_size,
                          template->idl_root_type) != 0) {
@@ -932,32 +1055,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         }
     }
 
-    // Seed the mint-binding map from this instruction's MINT_ASSOC pair.
-    if (template->has_mint_assoc) {
-        const uint8_t *token_account = pubkey_from_account_index(cs_tx,
-                                                                 header,
-                                                                 instruction,
-                                                                 template->mint_assoc_account);
-        const uint8_t *mint = pubkey_from_account_index(cs_tx,
-                                                        header,
-                                                        instruction,
-                                                        template->mint_assoc_mint);
-        if (token_account == NULL || mint == NULL) {
-            PRINTF("finalize cs: mint_assoc index out of range\n");
-            return -1;
-        }
-        if (append_mint_binding(mint_map, token_account, mint) != 0) {
-            return -1;
-        }
-        // The merge engine's accountEffectsDisplayedElsewhere reads the pair per instruction,
-        // and the raw accounts list is compacted so it cannot recover them by slot index.
-        result->has_resolved_mint_assoc = true;
-        result->mint_assoc_token_account = token_account;
-        result->mint_assoc_mint = mint;
-    }
-
     // Resolve each port's local values (account, non-ARGUMENT_PATH amount and
-    // DIRECT mint). RESOLVE mints wait for the transaction-wide binding map.
+    // DIRECT mint). RESOLVE mints wait for the binding map.
     for (size_t p = 0; p < template->port_count; p++) {
         if (resolve_port_local(cs_tx,
                                header,
@@ -1028,7 +1127,7 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
             PRINTF("finalize cs: owner assoc account index out of range\n");
             return -1;
         }
-        if (append_owner_binding(owner_map, owner_token_account, owner) != 0) {
+        if (append_owner_binding(owner_map, owner_token_account, owner, walked_index) != 0) {
             return -1;
         }
         // The merge engine's accountEffectsDisplayedElsewhere reads the pair per instruction,
@@ -1038,8 +1137,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         result->owner_assoc_owner = owner;
     }
 
-    // Only the token_ref pubkey resolves here. Its mint waits for the second pass, once
-    // every MINT_ASSOC binding is collected.
+    // The mint reads below come before this instruction's own MINT_ASSOC joins the map, so
+    // they see only the bindings of earlier instructions and the attested states.
     for (size_t f = 0; f < template->display_field_count; f++) {
         const cs_display_field_t *field = &template->display_fields[f];
         if (field->source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
@@ -1062,17 +1161,61 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                     PRINTF("finalize cs: TOKEN account index out of range\n");
                     return -1;
                 }
-                result->field_mint[f] = token_ref;
+                result->field_mint[f] = resolve_field_mint(mint_map, token_ref);
                 break;
             }
             case CS_TOKEN_MINT_CONSTANT:
-                result->field_mint[f] = field->argument.format.token_amount.ref.mint;
+                result->field_mint[f] = resolve_field_mint(
+                    mint_map,
+                    field->argument.format.token_amount.ref.mint);
                 break;
             default:
                 PRINTF("finalize cs: unknown TOKEN mint_source %d\n",
                        field->argument.format.token_amount.mint_source);
                 return -1;
         }
+    }
+    resolve_port_display_mints(result, mint_map);
+    if (resolve_port_mints_for_instruction(cs_tx,
+                                           header,
+                                           instruction,
+                                           template,
+                                           result->resolved_ports,
+                                           mint_map) != 0) {
+        return -1;
+    }
+    if (resolve_reset_mints_for_instruction(cs_tx,
+                                            header,
+                                            instruction,
+                                            template,
+                                            result->resolved_resets,
+                                            mint_map) != 0) {
+        return -1;
+    }
+
+    // Seed the mint-binding map from this instruction's MINT_ASSOC pair, for the instructions
+    // after this one.
+    if (template->has_mint_assoc) {
+        const uint8_t *token_account = pubkey_from_account_index(cs_tx,
+                                                                 header,
+                                                                 instruction,
+                                                                 template->mint_assoc_account);
+        const uint8_t *mint = pubkey_from_account_index(cs_tx,
+                                                        header,
+                                                        instruction,
+                                                        template->mint_assoc_mint);
+        if (token_account == NULL || mint == NULL) {
+            PRINTF("finalize cs: mint_assoc index out of range\n");
+            return -1;
+        }
+        if (append_mint_binding(mint_map, token_account, mint) != 0) {
+            return -1;
+        }
+        // The merge engine's accountEffectsDisplayedElsewhere reads the pair per instruction,
+        // and the raw accounts list is compacted so it cannot recover them by slot index.
+        result->has_resolved_mint_assoc = true;
+        result->mint_assoc_token_account = token_account;
+        result->mint_assoc_mint = mint;
     }
     return 0;
 }
@@ -1085,6 +1228,7 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
                             const uint8_t *program_id,
                             size_t alt_writable_count,
                             cs_instruction_result_t *result,
+                            size_t walked_index,
                             mint_binding_map_t *mint_map,
                             owner_binding_map_t *owner_map) {
     const cs_instruction_template_t *template = cs_instruction_template_find(
@@ -1180,6 +1324,7 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
                                     result,
                                     &match_set,
                                     walker_results,
+                                    walked_index,
                                     mint_map,
                                     owner_map);
     }
@@ -1198,164 +1343,6 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
         APP_MEM_FREE_AND_NULL((void **) &match_set.paths);
     }
     return rc;
-}
-
-// Resolve one instruction's RESOLVE-kind port token mints through the completed binding
-// map. Returns 0, -1 on error.
-static int resolve_port_mints_for_instruction(const cs_transaction_t *cs_tx,
-                                              const MessageHeader *header,
-                                              const Instruction *instruction,
-                                              const cs_instruction_template_t *template,
-                                              cs_resolved_port_t *resolved_ports,
-                                              const mint_binding_map_t *mint_map) {
-    for (size_t p = 0; p < template->port_count; p++) {
-        if (!template->ports[p].has_token ||
-            template->ports[p].token.kind != CS_TOKEN_KIND_RESOLVE) {
-            continue;
-        }
-        // A port declaring no leg carries no token identity to bind.
-        if (!resolved_ports[p].resolved) {
-            PRINTF("finalize cs: port %d account is unset, no mint to bind\n", (int) p);
-            continue;
-        }
-        const uint8_t *token_ref;
-        if (template->ports[p].token.has_account) {
-            token_ref = pubkey_from_account_index(cs_tx,
-                                                  header,
-                                                  instruction,
-                                                  template->ports[p].token.account_index);
-        } else {
-            token_ref = resolved_ports[p].account;
-        }
-        if (token_ref == NULL) {
-            PRINTF("finalize cs: port %d RESOLVE token reference unresolved\n", (int) p);
-            return -1;
-        }
-        const uint8_t *mint = lookup_mint_binding(mint_map, token_ref);
-        if (mint == NULL && template->ports[p].token.has_fallback_account) {
-            mint = pubkey_from_account_index(cs_tx,
-                                             header,
-                                             instruction,
-                                             template->ports[p].token.fallback_account_index);
-            if (mint == NULL) {
-                PRINTF("finalize cs: port %d fallback account unresolved\n", (int) p);
-                return -1;
-            }
-        }
-        // No binding and no declared fallback leaves the port without a mint. The token
-        // account's own address is not one, and writing it here would answer with a mint the
-        // descriptor never named instead of reporting that none was read.
-        if (mint == NULL) {
-            PRINTF("finalize cs: port %d RESOLVE token bound to no mint\n", (int) p);
-        }
-        resolved_ports[p].mint = mint;
-    }
-    return 0;
-}
-
-// Resolve one instruction's RESOLVE-kind reset token mints through the completed binding map.
-// Returns 0, -1 on error.
-static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
-                                               const MessageHeader *header,
-                                               const Instruction *instruction,
-                                               const cs_instruction_template_t *template,
-                                               cs_resolved_reset_t *resolved_resets,
-                                               const mint_binding_map_t *mint_map) {
-    for (size_t r = 0; r < template->account_reset_count; r++) {
-        if (!template->account_resets[r].has_token ||
-            template->account_resets[r].token.kind != CS_TOKEN_KIND_RESOLVE) {
-            continue;
-        }
-        const uint8_t *token_ref;
-        if (template->account_resets[r].token.has_account) {
-            token_ref = pubkey_from_account_index(cs_tx,
-                                                  header,
-                                                  instruction,
-                                                  template->account_resets[r].token.account_index);
-        } else {
-            token_ref = resolved_resets[r].account;
-        }
-        if (token_ref == NULL) {
-            PRINTF("finalize cs: reset %d RESOLVE token reference unresolved\n", (int) r);
-            return -1;
-        }
-        const uint8_t *mint = lookup_mint_binding(mint_map, token_ref);
-        if (mint == NULL && template->account_resets[r].token.has_fallback_account) {
-            mint = pubkey_from_account_index(
-                cs_tx,
-                header,
-                instruction,
-                template->account_resets[r].token.fallback_account_index);
-            if (mint == NULL) {
-                PRINTF("finalize cs: reset %d fallback account unresolved\n", (int) r);
-                return -1;
-            }
-        }
-        // No binding and no declared fallback leaves the reset in no domain, which is what
-        // stops it from being matched against another claim whose mint is equally unknown.
-        if (mint == NULL) {
-            PRINTF("finalize cs: reset %d RESOLVE token bound to no mint\n", (int) r);
-        }
-        resolved_resets[r].mint = mint;
-    }
-    return 0;
-}
-
-// Second pass over every RESOLVE token reference a template carries, on its ports and on its
-// account resets alike, once the transaction's binding map is complete. Returns 0, -1 on
-// error.
-static int resolve_token_mints(const cs_transaction_t *cs_tx,
-                               cs_instruction_result_t *walked_instructions,
-                               size_t count,
-                               const mint_binding_map_t *mint_map) {
-    Parser parser = {cs_tx->transaction, cs_tx->transaction_size};
-    MessageHeader header;
-    if (parse_message_header(&parser, &header) != 0) {
-        PRINTF("finalize cs: token mint pass header parse failed\n");
-        return -1;
-    }
-    // walked_instructions[] is compacted, so the raw stream is skipped the same way to keep
-    // the two paired.
-    size_t walked_index = 0;
-    for (size_t i = 0; i < header.instructions_length; i++) {
-        Instruction instruction;
-        if (parse_instruction(&parser, &instruction) != 0) {
-            PRINTF("finalize cs: token mint pass instruction %d parse failed\n", (int) i);
-            return -1;
-        }
-        if (instruction.program_id_index >= header.pubkeys_header.pubkeys_length) {
-            PRINTF("finalize cs: token mint pass instruction %d program id index out of range\n",
-                   (int) i);
-            return -1;
-        }
-        if (memcmp(header.pubkeys[instruction.program_id_index].data,
-                   &compute_budget_program_id,
-                   PUBKEY_SIZE) == 0) {
-            continue;
-        }
-        if (walked_index >= count) {
-            PRINTF("finalize cs: token mint pass kept instruction count exceeds walked count\n");
-            return -1;
-        }
-        if (resolve_port_mints_for_instruction(cs_tx,
-                                               &header,
-                                               &instruction,
-                                               walked_instructions[walked_index].template,
-                                               walked_instructions[walked_index].resolved_ports,
-                                               mint_map) != 0) {
-            return -1;
-        }
-        if (resolve_reset_mints_for_instruction(cs_tx,
-                                                &header,
-                                                &instruction,
-                                                walked_instructions[walked_index].template,
-                                                walked_instructions[walked_index].resolved_resets,
-                                                mint_map) != 0) {
-            return -1;
-        }
-        walked_index++;
-    }
-    return 0;
 }
 
 // Parse one ComputeBudget instruction into the running fee summary. Returns 0, -1 on a
@@ -1403,9 +1390,8 @@ static bool attested_account_is_canonical_ata(const cs_token_account_t *entry) {
     return is_canonical;
 }
 
-// Extend the owner-binding map with the attested TOKEN_ACCOUNT_STATE bindings. Appending last
-// leaves the runtime-enforced transaction bindings in charge of any account both name.
-// Returns 0, -1 when the map is full.
+// Extend the owner-binding map with the attested TOKEN_ACCOUNT_STATE bindings, in effect for
+// every instruction. Returns 0, -1 when the map is full.
 static int append_attested_owner_bindings(owner_binding_map_t *map) {
     for (size_t i = 0; i < cs_token_account_cache_count(); i++) {
         const cs_token_account_t *entry = cs_token_account_cache_at(i);
@@ -1422,17 +1408,6 @@ static int append_attested_owner_bindings(owner_binding_map_t *map) {
             PRINTF("finalize cs: attested state %d carries an owner but no mint\n", (int) i);
             continue;
         }
-        bool already_bound = false;
-        for (size_t b = 0; b < map->count && !already_bound; b++) {
-            already_bound = (memcmp(map->bindings[b].token_account,
-                                    entry->account_address,
-                                    PUBKEY_SIZE) == 0);
-        }
-        if (already_bound) {
-            PRINTF("finalize cs: attested owner binding %d superseded by the transaction\n",
-                   (int) i);
-            continue;
-        }
         // An attested owner says who owns the account, not who may close it. Only a canonical
         // ATA starts with no close authority and needs its owner to sign for one.
         if (!attested_account_is_canonical_ata(entry)) {
@@ -1447,6 +1422,7 @@ static int append_attested_owner_bindings(owner_binding_map_t *map) {
         // The cache outlives the merge run, so its storage backs the borrowed pointers.
         map->bindings[map->count].token_account = entry->account_address;
         map->bindings[map->count].owner = entry->owner;
+        map->bindings[map->count].first_instruction_in_effect = 0;
         map->count++;
         PRINTF("finalize cs: attested owner binding added for account %.*H\n",
                PUBKEY_SIZE,
@@ -1511,31 +1487,13 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
                              program_id,
                              alt_writable_count,
                              result,
+                             *walked_instructions_count,
                              mint_map,
                              owner_map) != 0) {
             PRINTF("finalize cs: instruction %d walk failed\n", (int) i);
             return -1;
         }
         (*walked_instructions_count)++;
-    }
-
-    // Second pass: every MINT_ASSOC binding is collected, so each token reference can reach
-    // its mint.
-    for (size_t i = 0; i < *walked_instructions_count; i++) {
-        for (size_t f = 0; f < walked_instructions[i].resolved_count; f++) {
-            if (walked_instructions[i].field_mint[f] != NULL) {
-                walked_instructions[i].field_mint[f] = resolve_field_mint(
-                    mint_map,
-                    walked_instructions[i].field_mint[f]);
-            }
-        }
-        resolve_port_display_mints(&walked_instructions[i], mint_map);
-    }
-
-    // Resolve RESOLVE-kind port token mints against the same completed map.
-    if (resolve_token_mints(cs_tx, walked_instructions, *walked_instructions_count, mint_map) !=
-        0) {
-        return -1;
     }
 
     if (append_attested_owner_bindings(owner_map) != 0) {

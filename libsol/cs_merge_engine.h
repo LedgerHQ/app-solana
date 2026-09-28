@@ -180,10 +180,12 @@ typedef struct cs_instruction_result_s {
     const uint8_t *owner_assoc_owner;
 } cs_instruction_result_t;
 
-// One transaction-scoped token-account -> owner binding, seeded from OWNER_ASSOC.
+// One token-account -> owner binding, from OWNER_ASSOC or from an attested state.
 typedef struct cs_owner_binding_s {
     const uint8_t *token_account;
     const uint8_t *owner;
+    // Walked index of the first instruction the binding applies to.
+    size_t first_instruction_in_effect;
 } cs_owner_binding_t;
 
 // What one merge run needs besides the instruction results: the transaction-wide facts the
