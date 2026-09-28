@@ -63,7 +63,7 @@ int instruction_validate_allow_ALT(const Instruction *instruction, const Message
     // (index >= pubkeys_length). These are not present in the wire format and cannot be resolved
     // on the device. Their integrity is guaranteed by the swap tx_hash check (see ALT Option 2),
     // not by structural validation here. Any descriptor that needs to inspect a concrete account
-    // is gated separately by get_account_from_ins(), which fails closed on ALT indices.
+    // is gated separately by get_account_from_ins(), which returns -1 for an ALT index.
     return 0;
 }
 

@@ -7,7 +7,6 @@
 static bool is_on_curve_internal(const uint8_t compressed_point[PUBKEY_LENGTH]) {
     cx_ecpoint_t point;
     cx_err_t result;
-    bool is_on_curve;
     uint8_t compressed_point_tmp[PUBKEY_LENGTH];
 
     memset(&point, 0, sizeof(point));
@@ -20,18 +19,14 @@ static bool is_on_curve_internal(const uint8_t compressed_point[PUBKEY_LENGTH]) 
     // cx_decode_coord may hide the flag sign byte from the compressed point, we make a local copy
     memcpy(compressed_point_tmp, compressed_point, PUBKEY_LENGTH);
     int sign = cx_decode_coord(compressed_point_tmp, PUBKEY_LENGTH);
+    // Recovering x from y fails when no root exists, which is what an off-curve point looks like.
+    // Any other cx failure reads the same and ends in a derived address that matches nothing.
     result = cx_ecpoint_decompress(&point, compressed_point_tmp, PUBKEY_LENGTH, sign);
     if (result != CX_OK) {
-        PRINTF("cx_ecpoint_decompress failed %x\n", result);
+        PRINTF("cx_ecpoint_decompress failed %x, point is off the curve\n", result);
         return false;
     }
-
-    result = cx_ecpoint_is_on_curve(&point, &is_on_curve);
-    if (result != CX_OK) {
-        PRINTF("cx_ecpoint_is_on_curve failed %x\n", result);
-        return false;
-    }
-    return is_on_curve;
+    return true;
 }
 
 static bool is_on_curve(const uint8_t compressed_point[PUBKEY_LENGTH]) {
@@ -48,7 +43,7 @@ static int derivate_ata_candidate(const uint8_t *owner_account,
                                   const uint8_t *mint_account,
                                   uint8_t nonce,
                                   bool is_token_2022,
-                                  uint8_t (*derived_ata_candidate)[PUBKEY_LENGTH]) {
+                                  uint8_t derived_ata_candidate[PUBKEY_LENGTH]) {
     cx_sha256_t hash_ctx;
     cx_sha256_init(&hash_ctx);
     if (cx_hash_no_throw((cx_hash_t *) &hash_ctx, 0, owner_account, PUBKEY_LENGTH, NULL, 0) !=
@@ -107,7 +102,7 @@ static int derivate_ata_candidate(const uint8_t *owner_account,
                          CX_LAST,
                          NULL,
                          0,
-                         *derived_ata_candidate,
+                         derived_ata_candidate,
                          PUBKEY_LENGTH) != CX_OK) {
         PRINTF("ERROR: Failed to finalize hash\n");
         return -1;
@@ -116,43 +111,49 @@ static int derivate_ata_candidate(const uint8_t *owner_account,
     return 0;
 }
 
+int derive_canonical_associated_token_address(const uint8_t owner_account[PUBKEY_LENGTH],
+                                              const uint8_t mint_account[PUBKEY_LENGTH],
+                                              bool is_token_2022,
+                                              uint8_t derived_ata[PUBKEY_LENGTH]) {
+    // Nonce candidates go from 255 down to 0, matching the search order of official Solana
+    // libraries.
+    for (int nonce = 255; nonce >= 0; nonce--) {
+        if (derivate_ata_candidate(owner_account,
+                                   mint_account,
+                                   nonce,
+                                   is_token_2022,
+                                   derived_ata) != 0) {
+            PRINTF("Error derivate_ata_candidate for nonce %d\n", nonce);
+            return -1;
+        }
+        PRINTF("derived_ata candidate %.*H with nonce %d\n", PUBKEY_LENGTH, derived_ata, nonce);
+        if (!is_on_curve(derived_ata)) {
+            PRINTF("canonical ATA found with nonce %d\n", nonce);
+            return 0;
+        }
+        PRINTF("candidate is on the curve, trying the next nonce\n");
+    }
+
+    PRINTF("ERROR: Unable to find a valid nonce for ATA derivation\n");
+    return -1;
+}
+
 bool validate_associated_token_address(const uint8_t owner_account[PUBKEY_LENGTH],
                                        const uint8_t mint_account[PUBKEY_LENGTH],
                                        const uint8_t provided_ata[PUBKEY_LENGTH],
                                        bool is_token_2022) {
     uint8_t derived_ata[PUBKEY_LENGTH];
 
-    // Nonce candidates go from 255 down to 0 (256 total), matching the search order
-    // of official Solana libraries. Use int to allow natural loop termination.
     PRINTF("Trying to validate provided_ata %.*H\n", PUBKEY_LENGTH, provided_ata);
-    for (int nonce = 255; nonce >= 0; nonce--) {
-        // Worst case scenario is 256 hash + 256 memcmp. The performance hit is not noticeable.
-        if (derivate_ata_candidate(owner_account,
-                                   mint_account,
-                                   nonce,
-                                   is_token_2022,
-                                   &derived_ata) != 0) {
-            PRINTF("Error derivate_ata_candidate for nonce %d\n", nonce);
-            return false;
-        }
-        // Compare the derived ATA with the provided ATA
-        PRINTF("derived_ata %.*H with nonce %d\n", PUBKEY_LENGTH, derived_ata, nonce);
-
-        if (memcmp(derived_ata, provided_ata, PUBKEY_LENGTH) == 0) {
-            PRINTF("Successful ATA match\n");
-            // A valid ATA cannot be on the curve, check that the one we received is valid
-            // Official online libraries do it before the memcmp
-            // we do it after to do it at most once
-            if (is_on_curve(derived_ata)) {
-                PRINTF("Error, derived ATA is on the curve\n");
-                return false;
-            } else {
-                return true;
-            }
-        }
+    if (derive_canonical_associated_token_address(owner_account,
+                                                  mint_account,
+                                                  is_token_2022,
+                                                  derived_ata) != 0) {
+        PRINTF("ERROR: canonical ATA derivation failed\n");
+        return false;
     }
 
-    // We exhausted all nonces without matching the provided ATA
-    PRINTF("ERROR: Unable to find a valid nonce for ATA derivation\n");
-    return false;
+    bool matches = (memcmp(derived_ata, provided_ata, PUBKEY_LENGTH) == 0);
+    PRINTF("provided_ata is the canonical ATA: %d\n", matches);
+    return matches;
 }

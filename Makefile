@@ -34,9 +34,9 @@ APPNAME = "Solana"
 
 # Application version
 APPVERSION_M = 1
-APPVERSION_N = 16
-APPVERSION_P = 1
-APPVERSION = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)"
+APPVERSION_N = 17
+APPVERSION_P = 0
+APPVERSION = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)-rc1"
 
 # Application source files
 APP_SOURCE_PATH += src
@@ -96,8 +96,12 @@ ENABLE_DYNAMIC_ALLOC = 1
 ########################################
 #        SDK Stack protection          #
 ########################################
-# Undo STACK_PROTECTOR pending investigations
-# ENABLE_STACK_PROTECTOR=1
+ENABLE_STACK_PROTECTOR = 1
+
+########################################
+#       Link time optimization         #
+########################################
+ENABLE_LINK_TIME_OPTIMIZATION = 1
 # --8<-- [end:variables]
 
 ########################################
@@ -112,13 +116,6 @@ APP_SOURCE_FILES += ${BOLOS_SDK}/lib_standard_app/crypto_helpers.c
 APP_SOURCE_FILES += ${BOLOS_SDK}/lib_standard_app/swap_utils.c
 APP_SOURCE_FILES += ${BOLOS_SDK}/lib_standard_app/base58.c
 CFLAGS           += -I${BOLOS_SDK}/lib_standard_app/
-
-WITH_U2F?=0
-ifneq ($(WITH_U2F),0)
-    DEFINES         += HAVE_U2F HAVE_IO_U2F
-    DEFINES         += U2F_PROXY_MAGIC=\"~SOL\"
-		SDK_SOURCE_PATH += lib_u2f
-endif
 
 WITH_LIBSOL?=1
 ifneq ($(WITH_LIBSOL),0)

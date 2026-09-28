@@ -351,7 +351,7 @@ class TestsSolana:
 class SolanaPriorityFeesTests(GenericSolanaTests):
     def perform_final_tx(self, destination, send_amount, fees, memo):
         decoded_destination = SOLANA_ADDRESS_DECODER[destination]
-        # max_fee = FEE_LAMPORTS_PER_SIGNATURE * signatures + (unit_price * unit_limit) / MICRO_LAMPORT_MULTIPLIER
+        # max_fee = FEE_LAMPORTS_PER_SIGNATURE * signatures + ceil(unit_price * unit_limit / MICRO_LAMPORT_MULTIPLIER)
         # Message header hardcodes num_required_signatures = 2, so base fee = 10000
         # With unit_limit = MICRO_LAMPORT_MULTIPLIER, max_fee = 10000 + unit_price
         unit_limit = 1_000_000
@@ -474,6 +474,52 @@ class TestsSPLTokenCreate:
     def test_solana_spl_token_create_refuses_fee_below_compute_budget(self, backend, exchange_navigation_helper):
         with pytest.raises(ExceptionRAPDU) as e:
             test_class = SPLTokenCreateFeeBelowComputeBudgetTests(backend, exchange_navigation_helper)
+            test_class.run_test("swap_valid_1")
+        assert e.value.status == test_class.signature_refusal_error_code
+
+
+# An SPL transfer accepts a delegate as authority, so the device key can move a token account it
+# does not own. The debited account must be the canonical ATA of the signer.
+class SPLTokenDelegatedSourceTests(SPLTokenTests):
+    def perform_final_tx(self, destination, send_amount, fees, memo):
+        destination_ata = str(
+            get_associated_token_address(
+                Pubkey.from_string(destination),
+                Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR)
+            )
+        )
+
+        # A token account of the same mint owned by somebody else, delegated to the device key
+        delegated_source = get_associated_token_address(
+            Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
+            Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR)
+        )
+
+        transfer_instruction = transfer_checked(
+            TransferCheckedParams(
+                program_id=TOKEN_PROGRAM_ID,
+                source=delegated_source,
+                mint=Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR),
+                dest=Pubkey.from_string(destination_ata),
+                owner=self.sender_public_key,
+                amount=send_amount,
+                decimals=6  # Number of decimals for USDC token
+            )
+        )
+
+        sol = SolanaClient(self.backend)
+        message_data = sol.craft_tx([transfer_instruction], self.sender_public_key)
+        sol.enroll_ata(SOL.USDC_MINT_ADDRESS, destination_ata.encode('utf-8'), destination.encode('utf-8'))
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            pass
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+
+class TestsSPLTokenDelegatedSource:
+    def test_solana_spl_token_refuses_delegated_source(self, backend, exchange_navigation_helper):
+        with pytest.raises(ExceptionRAPDU) as e:
+            test_class = SPLTokenDelegatedSourceTests(backend, exchange_navigation_helper)
             test_class.run_test("swap_valid_1")
         assert e.value.status == test_class.signature_refusal_error_code
 
@@ -819,11 +865,6 @@ class SolanaDescriptorTests(SPLTokenTests):
         sol = SolanaClient(self.backend)
         sol.provide_instruction_descriptor(template_id=self.template_id_1, discriminator=bytes.fromhex("00" * 9))
 
-    def perform_final_tx_too_many_descriptors(self, destination, send_amount, fees, memo):
-        sol = SolanaClient(self.backend)
-        for x in range(16):
-            sol.provide_instruction_descriptor(template_id=self.template_id_1)
-
     def perform_final_tx_mismatch_template(self, destination, send_amount, fees, memo):
         sol = SolanaClient(self.backend)
         sol.provide_instruction_descriptor(template_id=self.template_id_1)
@@ -1145,7 +1186,6 @@ class TestsSolanaDescriptor:
         "perform_final_tx_bad_size_program_id_too_small",
         "perform_final_tx_bad_size_program_id_too_big",
         "perform_final_tx_discriminator_too_big",
-        "perform_final_tx_too_many_descriptors",
         "perform_final_tx_second_descriptor_non_mainnet",
         "perform_final_tx_no_descriptor",
         "perform_final_tx_mismatch_descriptor_count",

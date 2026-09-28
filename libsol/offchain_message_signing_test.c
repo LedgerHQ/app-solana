@@ -39,25 +39,6 @@ void test_application_domain_not_empty() {
     assert(is_offchain_application_domain_empty(&domain) == false);
 }
 
-// ── get_offchain_message_header_length ──────────────────────────────
-
-void test_header_length_v0() {
-    OffchainMessageHeader header = {0};
-    header.version = 0;
-    header.signers_length = 1;
-    // 16 (domain) + 1 (version) + 1 (signer_count) + 32 (1 signer)
-    // + 32 (app_domain) + 1 (format) + 2 (msg_length) = 85
-    assert(get_offchain_message_header_length(&header) == 85);
-}
-
-void test_header_length_v1() {
-    OffchainMessageHeader header = {0};
-    header.version = 1;
-    header.signers_length = 2;
-    // 16 (domain) + 1 (version) + 1 (signer_count) + 64 (2 signers) = 82
-    assert(get_offchain_message_header_length(&header) == 82);
-}
-
 // ── parse_offchain_message_header ───────────────────────────────────
 
 // Helper: build a V0 offchain message buffer
@@ -136,6 +117,9 @@ void test_parse_v0_happy_path() {
     assert(header.signers_length == 1);
     assert(memcmp(header.signers, signer, 32) == 0);
     assert(header.length == 5);
+    assert(parser.buffer == buf + len - 5);
+    assert(parser.buffer_length == 5);
+    assert(memcmp(parser.buffer, body, 5) == 0);
 }
 
 void test_parse_v1_happy_path() {
@@ -158,6 +142,9 @@ void test_parse_v1_happy_path() {
     assert(header.format == 0);
     assert(header.signers_length == 2);
     assert(header.length == 5);
+    assert(parser.buffer == buf + len - 5);
+    assert(parser.buffer_length == 5);
+    assert(memcmp(parser.buffer, body, 5) == 0);
 }
 
 void test_parse_wrong_domain() {
@@ -243,10 +230,6 @@ int main() {
     // is_offchain_application_domain_empty
     RUN_TEST(test_application_domain_empty);
     RUN_TEST(test_application_domain_not_empty);
-
-    // get_offchain_message_header_length
-    RUN_TEST(test_header_length_v0);
-    RUN_TEST(test_header_length_v1);
 
     // parse_offchain_message_header
     RUN_TEST(test_parse_v0_happy_path);

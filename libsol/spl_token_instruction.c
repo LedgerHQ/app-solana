@@ -727,6 +727,13 @@ int print_spl_token_transfer_info(const SplTokenTransferInfo *info,
         summary_item_set_pubkey(item, "Token address", info->mint_account);
     }
 
+    // The swap flow binds the debited account to the signer, so it needs the source in the summary
+    if (print_config->force_full_print) {
+        PRINTF("Source token account print\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey(item, "From (token account)", info->src_account);
+    }
+
     if (print_config->force_full_print || !print_config->user_input_is_ata_or_token_account) {
         PRINTF("Wallet account print\n");
         const char *to_address;
@@ -905,15 +912,15 @@ static int print_spl_token_close_account_info(const SplTokenCloseAccountInfo *in
 
 static int print_spl_token_freeze_account_info(const SplTokenFreezeAccountInfo *info,
                                                const PrintConfig *print_config) {
+    PRINTF("Print SPL token freeze account\n");
+
     SummaryItem *item;
 
     item = transaction_summary_primary_item();
     summary_item_set_pubkey(item, "Freeze token account", info->token_account);
 
-    if (print_config->expert_mode) {
-        item = transaction_summary_general_item();
-        summary_item_set_pubkey(item, "Token address", info->mint_account);
-    }
+    item = transaction_summary_general_item();
+    summary_item_set_pubkey(item, "Token address", info->mint_account);
 
     print_spl_token_sign(&info->sign, print_config);
 
@@ -922,15 +929,15 @@ static int print_spl_token_freeze_account_info(const SplTokenFreezeAccountInfo *
 
 static int print_spl_token_thaw_account_info(const SplTokenThawAccountInfo *info,
                                              const PrintConfig *print_config) {
+    PRINTF("Print SPL token thaw account\n");
+
     SummaryItem *item;
 
     item = transaction_summary_primary_item();
     summary_item_set_pubkey(item, "Thaw token account", info->token_account);
 
-    if (print_config->expert_mode) {
-        item = transaction_summary_general_item();
-        summary_item_set_pubkey(item, "Token address", info->mint_account);
-    }
+    item = transaction_summary_general_item();
+    summary_item_set_pubkey(item, "Token address", info->mint_account);
 
     print_spl_token_sign(&info->sign, print_config);
 

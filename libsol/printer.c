@@ -1,19 +1,22 @@
 #include <string.h>
 #include <limits.h>
-#include "os_error.h"
 #include "rfc3339.h"
+#include "app_mem_utils.h"
 #include "sol/printer.h"
 #include "util.h"
 
 // max amount is max uint64 scaled down: "18446744073.709551615"
 #define AMOUNT_MAX_SIZE 22
 
-int print_token_amount(uint64_t amount,
-                       const char *const asset,
-                       uint8_t decimals,
-                       char *out,
-                       const size_t out_length) {
+static int print_token_amount_internal(uint64_t amount,
+                                       const char *const asset,
+                                       uint8_t decimals,
+                                       char *out,
+                                       const size_t out_length) {
+    // The guard keeps the cast below value preserving
     BAIL_IF(out_length > INT_MAX);
+    // One digit and the NUL are the smallest output this can write
+    BAIL_IF(out_length < 2);
     uint64_t dVal = amount;
     const int outlen = (int) out_length;
     int i = 0;
@@ -62,17 +65,68 @@ int print_token_amount(uint64_t amount,
     return 0;
 }
 
+int print_token_amount(uint64_t amount,
+                       const char *const asset,
+                       uint8_t decimals,
+                       char *out,
+                       const size_t out_length) {
+    int status = print_token_amount_internal(amount, asset, decimals, out, out_length);
+    // The digits are written before the overflow is found, so the output holds no terminator
+    if (status != 0 && out_length > 0) {
+        PRINTF("Erasing the partially printed token amount\n");
+        memset(out, 0, out_length);
+    }
+    return status;
+}
+
+static int print_signed_token_amount_internal(int64_t amount,
+                                              const char *const asset,
+                                              uint8_t decimals,
+                                              char *out,
+                                              size_t out_length) {
+    BAIL_IF(out_length < 1);
+    uint64_t magnitude = (uint64_t) amount;
+    if (amount < 0) {
+        // Negating INT64_MIN overflows the signed domain, so the two's complement is taken in
+        // the unsigned one, where the magnitude is representable.
+        magnitude = (magnitude ^ 0xffffffffffffffff) + 1;
+        out[0] = '-';
+        out++;
+        out_length--;
+    }
+    return print_token_amount_internal(magnitude, asset, decimals, out, out_length);
+}
+
+int print_signed_token_amount(int64_t amount,
+                              const char *const asset,
+                              uint8_t decimals,
+                              char *out,
+                              size_t out_length) {
+    int status = print_signed_token_amount_internal(amount, asset, decimals, out, out_length);
+    // The sign is written apart from the magnitude, so the whole buffer is erased here
+    if (status != 0 && out_length > 0) {
+        PRINTF("Erasing the partially printed signed token amount\n");
+        memset(out, 0, out_length);
+    }
+    return status;
+}
+
 int print_amount(uint64_t amount, char *out, size_t out_length) {
     return print_token_amount(amount, "SOL", SOL_DECIMALS, out, out_length);
 }
 
 int print_sized_string(const SizedString *string, char *out, size_t out_length) {
+    if (out_length == 0) {
+        PRINTF("print_sized_string called with an empty output buffer\n");
+        return -1;
+    }
     size_t len = MIN(out_length, string->length);
     strncpy(out, string->string, len);
     if (string->length < out_length) {
         out[string->length] = '\0';
         return 0;
     } else {
+        PRINTF("Truncating sized string of length %llu\n", string->length);
         out[--out_length] = '\0';
         if (out_length != 0) {
             /* signal truncation */
@@ -83,9 +137,14 @@ int print_sized_string(const SizedString *string, char *out, size_t out_length) 
 }
 
 int print_string(const char *in, char *out, size_t out_length) {
+    if (out_length == 0) {
+        PRINTF("print_string called with an empty output buffer\n");
+        return -1;
+    }
     strncpy(out, in, out_length);
     int rc = (out[--out_length] != '\0');
     if (rc) {
+        PRINTF("Truncating string to %u characters\n", out_length);
         /* ensure the output is NUL terminated */
         out[out_length] = '\0';
         if (out_length != 0) {
@@ -120,20 +179,34 @@ int print_summary(const char *in,
                   size_t out_length,
                   size_t left_length,
                   size_t right_length) {
-    BAIL_IF(out_length <= (left_length + right_length + 2));
+    // Subtractions keep the capacity check free of wrap: both ends, "..", and the NUL must fit
+    if (left_length >= out_length || right_length >= out_length - left_length ||
+        out_length - left_length - right_length <= 2) {
+        PRINTF("Summary ends %u and %u do not fit in %u bytes\n",
+               left_length,
+               right_length,
+               out_length);
+        return 1;
+    }
     size_t in_length = strlen(in);
+    PRINTF("in_length=%u\n", in_length);
     if ((in_length + 1) > out_length) {
+        PRINTF("Shortening the input to its two ends\n");
         memcpy(out, in, left_length);
         out[left_length] = '.';
         out[left_length + 1] = '.';
         memcpy(out + left_length + 2, in + in_length - right_length, right_length);
         out[left_length + right_length + 2] = '\0';
     } else {
-        print_string(in, out, out_length);
+        PRINTF("Copying the input in full\n");
+        BAIL_IF(print_string(in, out, out_length));
     }
 
     return 0;
 }
+
+// Longest input encoded without pool memory. Every caller but a display descriptor passes 32.
+#define BASE58_STACK_INPUT_MAX 32
 
 static const char BASE58_ALPHABET[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C',
                                        'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M', 'N', 'P', 'Q',
@@ -141,21 +214,29 @@ static const char BASE58_ALPHABET[] = {'1', '2', '3', '4', '5', '6', '7', '8', '
                                        'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'm', 'n', 'o', 'p',
                                        'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'};
 
-int encode_base58(const void *in, size_t length, char *out, size_t maxoutlen) {
-    uint8_t tmp[64];
-    uint8_t buffer[64];
-    uint8_t j;
-    size_t start_at;
+// Base58 digits of `length` input bytes, NUL-terminated into `out`. `tmp` needs `length` bytes
+// of scratch, `buffer` needs `2 * length`. Returns -1 when the digits do not fit `maxoutlen`.
+static int base58_digits(const void *in,
+                         size_t length,
+                         char *out,
+                         size_t maxoutlen,
+                         uint8_t *tmp,
+                         uint8_t *buffer) {
+    // Digits fill `buffer` backwards from the end, under 1.37 per input byte.
+    size_t j = 2 * length;
     size_t zero_count = 0;
-    if (length > (sizeof(buffer) / 2)) {
-        return INVALID_PARAMETER;
+    size_t start_at;
+
+    // memmove is undefined for a NULL source, which an empty value passes.
+    if (length > 0) {
+        memmove(tmp, in, length);
     }
-    memmove(tmp, in, length);
+    // Leading zero bytes divide away, so they are re-emitted as '1' digits below.
     while ((zero_count < length) && (tmp[zero_count] == 0)) {
         ++zero_count;
     }
-    j = 2 * length;
     start_at = zero_count;
+    // Repeated division of the whole remaining value by 58, least significant digit first.
     while (start_at < length) {
         uint16_t remainder = 0;
         size_t div_loop;
@@ -176,13 +257,58 @@ int encode_base58(const void *in, size_t length, char *out, size_t maxoutlen) {
     while (zero_count-- > 0) {
         buffer[--j] = BASE58_ALPHABET[0];
     }
-    length = 2 * length - j;
-    if (maxoutlen < length + 1) {
-        return EXCEPTION_OVERFLOW;
+
+    size_t digit_count = 2 * length - j;
+    if (maxoutlen < digit_count + 1) {
+        PRINTF("base58_digits: %u digits do not fit in %u bytes\n",
+               (unsigned) digit_count,
+               (unsigned) maxoutlen);
+        return -1;
     }
-    memmove(out, (buffer + j), length);
-    out[length] = '\0';
+    memmove(out, (buffer + j), digit_count);
+    out[digit_count] = '\0';
     return 0;
+}
+
+int encode_base58(const void *in, size_t length, char *out, size_t maxoutlen) {
+    int status;
+
+    // The scratch is 3 * length, which wraps for a length near SIZE_MAX.
+    if (length > SIZE_MAX / 3) {
+        PRINTF("encode_base58: length %u overflows the scratch size\n", (unsigned) length);
+        return -1;
+    }
+    // Base58 never spells fewer digits than input bytes, so refuse before taking any scratch.
+    if (maxoutlen < length + 1) {
+        PRINTF("encode_base58: %u bytes never fit an output of %u bytes\n",
+               (unsigned) length,
+               (unsigned) maxoutlen);
+        return -1;
+    }
+
+    // Swap entry points run without an initialized allocator, so the 32-byte callers must stay
+    // on the stack.
+    if (length <= BASE58_STACK_INPUT_MAX) {
+        uint8_t tmp[BASE58_STACK_INPUT_MAX];
+        uint8_t buffer[2 * BASE58_STACK_INPUT_MAX];
+        status = base58_digits(in, length, out, maxoutlen, tmp, buffer);
+    } else {
+        // A descriptor can ask for base58 over any length, so a longer input takes pool
+        // scratch. No scratch byte is read before it is written, so it needs no zeroing.
+        uint8_t *scratch = APP_MEM_ALLOC(3 * length);
+        if (scratch == NULL) {
+            PRINTF("encode_base58: scratch allocation of %u bytes failed\n",
+                   (unsigned) (3 * length));
+            status = -1;
+        } else {
+            status = base58_digits(in, length, out, maxoutlen, scratch, scratch + length);
+            APP_MEM_FREE_AND_NULL((void **) &scratch);
+        }
+    }
+    if (status != 0) {
+        PRINTF("encode_base58: encoding %u bytes failed\n", (unsigned) length);
+    }
+    return status;
 }
 
 int print_i64(int64_t i64, char *out, size_t out_length) {
@@ -227,6 +353,62 @@ int print_u64(uint64_t u64, char *out, size_t out_length) {
     }
 
     return 0;
+}
+
+// Divide a little-endian array of `count` uint32_t limbs by 10 in place and
+// return the remainder. Used to render a 128-bit value one decimal digit at a
+// time without a native 128-bit integer type.
+static uint32_t divmod10_u32(uint32_t *limbs, size_t count) {
+    uint64_t remainder = 0;
+    for (size_t i = count; i-- > 0;) {
+        uint64_t current = (remainder << 32) | limbs[i];
+        limbs[i] = (uint32_t) (current / 10);
+        remainder = current % 10;
+    }
+    return (uint32_t) remainder;
+}
+
+int print_u128(const uint8_t value[16], char *out, size_t out_length) {
+    uint32_t limbs[4];
+    for (size_t i = 0; i < 4; i++) {
+        limbs[i] = (uint32_t) value[i * 4] | ((uint32_t) value[i * 4 + 1] << 8) |
+                   ((uint32_t) value[i * 4 + 2] << 16) | ((uint32_t) value[i * 4 + 3] << 24);
+    }
+    // Max u128 is 39 decimal digits.
+    char digits[39];
+    int count = 0;
+    if ((limbs[0] | limbs[1] | limbs[2] | limbs[3]) == 0) {
+        digits[count++] = '0';
+    } else {
+        while ((limbs[0] | limbs[1] | limbs[2] | limbs[3]) != 0) {
+            digits[count++] = (char) ('0' + divmod10_u32(limbs, 4));
+        }
+    }
+    BAIL_IF((size_t) count + 1 > out_length);
+    // Digits were produced least-significant first, so reverse into the output.
+    for (int i = 0; i < count; i++) {
+        out[i] = digits[count - 1 - i];
+    }
+    out[count] = '\0';
+    return 0;
+}
+
+int print_i128(const uint8_t value[16], char *out, size_t out_length) {
+    if ((value[15] & 0x80) == 0) {
+        return print_u128(value, out, out_length);
+    } else {
+        // Negative: render '-' then the two's-complement magnitude (~value + 1).
+        uint8_t magnitude[16];
+        uint16_t carry = 1;
+        for (size_t i = 0; i < 16; i++) {
+            uint16_t sum = (uint16_t) ((uint8_t) ~value[i]) + carry;
+            magnitude[i] = (uint8_t) (sum & 0xFF);
+            carry = sum >> 8;
+        }
+        BAIL_IF(out_length < 1);
+        out[0] = '-';
+        return print_u128(magnitude, out + 1, out_length - 1);
+    }
 }
 
 int print_timestamp(int64_t timestamp, char *out, size_t out_length) {

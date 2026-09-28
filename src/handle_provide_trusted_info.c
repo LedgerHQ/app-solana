@@ -19,6 +19,7 @@
 #include "handle_provide_trusted_info.h"
 #include "io.h"
 #include "app_mem_utils.h"
+#include "reply.h"
 
 trusted_info_t *g_trusted_info;
 
@@ -44,6 +45,15 @@ static int handle_provide_trusted_info_internal(void) {
 
     if (tlv_use_case_trusted_name(&payload, &tlv_output) != TLV_TRUSTED_NAME_SUCCESS) {
         PRINTF("tlv_use_case_trusted_name failed\n");
+        return -1;
+    }
+
+    if (!tlv_output.not_valid_after_received) {
+        PRINTF("Trusted info has no expiry\n");
+    } else if (is_expired(tlv_output.not_valid_after.major,
+                          tlv_output.not_valid_after.minor,
+                          tlv_output.not_valid_after.patch)) {
+        PRINTF("Error: expired trusted info\n");
         return -1;
     }
 
@@ -115,10 +125,8 @@ int handle_provide_trusted_info(void) {
     // prevent brute-force guesses
     roll_challenge();
     if (ret == 0) {
-        return io_send_sw(ApduReplySuccess);
+        return reply_sw(ApduReplySuccess);
     } else {
-        // Free the partially filled struct on failure to avoid leaking memory
-        reset_trusted_info();
-        return io_send_sw(ApduReplySolanaInvalidTrustedInfo);
+        return reply_sw(ApduReplySolanaInvalidTrustedInfo);
     }
 }

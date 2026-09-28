@@ -8,6 +8,7 @@
 #include "lib_standard_app/crypto_helpers.h"
 
 #include "utils.h"
+#include "ed25519_helpers.h"
 
 cx_err_t get_public_key(uint8_t publicKeyArray[static PUBKEY_LENGTH],
                         const uint32_t *derivationPath,
@@ -51,6 +52,50 @@ int get_pubkey_index(const Pubkey *needle,
         }
     }
     return -1;
+}
+
+int scan_header_for_signer(const uint32_t *derivation_path,
+                           uint32_t derivation_path_length,
+                           size_t *signer_index,
+                           const MessageHeader *header) {
+    Pubkey signer_pubkey;
+    cx_err_t cx_err = get_public_key(signer_pubkey.data, derivation_path, derivation_path_length);
+    if (cx_err != CX_OK) {
+        PRINTF("scan_header_for_signer: key derivation failed: %x\n", cx_err);
+        return -1;
+    }
+    // Only the first num_required_signatures accounts sign, so a key found past them is
+    // present in the message without being a party to it.
+    if (get_pubkey_index(&signer_pubkey,
+                         header->pubkeys,
+                         header->pubkeys_header.num_required_signatures,
+                         signer_index) != 0) {
+        PRINTF("scan_header_for_signer: device key is not a required signer\n");
+        return -1;
+    }
+    PRINTF("scan_header_for_signer: device key signs at index %d\n", (int) *signer_index);
+    return 0;
+}
+
+bool is_signer_associated_token_address(const uint32_t *derivation_path,
+                                        uint32_t derivation_path_length,
+                                        const uint8_t mint_account[PUBKEY_LENGTH],
+                                        const uint8_t token_account[PUBKEY_LENGTH],
+                                        bool is_token_2022) {
+    uint8_t signer_pubkey[PUBKEY_LENGTH];
+    cx_err_t cx_err = get_public_key(signer_pubkey, derivation_path, derivation_path_length);
+    if (cx_err != CX_OK) {
+        PRINTF("is_signer_associated_token_address: key derivation failed: %x\n", cx_err);
+        return false;
+    }
+    PRINTF("Derived signer_pubkey = %.*H\n", PUBKEY_LENGTH, signer_pubkey);
+
+    bool is_signer_ata = validate_associated_token_address(signer_pubkey,
+                                                           mint_account,
+                                                           token_account,
+                                                           is_token_2022);
+    PRINTF("token_account is the ATA of the signer: %d\n", is_signer_ata);
+    return is_signer_ata;
 }
 
 int read_derivation_path(const uint8_t *data_buffer,
@@ -161,4 +206,27 @@ void debug_print_u64(const char *prefix, uint64_t u64) {
     UNUSED(prefix);
     UNUSED(u64);
 #endif
+}
+
+bool is_expired(uint8_t major, uint8_t minor, uint16_t patch) {
+    bool expired = false;
+    PRINTF("Not valid after %u.%u.%u, application is %u.%u.%u\n",
+           major,
+           minor,
+           patch,
+           MAJOR_VERSION,
+           MINOR_VERSION,
+           PATCH_VERSION);
+    if (major != MAJOR_VERSION) {
+        PRINTF("Expiry decided by major version\n");
+        expired = major < MAJOR_VERSION;
+    } else if (minor != MINOR_VERSION) {
+        PRINTF("Expiry decided by minor version\n");
+        expired = minor < MINOR_VERSION;
+    } else {
+        PRINTF("Expiry decided by patch version\n");
+        expired = patch < PATCH_VERSION;
+    }
+    PRINTF("expired=%d\n", expired);
+    return expired;
 }

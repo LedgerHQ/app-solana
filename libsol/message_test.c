@@ -56,6 +56,9 @@ void test_process_message_body_too_few_ix_fail() {
     assert(process_message_body(NULL, 0, &print_config) == 1);
 }
 
+// No instruction-count cap remains. A batch of transfers larger than any
+// supported display combination is refused by the display layer, not by an
+// arbitrary count guard, returning -1 and parsing no instruction.
 void test_process_message_body_too_many_ix_fail() {
     Pubkey accounts[] = {
         {{171, 88, 202, 32, 185, 160, 182, 116, 130, 185, 73, 48, 13, 216, 170, 71, 172, 195, 165, 123, 87, 70, 130, 219, 5, 157, 240, 187, 26, 191, 158, 218}},
@@ -65,7 +68,7 @@ void test_process_message_body_too_many_ix_fail() {
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
     uint8_t xfer_ix[] = {2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0};
 
-#define TOO_MANY_IX (MAX_INSTRUCTIONS + 1)
+#define TOO_MANY_IX 7
 #define XFER_IX_LEN ARRAY_LEN(xfer_ix)
 
     uint8_t msg_body[TOO_MANY_IX * XFER_IX_LEN];
@@ -74,7 +77,7 @@ void test_process_message_body_too_many_ix_fail() {
         memcpy(start, xfer_ix, XFER_IX_LEN);
     }
     PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, TOO_MANY_IX}, .expert_mode = true };
-    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == 1);
+    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
 void test_process_message_body_data_too_short_fail() {
@@ -131,7 +134,10 @@ void test_process_message_body_ix_with_unknown_program_id_fail() {
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
-static void process_message_body_and_sanity_check(const uint8_t* message, size_t message_length, size_t expected_fields) {
+static void process_message_body_and_sanity_check_with_title(const uint8_t *message,
+                                                             size_t message_length,
+                                                             size_t expected_fields,
+                                                             const char *expected_title) {
     PrintConfig print_config = {0};
     print_config.expert_mode = true;
     Parser parser = { message, message_length };
@@ -143,11 +149,27 @@ static void process_message_body_and_sanity_check(const uint8_t* message, size_t
 
     enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
+    bool title_found = false;
     assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
     assert(num_kinds == expected_fields);
     for (size_t i = 0; i < num_kinds; i++) {
         assert(transaction_summary_display_item(i, DisplayFlagNone) == 0);
+        if (expected_title != NULL && strcmp(G_transaction_summary_title, expected_title) == 0) {
+            title_found = true;
+        }
     }
+    if (expected_title != NULL) {
+        assert(title_found);
+    }
+}
+
+static void process_message_body_and_sanity_check(const uint8_t *message,
+                                                  size_t message_length,
+                                                  size_t expected_fields) {
+    process_message_body_and_sanity_check_with_title(message,
+                                                     message_length,
+                                                     expected_fields,
+                                                     NULL);
 }
 
 // Compares the value shown by the only item of the finalized summary that carries this title
@@ -492,10 +514,13 @@ void test_process_message_body_create_stake_account_no_lockup() {
                 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
                 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                BYTES32_BS58_5
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 7);
+    process_message_body_and_sanity_check_with_title(message,
+                                                     sizeof(message),
+                                                     7,
+                                                     "Lockup authority");
 }
 
 void test_process_message_body_nonced_stake_create_with_seed_checked() {
@@ -1298,7 +1323,7 @@ void test_process_message_body_vote_authorize_both_checked_mismatched_accounts()
     process_message_body_and_expect_refusal(message, sizeof(message));
 }
 
-void test_process_message_body_vote_update_node_v1_0_7() {
+void test_process_message_body_vote_update_validator_id_with_trailing_data() {
     uint8_t message[] = {
         1, 1, 2,
         4,
@@ -1317,19 +1342,7 @@ void test_process_message_body_vote_update_node_v1_0_7() {
                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 4);
-
-    Pubkey expected_node = {{
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
-    }};
-    char bs58_expected[BASE58_PUBKEY_LENGTH];
-    encode_base58(&expected_node, sizeof(expected_node), bs58_expected, sizeof(bs58_expected));
-    char expected[SUMMARY_LENGTH + 2 + SUMMARY_LENGTH + 1];
-    print_summary(bs58_expected, expected, sizeof(expected), SUMMARY_LENGTH, SUMMARY_LENGTH);
-
-    transaction_summary_display_item(1, DisplayFlagNone); // node id
-    assert_string_equal(G_transaction_summary_text, expected);
+    process_message_body_and_expect_refusal(message, sizeof(message));
 }
 
 void test_process_message_body_vote_update_node_v1_0_8() {
@@ -3857,7 +3870,7 @@ int main() {
     RUN_TEST(test_process_message_body_vote_authorize_both_mismatched_accounts);
     RUN_TEST(test_process_message_body_vote_authorize_both_checked_mismatched_accounts);
     RUN_TEST(test_process_message_body_vote_update_commission);
-    RUN_TEST(test_process_message_body_vote_update_node_v1_0_7);
+    RUN_TEST(test_process_message_body_vote_update_validator_id_with_trailing_data);
     RUN_TEST(test_process_message_body_vote_update_node_v1_0_8);
     RUN_TEST(test_process_message_body_stake_delegate);
     RUN_TEST(test_process_message_body_stake_delegate_with_nonce);

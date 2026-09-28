@@ -394,15 +394,43 @@ int transaction_summary_get_item_amount(size_t item_index, uint64_t *amount) {
     return 0;
 }
 
+int transaction_summary_get_item_pubkey(size_t item_index, const Pubkey **pubkey) {
+    const SummaryItem *item = transaction_summary_find_item(item_index);
+
+    if (item == NULL) {
+        PRINTF("No summary item at index %u\n", item_index);
+        return -1;
+    }
+    if (item->kind != SummaryItemPubkey) {
+        PRINTF("Summary item %u is kind %d, not a pubkey\n", item_index, item->kind);
+        return -1;
+    }
+
+    *pubkey = item->pubkey;
+    return 0;
+}
+
 int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags) {
     const SummaryItem *item;
 
     item = transaction_summary_find_item(item_index);
     if (item == NULL) {
+        PRINTF("No summary item at index %u\n", item_index);
         return 1;
     }
 
     return transaction_summary_update_display_for_item(item, flags);
+}
+
+bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFlags flags) {
+    PRINTF("Checking that the %u summary items can be displayed\n", item_count);
+    for (size_t index = 0; index < item_count; index++) {
+        if (transaction_summary_display_item(index, flags) != 0) {
+            PRINTF("Summary item %u cannot be displayed\n", index);
+            return false;
+        }
+    }
+    return true;
 }
 
 #define SET_IF_USED(item, item_kinds, index) \

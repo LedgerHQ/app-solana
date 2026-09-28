@@ -79,6 +79,79 @@ void test_is_utf8_invalid_null() {
     assert(is_data_utf8(message, sizeof(message)) == false);
 }
 
+void test_encode_text_valid() {
+    uint8_t message[] = "hello world";
+    char out[32];
+    assert(encode_text(message, sizeof(message) - 1, out, sizeof(out)) == 11);
+    assert(strcmp(out, "hello world") == 0);
+}
+
+void test_encode_text_substitutes_control_bytes() {
+    // A control byte has no glyph, so it is drawn as the substitute and the row still says
+    // that content is there.
+    uint8_t newline[] = {'a', 0x0A, 'b'};
+    uint8_t del[] = {'a', 0x7F, 'b'};
+    char out[32];
+    assert(encode_text(newline, sizeof(newline), out, sizeof(out)) == 3);
+    assert(strcmp(out, "a?b") == 0);
+    assert(encode_text(del, sizeof(del), out, sizeof(out)) == 3);
+    assert(strcmp(out, "a?b") == 0);
+}
+
+void test_encode_text_substitutes_one_per_code_point() {
+    // Each code point gives one character whatever its byte count, so a four-byte emoji and a
+    // two-byte accent both shrink to a single substitute.
+    uint8_t emoji[] = {'a', 0xF0, 0x9F, 0x91, 0x8D, 'b'};
+    uint8_t accent[] = {'c', 'a', 'f', 0xC3, 0xA9};
+    char out[32];
+    assert(encode_text(emoji, sizeof(emoji), out, sizeof(out)) == 3);
+    assert(strcmp(out, "a?b") == 0);
+    assert(encode_text(accent, sizeof(accent), out, sizeof(out)) == 4);
+    assert(strcmp(out, "caf?") == 0);
+}
+
+void test_encode_text_substitutes_reserved_characters() {
+    // A host that spells the empty marker or the substitute gets the substitute back, so
+    // neither can be passed off as text the device wrote.
+    uint8_t marker[] = "<empty>";
+    uint8_t substitute[] = "ok?";
+    char out[32];
+    assert(encode_text(marker, sizeof(marker) - 1, out, sizeof(out)) == 7);
+    assert(strcmp(out, "?empty>") == 0);
+    assert(encode_text(substitute, sizeof(substitute) - 1, out, sizeof(out)) == 3);
+    assert(strcmp(out, "ok?") == 0);
+}
+
+void test_encode_text_rejects_malformed() {
+    // Bare continuation byte is not well-formed UTF-8, so the bytes are not the string the
+    // descriptor promised.
+    uint8_t message[] = {0x80};
+    char out[32];
+    assert(encode_text(message, sizeof(message), out, sizeof(out)) == -1);
+}
+
+void test_encode_text_rejects_nul() {
+    // An embedded NUL would truncate the displayed C-string, so it is rejected.
+    uint8_t nul[] = {'a', 0x00, 'b'};
+    char out[32];
+    assert(encode_text(nul, sizeof(nul), out, sizeof(out)) == -1);
+}
+
+void test_encode_text_rejects_overflow() {
+    uint8_t message[] = "hello";
+    char out[4];
+    assert(encode_text(message, sizeof(message) - 1, out, sizeof(out)) == -1);
+}
+
+// A length larger than any output buffer must be refused before the write loop starts.
+void test_encoders_reject_unholdable_length() {
+    uint8_t message[] = "hello";
+    char out[4];
+    assert(encode_hex(message, SIZE_MAX, out, sizeof(out)) == -1);
+    assert(encode_base64(message, SIZE_MAX, out, sizeof(out)) == -1);
+    assert(encode_text(message, SIZE_MAX, out, sizeof(out)) == -1);
+}
+
 int main() {
     RUN_TEST(test_is_ascii);
     RUN_TEST(test_is_ascii_invalid_end_char);
@@ -92,6 +165,15 @@ int main() {
     RUN_TEST(test_is_utf8_invalid_surrogate);
     RUN_TEST(test_is_utf8_invalid_3);
     RUN_TEST(test_is_utf8_invalid_null);
+
+    RUN_TEST(test_encode_text_valid);
+    RUN_TEST(test_encode_text_substitutes_control_bytes);
+    RUN_TEST(test_encode_text_substitutes_one_per_code_point);
+    RUN_TEST(test_encode_text_substitutes_reserved_characters);
+    RUN_TEST(test_encode_text_rejects_malformed);
+    RUN_TEST(test_encode_text_rejects_nul);
+    RUN_TEST(test_encode_text_rejects_overflow);
+    RUN_TEST(test_encoders_reject_unholdable_length);
 
     printf("passed\n");
     return 0;

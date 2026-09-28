@@ -17,6 +17,7 @@
 #include "handle_provide_instruction_descriptor.h"
 #include "ui_api.h"
 #include "io.h"
+#include "reply.h"
 
 // Accept amount + recipient (+ fees)
 static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
@@ -39,7 +40,12 @@ static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSAC
     }
 
     for (size_t i = 0; i < num_summary_steps; ++i) {
-        transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys);
+        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys) != 0) {
+            PRINTF("Failed to display summary item %u\n", i);
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_INTERNAL,
+                                   SWAP_EC_APP_GENERIC);
+        }
         PRINTF("Item (%d) '%s', '%s'\n",
                kinds[i],
                G_transaction_summary_title,
@@ -121,12 +127,36 @@ static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSAC
     return true;
 }
 
+// Binds the debited token account to the canonical ATA of the signer and the validated mint
+static bool check_swap_source_token_account(size_t item_index, bool is_token_2022) {
+    const Pubkey *source_account = NULL;
+    if (transaction_summary_get_item_pubkey(item_index, &source_account) != 0) {
+        PRINTF("Failed to read the source token account of item %u\n", item_index);
+        return false;
+    }
+
+    // An SPL transfer also accepts a delegate as authority, so the device key alone does not prove
+    // ownership of the debited account. The ATA derivation does.
+    if (!is_signer_associated_token_address(G_command.derivation_path,
+                                            G_command.derivation_path_length,
+                                            g_trusted_info->mint_address,
+                                            source_account->data,
+                                            is_token_2022)) {
+        PRINTF("Source token account is not the canonical ATA of the signer\n");
+        return false;
+    }
+
+    PRINTF("Source token account validated\n");
+    return true;
+}
+
 // Accept token amount + SOL recipient + mint + from + ATA recipient (+ fees)
 static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
                                       size_t num_summary_steps,
                                       bool is_token_2022) {
     bool amount_ok = false;
     bool mint_ok = false;
+    bool source_ata_ok = false;
     bool dest_ata_ok = false;
     bool dest_sol_address_ok = false;
     bool create_token_account_received = false;
@@ -152,7 +182,12 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     }
 
     for (size_t i = 0; i < num_summary_steps; ++i) {
-        transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys);
+        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys) != 0) {
+            PRINTF("Failed to display summary item %u\n", i);
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_INTERNAL,
+                                   SWAP_EC_APP_GENERIC);
+        }
         PRINTF("Item (%d) '%s', '%s'\n",
                kinds[i],
                G_transaction_summary_title,
@@ -266,8 +301,15 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                     }
                     mint_ok = true;
                 } else if (strcmp(G_transaction_summary_title, "From (token account)") == 0) {
-                    // SRC ACCOUNT
-                    break;
+                    if (!check_swap_source_token_account(i, is_token_2022)) {
+                        PRINTF("check_swap_source_token_account failed\n");
+                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                    SWAP_EC_ERROR_GENERIC,
+                                                    SWAP_EC_APP_SOURCE_ATA_VALIDATION_FAILED,
+                                                    "Source token account mismatch: %s",
+                                                    G_transaction_summary_text);
+                    }
+                    source_ata_ok = true;
                 } else if (strcmp(G_transaction_summary_title, "To (token account)") == 0) {
                     // Destination ATA
                     if (strcmp(g_trusted_info->encoded_token_address, G_transaction_summary_text) !=
@@ -333,20 +375,25 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     }
 
     // All expected elements should have been received and validated
-    PRINTF("amount_ok = %d\nmint_ok = %d\ndest_ata_ok = %d\ndest_sol_address_ok = %d\n",
-           amount_ok,
-           mint_ok,
-           dest_ata_ok,
-           dest_sol_address_ok);
-    if (!amount_ok || !mint_ok || !dest_ata_ok || !dest_sol_address_ok) {
-        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
-                                    SWAP_EC_ERROR_GENERIC,
-                                    SWAP_EC_APP_GENERIC,
-                                    "Missing token fields: amount=%d mint=%d ata=%d sol_addr=%d",
-                                    amount_ok,
-                                    mint_ok,
-                                    dest_ata_ok,
-                                    dest_sol_address_ok);
+    PRINTF(
+        "amount_ok = %d\nmint_ok = %d\nsource_ata_ok = %d\ndest_ata_ok = %d\n"
+        "dest_sol_address_ok = %d\n",
+        amount_ok,
+        mint_ok,
+        source_ata_ok,
+        dest_ata_ok,
+        dest_sol_address_ok);
+    if (!amount_ok || !mint_ok || !source_ata_ok || !dest_ata_ok || !dest_sol_address_ok) {
+        send_swap_error_with_string(
+            ApduReplySolanaSummaryFinalizeFailed,
+            SWAP_EC_ERROR_GENERIC,
+            SWAP_EC_APP_GENERIC,
+            "Missing token fields: amount=%d mint=%d src_ata=%d ata=%d sol_addr=%d",
+            amount_ok,
+            mint_ok,
+            source_ata_ok,
+            dest_ata_ok,
+            dest_sol_address_ok);
     }
 
     // The summed fees must fit in the fee validated by Exchange
@@ -463,25 +510,16 @@ static int handle_sign_message_ui(void) {
         // check_swap_validity exits back to Exchange on error so this code is unreachable in theory
         os_sched_exit(-1);
     } else {
+        // The review callback cannot report an error, so it exits the application on a
+        // format failure. Refuse the transaction here instead.
+        if (!transaction_summary_can_display_all_items(num_summary_steps, review_display_flags())) {
+            PRINTF("Error a summary item cannot be displayed\n");
+            return ApduReplySolanaSummaryFinalizeFailed;
+        }
         // We have been started from the dashboard, prompt the UI to the user as usual
         start_sign_message_ui(num_summary_steps);
         return 0;
     }
-}
-
-static int scan_header_for_signer(const uint32_t *derivation_path,
-                                  uint32_t derivation_path_length,
-                                  size_t *signer_index,
-                                  const MessageHeader *header) {
-    Pubkey signer_pubkey;
-    cx_err_t cx_err = get_public_key(signer_pubkey.data, derivation_path, derivation_path_length);
-    if (cx_err != CX_OK) {
-        return -1;
-    }
-    return get_pubkey_index(&signer_pubkey,
-                            header->pubkeys,
-                            header->pubkeys_header.num_required_signatures,
-                            signer_index);
 }
 
 int handle_sign_message_parse_message(void) {
@@ -489,7 +527,7 @@ int handle_sign_message_parse_message(void) {
          G_command.instruction != InsSignMessage &&
          G_command.instruction != InsSignMessagePreview) ||
         G_command.state != ApduStatePayloadComplete) {
-        return io_send_sw(ApduReplySdkInvalidParameter);
+        return reply_sw(ApduReplySdkInvalidParameter);
     }
     // Handle the transaction message signing
     Parser parser = {G_command.message, G_command.message_length};
@@ -508,7 +546,7 @@ int handle_sign_message_parse_message(void) {
 
     if (parse_message_header(&parser, header) != 0) {
         // This is not a valid Solana message
-        return io_send_sw(ApduReplySolanaInvalidMessage);
+        return reply_sw(ApduReplySolanaInvalidMessage);
     }
 
     // Ensure the requested signer is present in the header
@@ -517,14 +555,14 @@ int handle_sign_message_parse_message(void) {
                                &signer_index,
                                header) != 0) {
         PRINTF("scan_header_for_signer failed\n");
-        return io_send_sw(ApduReplySolanaInvalidMessageHeader);
+        return reply_sw(ApduReplySolanaInvalidMessageHeader);
     }
     print_config.signer_pubkey = &header->pubkeys[signer_index];
 
     if (G_command.non_confirm) {
         // UI confirmation is not optional for message signing.
         PRINTF("G_command.non_confirm refused\n");
-        return io_send_sw(ApduReplySdkNotSupported);
+        return reply_sw(ApduReplySdkNotSupported);
     }
 
     // Set the transaction summary
@@ -536,13 +574,13 @@ int handle_sign_message_parse_message(void) {
             // Parser should have refused at parsing handler step but let's double check
             PRINTF("instruction_descriptor_received outside of swap context\n");
             reset_saved_descriptors();
-            return io_send_sw(ApduReplySdkNotSupported);
+            return reply_sw(ApduReplySdkNotSupported);
         }
 
         if (G_command.is_preview_mode) {
             PRINTF("Preview mode not supported with instruction descriptors\n");
             reset_saved_descriptors();
-            return io_send_sw(ApduReplySdkNotSupported);
+            return reply_sw(ApduReplySdkNotSupported);
         }
 
         PRINTF("Using instruction descriptor\n");
@@ -550,9 +588,6 @@ int handle_sign_message_parse_message(void) {
                                                  parser.buffer_length,
                                                  &print_config) != 0) {
             PRINTF("Error in process_message_body_with_descriptor\n");
-            reset_saved_descriptors();
-            reset_trusted_info();
-            reset_dynamic_token_info();
             send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                    SWAP_EC_ERROR_GENERIC,
                                    SWAP_EC_APP_DESCRIPTOR_PROCESSING_FAILED);
@@ -567,17 +602,11 @@ int handle_sign_message_parse_message(void) {
                            CX_SHA256_SIZE);
             if (!check_swap_tx_hash(computed_tx_hash)) {
                 PRINTF("Transaction hash mismatch\n");
-                reset_saved_descriptors();
-                reset_trusted_info();
-                reset_dynamic_token_info();
                 send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                        SWAP_EC_ERROR_CROSSCHAIN_WRONG_METHOD,
                                        SWAP_EC_APP_TX_HASH_MISMATCH);
                 // Unreachable
             }
-            reset_saved_descriptors();
-            reset_trusted_info();
-            reset_dynamic_token_info();
             swap_finalize();
             // Unreachable
         }
@@ -586,7 +615,7 @@ int handle_sign_message_parse_message(void) {
             // Clear signing UI OR Swap bypass
             int ret = handle_sign_message_ui();
             if (ret != 0) {
-                return io_send_sw(ret);
+                return reply_sw(ret);
             }
             // If handle_sign_message_ui returned 0, it means it has started the UI and will send
             // the response async later, we just return here.
@@ -603,7 +632,7 @@ int handle_sign_message_parse_message(void) {
                 PRINTF("Blind signing is not enabled\n");
                 // Prompt the BS error + suggest settings change. We delegate this to UI module
                 start_blind_sign_error_ui();
-                return io_send_sw(ApduReplySdkNotSupported);
+                return reply_sw(ApduReplySdkNotSupported);
             } else {
                 // Blind sign allowed. Prepare UI items content.
                 // A refused message may have left items behind, start from a clean state
@@ -613,7 +642,7 @@ int handle_sign_message_parse_message(void) {
                 // Re-add the extension warning the reset above cleared
                 if (message_print_extension_warning() != 0) {
                     PRINTF("Failed to re-add the extension warning\n");
-                    return io_send_sw(ApduReplySolanaSummaryFinalizeFailed);
+                    return reply_sw(ApduReplySolanaSummaryFinalizeFailed);
                 }
 
                 SummaryItem *item = transaction_summary_primary_item();
@@ -637,7 +666,7 @@ int handle_sign_message_parse_message(void) {
                 // Call the blind sign UI we prepared above
                 int ret = handle_sign_message_ui();
                 if (ret != 0) {
-                    return io_send_sw(ret);
+                    return reply_sw(ret);
                 }
                 // If handle_sign_message_ui returned 0, it means it has started the UI and will
                 // send the response async later, we just return here.

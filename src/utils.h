@@ -5,6 +5,7 @@
 #include "apdu.h"
 #include "buffer.h"
 #include "sol/printer.h"
+#include "sol/parser.h"
 
 #ifndef _UTILS_H_
 #define _UTILS_H_
@@ -31,6 +32,21 @@ int get_pubkey_index(const Pubkey *needle,
                      const Pubkey *haystack,
                      size_t haystack_len,
                      size_t *index);
+
+// Locate the key the derivation path yields among the message's required signers, writing
+// its header index. Returns -1 when it cannot be derived or does not sign the message.
+int scan_header_for_signer(const uint32_t *derivation_path,
+                           uint32_t derivation_path_length,
+                           size_t *signer_index,
+                           const MessageHeader *header);
+
+// Whether the token account is the canonical associated token address of the key the derivation
+// path yields, for the given mint. Returns false when the key cannot be derived.
+bool is_signer_associated_token_address(const uint32_t *derivation_path,
+                                        uint32_t derivation_path_length,
+                                        const uint8_t mint_account[PUBKEY_LENGTH],
+                                        const uint8_t token_account[PUBKEY_LENGTH],
+                                        bool is_token_2022);
 
 /**
  * Deserialize derivation path from raw bytes.
@@ -76,6 +92,9 @@ int set_result_sign_message(void);
 int copy_and_decode_pubkey(const buffer_t in_encoded_address,
                            char *out_encoded_address,
                            uint8_t *decoded_address);
+
+// Returns true when the application version is higher than the given version
+bool is_expired(uint8_t major, uint8_t minor, uint16_t patch);
 
 void debug_print_u64(const char *prefix, uint64_t u64);
 
