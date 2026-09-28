@@ -2752,10 +2752,11 @@ static bool port_effect_covered_somewhere(const cs_resolved_port_t *hidden_port,
             }
             if (hidden_moves_value &&
                 walked_instructions[j].template->ports[p].direction != CS_PORT_DIRECTION_INPUT) {
-                PRINTF("port_effect_covered_somewhere: survivor %d port %d does not spend the "
-                       "target\n",
-                       (int) j,
-                       (int) p);
+                PRINTF(
+                    "port_effect_covered_somewhere: survivor %d port %d does not spend the "
+                    "target\n",
+                    (int) j,
+                    (int) p);
             } else if (port_effect_is_covered(hidden_port,
                                               &walked_instructions[j].resolved_ports[p])) {
                 PRINTF("port_effect_covered_somewhere: survivor %d re-displays the port\n",

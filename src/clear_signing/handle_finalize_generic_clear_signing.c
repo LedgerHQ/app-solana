@@ -63,8 +63,7 @@ static int append_mint_binding(mint_binding_map_t *map,
                                const uint8_t *token_account,
                                const uint8_t *mint) {
     const cs_token_account_t *attested = cs_token_account_cache_find(token_account);
-    if (attested != NULL && attested->has_mint &&
-        memcmp(attested->mint, mint, PUBKEY_SIZE) != 0) {
+    if (attested != NULL && attested->has_mint && memcmp(attested->mint, mint, PUBKEY_SIZE) != 0) {
         PRINTF("finalize cs: account %.*H bound to a mint its attested state denies, refusing\n",
                PUBKEY_SIZE,
                token_account);
