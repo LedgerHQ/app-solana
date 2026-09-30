@@ -135,7 +135,11 @@ static int handle_apdu(int rx) {
         case InsSignMessagePreview:
             if (G_called_from_swap) {
                 PRINTF("Preview mode not supported in swap context\n");
-                return reply_sw(ApduReplySdkNotSupported);
+                // Temp workaround of DMK sending a MessagePreview signature in swap mode
+                // TODO: remove the workaround (keeping the descriptors in memory) when DMK stops
+                // return reply_sw(ApduReplySdkNotSupported);
+                apdu_free_message(&G_command);
+                return io_send_sw(ApduReplySdkNotSupported);
             }
             G_command.is_preview_mode = true;
             return handle_sign_message_parse_message();
