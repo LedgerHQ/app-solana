@@ -11,11 +11,8 @@
 #include "handle_provide_transaction_check.h"
 #endif
 
-// Teardown performed just before every reply. A mid-assembly chunk ACK (success while the payload
-// is still in progress) keeps its buffer; every other reply releases it. An error reply also
-// abandons the whole signing session: the clear-signing session, the token-metadata pools the
-// sign would have consumed, and the delayed-sign fingerprint.
 static void pre_send_teardown(uint16_t sw) {
+    // A success reply to an intermediate chunk keeps the buffer for the next chunk
     if (sw != ApduReplySuccess || G_command.state != ApduStatePayloadInProgress) {
         apdu_free_message(&G_command);
     }

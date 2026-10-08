@@ -1,10 +1,8 @@
 #pragma once
 
-// Host-side mock of the Ledger cx.h crypto API, limited to the SHA-256 surface
-// used by libsol modules (cs_substructure). Backed by the vendored public-domain
-// SHA-256 in mock_sha256.c so unit tests compute real digests without any system
-// crypto dependency. The device firmware uses the real SDK cx.h; this shim is
-// only on the test include path (-Imock).
+// Host-side mock of the SHA-256 API of the SDK cx.h, on the test include path (-Imock) only. The
+// vendored public-domain SHA-256 of mock_sha256.c computes real digests without a system crypto
+// library. The device firmware uses the real SDK cx.h.
 
 #include <assert.h>
 #include <stddef.h>

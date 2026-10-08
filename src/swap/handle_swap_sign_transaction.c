@@ -31,12 +31,9 @@ bool swap_copy_transaction_parameters(create_transaction_parameters_t *params) {
     swap_validated_t swap_validated;
     memset(&swap_validated, 0, sizeof(swap_validated));
 
-    // destination_address_extra_id: a raw pointer into Exchange's memory with no length field.
-    //
-    // SIZE CONTRACT (enforced by Exchange, cannot be verified here):
-    //   EXTRA_ID_TYPE_NATIVE:          buffer must be >= EXTRA_ID_NATIVE_MIN_SIZE bytes
-    //   EXTRA_ID_TYPE_SOLANA_TEMPLATE: buffer must be >= EXTRA_ID_SOLANA_TEMPLATE_MIN_SIZE bytes
-    // See swap_common.h for the expected binary layout of each type.
+    // destination_address_extra_id is a raw pointer into the memory of Exchange, with no length.
+    // Exchange guarantees the EXTRA_ID_*_MIN_SIZE of each type. The application cannot verify it.
+    // swap_common.h gives the layout of each type.
     if (params->destination_address_extra_id != NULL) {
         switch (params->destination_address_extra_id[0]) {  // byte [0]: type
             case EXTRA_ID_TYPE_NATIVE:
@@ -100,7 +97,7 @@ bool swap_copy_transaction_parameters(create_transaction_parameters_t *params) {
         return false;
     }
 
-    // Save amount
+    // Save fee
     if (!swap_str_to_u64(params->fee_amount, params->fee_amount_length, &swap_validated.fee)) {
         return false;
     }
@@ -229,7 +226,6 @@ bool check_swap_recipient(const char *text) {
     }
 }
 
-// Check that the recipient in parameter is the same as the previously saved recipient
 int get_swap_recipient(uint8_t recipient_address[PUBKEY_SIZE]) {
     if (!G_swap_validated.initialized) {
         PRINTF("Error get_swap_recipient !G_swap_validated.initialized\n");

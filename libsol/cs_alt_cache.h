@@ -1,17 +1,8 @@
 #pragma once
 
-// Address Lookup Table (ALT) resolution cache for clear signing.
-//
-// Owns the signed ALT_RESOLUTION descriptors streamed by PROVIDE ALT RESOLUTION
-// (0x28) during the Phase A descriptor preload. Each descriptor binds a single
-// ALT entry, keyed by (alt_address, entry_index), to the concrete public key it
-// resolves to. Versioned (v0) transactions reference accounts loaded from an ALT
-// by an index beyond the statically listed keys; the finalize step maps such an
-// index back to its (alt_address, entry_index) origin and looks up the attested
-// resolved address here.
-//
-// The cache lives on the heap (allocated on demand, released on reset) and is
-// session-scoped, mirroring cs_token_account_cache and the enum cache.
+// Heap cache of the signed ALT_RESOLUTION descriptors (PROVIDE ALT RESOLUTION, 0x28), keyed by
+// (alt_address, entry_index). It resolves an ALT-loaded account index of a v0 transaction to its
+// public key. Allocated on demand, released on reset, kept for the session.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -40,7 +31,6 @@ int cs_alt_cache_add(const uint8_t alt_address[PUBKEY_SIZE],
 // provided for that entry.
 const uint8_t *cs_alt_cache_find(const uint8_t alt_address[PUBKEY_SIZE], uint8_t entry_index);
 
-// Number of cached ALT resolutions.
 size_t cs_alt_cache_count(void);
 
 // Release the cache, returning to the empty state. Safe when none allocated.

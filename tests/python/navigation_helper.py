@@ -106,14 +106,13 @@ class NavigationHelper:
                                                         test_case_name=self._test_name + "_review",
                                                         screen_change_before_first_instruction=False)
 
-    # Compare the screen the application shows after a refusal, as snapshot `snap_index` of the
-    # `_choice` directory. Ragger raises the refusal response as soon as it is available, and it
-    # looks for it before it sends the tick that draws that screen, so a snapshot taken by the
-    # navigator after the refusing action loses the race on the devices that need the tick.
-    # Driving the ticks here gives the same screens on every device.
+    # Compares the refusal screen as snapshot `snap_index` of the `_choice` directory
     def _compare_refusal_screen(self, snap_index: int):
         self._backend.pause_ticker()
         try:
+            # Ragger raises the refusal response before the tick that draws the refusal screen, so a
+            # navigator snapshot misses that screen on the devices that need the tick. Send the
+            # ticks here to get the same screens on every device.
             for _ in range(REFUSAL_SCREEN_TICKS):
                 if self._backend.compare_screen_with_text(REFUSAL_SCREEN_TEXT):
                     break

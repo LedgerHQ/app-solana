@@ -28,6 +28,7 @@ bool check_swap_fee_raw_less_or_equal(uint64_t lamports);
 
 bool check_swap_recipient(const char *text);
 
+// Decodes the base58 recipient that Exchange validated
 int get_swap_recipient(uint8_t recipient_address[PUBKEY_SIZE]);
 
 // Reports whether the swap validated by Exchange pays with a token

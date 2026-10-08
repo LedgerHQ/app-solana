@@ -1,4 +1,4 @@
-// Argument-path checker. See idl_path.h for the contract.
+// Argument-path checker. See idl_path.h.
 
 #include <string.h>
 

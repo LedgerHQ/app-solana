@@ -96,7 +96,7 @@ static int process_message_body_inner(const uint8_t *message_body,
     Parser parser = {message_body, message_body_length};
     for (size_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
         Instruction instruction;
-        // Every account is displayed and be resolvable in the statically listed keys, reject ALT
+        // Refuse ALT-loaded accounts because the screen must show each account pubkey
         if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header, false) !=
             0) {
             PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n",
@@ -300,7 +300,7 @@ int process_message_body_with_descriptor(const uint8_t *message_body,
         Instruction instruction;
         // Swap + descriptor path: ALT-loaded account indices are tolerated here, their integrity is
         // sealed by the swap tx_hash check. Concrete account inspection is gated by
-        // get_account_from_ins() which returns -1 for an ALT index.
+        // get_account_from_ins() which returns NULL for an ALT index.
         if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header, true) !=
             0) {
             PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n",
@@ -318,7 +318,6 @@ int process_message_body_with_descriptor(const uint8_t *message_body,
         }
     }
 
-    // Skip address table lookups for versioned messages
     if (header->versioned) {
         if (skip_address_table_lookups(&parser) != 0) {
             PRINTF("Error skip_address_table_lookups\n");

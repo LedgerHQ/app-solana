@@ -46,12 +46,9 @@ class TestTransactionCheck:
 
     def test_transaction_check_state_cleared_after_sign(self, backend, sol: SolanaClient,
                                                         navigation_helper, scenario_navigator, test_name):
-        """TX check state should be cleared after signing, so a second sign without
-        a new TX check APDU must not see stale validation data.
-        Run with -s and grep for '[TX CHECK]' to verify:
-        - First sign:  '[TX CHECK] Validation PASSED'
-        - Second sign: '[TX CHECK] No transaction check data received' → W3C_ISSUE_WARN
-        """
+        """A second sign without a new TX check APDU does not reuse the first check result.
+        With -s, the logs show '[TX CHECK] Validation PASSED' for the first sign and
+        '[TX CHECK] No transaction check data received' for the second sign."""
         if backend.device.is_nano:
             pytest.skip("Transaction Check not supported on Nano devices")
         navigation_helper.enable_transaction_check()
@@ -172,9 +169,9 @@ class TestTransactionCheck:
                             NavIns(NavInsID.TOUCH, coordinates),
                             # Quit QR code
                             NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT,
-                            # Quit warning details screen
                         ]
                     nav += [
+                        # Quit warning details screen
                         NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT,
                         # Bottom left reject TX
                         NavInsID.USE_CASE_REVIEW_REJECT,
@@ -218,10 +215,8 @@ class TestTransactionCheck:
 
     def test_transaction_check_with_hook_warning(self, backend, sol: SolanaClient,
                                                  navigation_helper, scenario_navigator):
-        """TX check risk warning combined with Transfer Hook should show both warnings.
-        The flow is: hook choice screen -> W3C risk warning -> review -> sign.
-        Both warning systems must coexist: the hook is a pre-review choice,
-        and the W3C warning is part of the NBGL advanced review flow."""
+        """A TX check risk and a transfer hook give two warnings. The hook warning is a choice
+        screen before the review, and the W3C risk warning is part of the NBGL advanced review."""
         if backend.device.is_nano:
             pytest.skip("Transaction Check not supported on Nano devices")
         navigation_helper.enable_transaction_check()
@@ -272,12 +267,7 @@ class TestTransactionCheck:
             scenario_navigator.review_approve_with_warning(nb_warnings=2)
 
     def test_transaction_check_settings_toggle_flow(self, backend, sol: SolanaClient, test_name, navigation_helper, scenario_navigator):
-        """End-to-end settings toggle flow:
-        1. First toggle triggers consent screen (opt-in), accept it
-        2. Second toggle disables directly (no consent), third re-enables directly
-        3. Provide risk TX check, sign and verify 'Risk detected' warning
-        4. Provide threat TX check, sign and verify 'Threat detected' warning
-        """
+        """Toggles the setting on, off and on, then signs with a risk report and a threat report."""
         if backend.device.is_nano:
             pytest.skip("Transaction Check not supported on Nano devices")
 
@@ -330,7 +320,6 @@ class TestTransactionCheck:
         assert e.value.status == ErrorType.UNIMPLEMENTED_INSTRUCTION
 
     def test_transaction_check_opt_in_rejected_on_nano(self, backend, sol: SolanaClient):
-        """TX check opt-in APDU should be rejected on Nano devices"""
         if not backend.device.is_nano:
             pytest.skip("This test is exclusive to Nano devices")
         with pytest.raises(ExceptionRAPDU) as e:
@@ -339,10 +328,8 @@ class TestTransactionCheck:
 
 
 class TestTransactionCheckBlindSigning:
-    """Tests combining blind signing (unrecognized TX) with Transaction Check.
-    Blind signing triggers when the transaction cannot be parsed/displayed clearly.
-    When TX check is also enabled, both BLIND_SIGNING_WARN and W3C warning bits
-    are set in the NBGL warning struct."""
+    """Blind signing of an unrecognized transaction combined with Transaction Check. Both
+    BLIND_SIGNING_WARN and W3C warning bits are set in the NBGL warning struct."""
 
     @staticmethod
     def _craft_blind_signing_tx(sol):

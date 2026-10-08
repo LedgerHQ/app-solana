@@ -59,8 +59,8 @@ static bool handle_discriminator(const tlv_data_t *data, tlv_out_t *out) {
     return get_buffer_from_tlv_data(data, &out->discriminator, 0, G_command.message_length);
 }
 
-// Minimum size 0: an empty OPERATION_TYPE declares a hidden instruction.
 static bool handle_operation_type(const tlv_data_t *data, tlv_out_t *out) {
+    // Minimum size 0: an empty OPERATION_TYPE declares a hidden instruction.
     return get_buffer_from_tlv_data(data, &out->operation_type, 0, G_command.message_length);
 }
 

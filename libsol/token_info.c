@@ -837,7 +837,7 @@ const uint8_t *get_hardcoded_token_mint_address(const char *ticker, bool *is_tok
         return NULL;
     }
 
-    // No 2022 tokens are hardcoded in the application and will ever be
+    // No Token-2022 token is hardcoded in the application, and none ever will be
     *is_token_2022_kind = false;
 
     for (size_t i = 0; i < ARRAY_LENGTH(TOKEN_REGISTRY); i++) {

@@ -34,5 +34,4 @@ def pytest_collection_modifyitems(config, items):
         # Sort by node id as usual
         return item.nodeid
 
-    # re-order the items using the param_part function as key
     items[:] = sorted(items, key=param_part)

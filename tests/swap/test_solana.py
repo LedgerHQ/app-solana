@@ -60,11 +60,7 @@ LIFI_DUMMY_ALT = (bytes(LIFI_DUMMY_STORAGE_ACCOUNT), [0, 1], [2])
 
 
 def _build_lifi_instructions(send_amount, receiver_str, is_token_2022, mint_address_str, sender_public_key, custom_program_id):
-    """Build the full LiFi instruction list and matching descriptor params.
-
-    Returns (instructions_list, descriptor_params_list) where descriptor_params_list
-    is a list of kwarg dicts for provide_instruction_descriptor (without template_id).
-    """
+    """Returns the LiFi instructions and the provide_instruction_descriptor kwargs of each, without template_id."""
     mint_pubkey = Pubkey.from_string(mint_address_str)
     receiver_pubkey = Pubkey.from_string(receiver_str)
     if is_token_2022:
@@ -402,7 +398,6 @@ class SPLTokenTests(GenericSolanaTests):
             )
         )
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(self.sender_public_key, Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR))
 
         # Create the transaction
@@ -524,9 +519,8 @@ class TestsSPLTokenDelegatedSource:
         assert e.value.status == test_class.signature_refusal_error_code
 
 
-# Wrapped SOL is a token whose ticker is identical to the ticker of the native coin.
-# The asset kind comes from the Exchange parameters, so a wrapped SOL swap must still require an
-# SPL transfer of the wrapped SOL mint.
+# Wrapped SOL has the same ticker as the native coin. The Exchange parameters give the asset kind,
+# so the swap must use an SPL transfer of the wrapped SOL mint.
 class WrappedSolTests(SPLTokenTests):
     currency_configuration = cal.SOL_WSOL_CURRENCY_CONFIGURATION
 
@@ -598,9 +592,6 @@ class SPLToken2022Tests(SPLTokenTests):
                 token_program_id=TOKEN_2022_PROGRAM_ID,
             )
         )
-        # Get the sender public key
-
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(
             self.sender_public_key,
             Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR),
@@ -635,9 +626,6 @@ class SPLToken2022Tests(SPLTokenTests):
                 token_program_id=TOKEN_2022_PROGRAM_ID,
             )
         )
-        # Get the sender public key
-
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(
             self.sender_public_key,
             Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR),
@@ -672,9 +660,6 @@ class SPLToken2022Tests(SPLTokenTests):
                 token_program_id=TOKEN_2022_PROGRAM_ID,
             )
         )
-        # Get the sender public key
-
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(
             self.sender_public_key,
             Pubkey.from_string(SOL.USDC_MINT_ADDRESS_STR),

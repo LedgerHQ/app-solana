@@ -1,11 +1,8 @@
 #pragma once
 
-// Display renderer for clear signing.
-//
-// Receives survived instruction results (post-merge) and formats each resolved
-// leaf into a structured representation: a list of instruction groups each
-// holding key/value fields, plus optional transaction-level fields (fees).
-// The NBGL flat-index callback is computed on the fly from this structure.
+// Display renderer for clear signing. Formats each resolved leaf of the survived (post-merge)
+// instruction results into instruction groups of key/value fields, plus optional
+// transaction-level fields (fees). The NBGL flat-index callback is computed on the fly from them.
 
 #include <stdbool.h>
 #include <stddef.h>

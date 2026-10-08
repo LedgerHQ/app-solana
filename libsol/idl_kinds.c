@@ -1,12 +1,9 @@
 #include "idl_kinds.h"
 #include "os_print.h"
 
-// The IDL kinds an amount may be read from, and the byte width of each.
-//
-// Amounts are unsigned and at most 64 bits: anything signed or wider is a number the
-// decoders cannot produce. Both directions are answered from this one table, so a decoder,
-// a descriptor validator and a width inference cannot come to disagree about which kinds
-// qualify.
+// The IDL kinds an amount may be read from, and the byte width of each. Amounts are unsigned
+// and at most 64 bits, because the decoders cannot produce a signed or wider number. Both
+// lookups use this one table, so their users cannot disagree about which kinds qualify.
 static const struct {
     uint8_t kind;
     uint8_t width;

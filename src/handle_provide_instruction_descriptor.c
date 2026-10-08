@@ -255,7 +255,6 @@ static bool handle_common(const tlv_data_t *data, tlv_out_t *out) {
     return true;
 }
 
-// Wrapper around handle_provide_trusted_info_internal to handle the challenge reroll
 // Sends a swap error and exits on failure. Returns only on success.
 static bool handle_provide_instruction_descriptor_internal(void) {
     // explicit_bzero(&g_dynamic_token_info, sizeof(g_dynamic_token_info));
@@ -333,7 +332,6 @@ static bool handle_provide_instruction_descriptor_internal(void) {
                                SWAP_EC_APP_DESCRIPTOR_INVALID_CAPPED_FIELDS);
     }
 
-    // Check that the template ID matches the expected one
     if (!check_template_id(tlv_extracted.template_id)) {
         PRINTF("Error: unexpected template ID\n");
         debug_print_u64("tlv_extracted.template_id", tlv_extracted.template_id);

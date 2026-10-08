@@ -10,11 +10,11 @@
 #include <stdio.h>
 #include <string.h>
 
-// Load a pool written as its entry bytes, prefixed here with the entry count.
 static const uint8_t TEST_PROGRAM_ID[PUBKEY_SIZE] = {0x0e};
 
 static uint8_t G_pool_bytes[64];
 
+// Load a pool written as its entry bytes, prefixed here with the entry count.
 static void load_pool(const uint8_t *entries, size_t size, uint8_t count, uint8_t root) {
     idl_pool_reset();
     mock_mem_reset();

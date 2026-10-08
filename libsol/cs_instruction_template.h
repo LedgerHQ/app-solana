@@ -1,21 +1,15 @@
 #pragma once
 
-// Instruction template table for clear signing.
+// Instruction template table for clear signing: the signed INSTRUCTION_INFO templates from
+// PROVIDE INSTRUCTION INFO (0x24) / SUBSTRUCTURE (0x25), read at PROMPT UI DISPLAY (0x0B).
 //
-// Owns the signed INSTRUCTION_INFO templates streamed by PROVIDE INSTRUCTION
-// INFO (0x24) / SUBSTRUCTURE (0x25) and consumed at PROMPT UI DISPLAY (0x0B).
+// INFO opens one builder with program_id, discriminator and IDL pool. SUBSTRUCTURE adds each
+// substructure to the hash and its display paths to the builder. The builder moves to the
+// committed array only when the hash matches the descriptor target, so PROMPT UI DISPLAY only
+// sees whole, walker-ready templates.
 //
-// A template is assembled in two phases. PROVIDE INSTRUCTION INFO opens a single
-// in-flight builder and fills its committed fields (program_id, discriminator,
-// IDL pool). PROVIDE INSTRUCTION SUBSTRUCTURE then streams the substructures,
-// folding them into the substructure hash accumulator and appending display
-// paths to the builder. Only once the accumulated hash matches the descriptor's
-// committed target is the builder copied into the committed array. Templates in
-// that array are therefore always whole and walker-ready; an in-flight builder
-// that never completes is never visible to PROMPT UI DISPLAY.
-//
-// The table lives on the heap (allocated on first open, released on reset) and
-// is session-scoped, mirroring cs_transaction_t.
+// The table is on the heap from the first open to the reset, session-scoped like
+// cs_transaction_t.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -145,7 +139,7 @@ typedef enum cs_trusted_name_source_e {
 
 typedef uint8_t cs_trusted_name_mask_t;
 
-// Values a mask can hold. A TrustedNameType or TrustedNameSource at or above it has no bit.
+// Number of bits in a mask. A TrustedNameType or TrustedNameSource at or above it has no bit.
 #define CS_TRUSTED_NAME_MASK_BITS (8 * sizeof(cs_trusted_name_mask_t))
 
 // PARAM_TRUSTED_NAME: the TYPES and SOURCES allow-lists as bitmasks (bit i =
@@ -155,19 +149,14 @@ typedef struct cs_format_trusted_name_s {
     cs_trusted_name_mask_t allowed_sources_mask;
 } cs_format_trusted_name_t;
 
-// One displayed field. Three source types are supported:
-//   - ARGUMENT_PATH (source == 0x00): the field value is extracted from the
-//     instruction data via the IDL walker using `argument.path`/`argument.path_size`.
-//     Only ARGUMENT_PATH fields carry a `param_type` (how to format the value)
-//     and the format parameters it asks for (decimals, token mint source, etc.).
-//   - ACCOUNT_PATH  (source == 0x01): the field value is the pubkey at
-//     `account.index` in the instruction's accounts array.
-//   - CONSTANT      (source == 0x02): the field value is the address embedded
-//     directly in the descriptor at `constant.address`.
-// An address renders as a cached trusted name. The allow-lists that name is
-// permitted under sit in `account`, in `constant`, and in the format union of an
-// ARGUMENT_PATH whose `param_type` is ACCOUNT or TRUSTED_NAME.
-// All share the same array so streaming order equals display order.
+// One displayed field. `source` selects the union arm:
+//   - ARGUMENT_PATH (0x00): the IDL walker reads the value at `argument.path` in the instruction
+//     data. Only this source has a `param_type` and the format parameters it asks for.
+//   - ACCOUNT_PATH  (0x01): the pubkey at `account.index` in the instruction accounts array.
+//   - CONSTANT      (0x02): the address `constant.address` embedded in the descriptor.
+// An address shows as a cached trusted name, under the allow-lists in `account`, `constant`,
+// or the `format` of an ARGUMENT_PATH with param_type ACCOUNT or TRUSTED_NAME.
+// All sources share one array, so the display order is the streaming order.
 typedef struct cs_display_field_s {
     uint8_t source;
     char *name;  // heap, NUL-terminated; owned by this template, NULL when unlabeled
@@ -265,8 +254,8 @@ typedef struct cs_amount_value_s {
     cs_stored_value_t value;
 } cs_amount_value_t;
 
-// TOKEN_VALUE carried by a port. `kind` selects the resolution path: DIRECT uses
-// `value`, RESOLVE optionally uses `account_index` / `fallback_account_index`,
+// TOKEN_VALUE carried by a port or an account reset. `kind` selects the resolution path:
+// DIRECT uses `value`, RESOLVE optionally uses `account_index` / `fallback_account_index`,
 // NULL and NATIVE carry nothing.
 typedef struct cs_token_value_s {
     uint8_t kind;  // enum cs_token_kind
@@ -367,11 +356,9 @@ typedef struct cs_instruction_template_s {
     cs_account_schema_t account_schema;  // account-shape commitment, owned
 } cs_instruction_template_t;
 
-// Open a fresh in-flight builder committed to `target_hash` (the SHA-256 the
-// signed INSTRUCTION_INFO descriptor expects over its substructures) and start
-// the matching substructure hash accumulation. Returns the zeroed builder for
-// the caller to fill, or NULL when the table or builder cannot be allocated.
-// Discards any previous unfinished builder.
+// Open a zeroed builder and start the substructure hash that must match `target_hash`, the
+// SHA-256 of the substructures in the signed INSTRUCTION_INFO descriptor. Discards any previous
+// unfinished builder. Returns NULL when the table or the builder cannot be allocated.
 cs_instruction_template_t *cs_instruction_template_open(const uint8_t target_hash[CX_SHA256_SIZE]);
 
 // The in-flight builder being assembled, or NULL when none is open.
@@ -418,14 +405,10 @@ int cs_instruction_template_set_format_amount(uint8_t decimals,
                                               const uint8_t *max_label,
                                               size_t max_label_size);
 
-// Set TOKEN_AMOUNT format parameters on the last added display field. The
-// caller builds a fully-validated `format` (mint source, optional embedded mint
-// or account index, optional decimals override) and hands it over atomically;
-// its `max_label` field is ignored in favour of the `max_label` argument
-// (max_label_size bytes, absent when the size is 0), which is copied into a heap
-// buffer owned by the template. Must be called immediately after adding a field
-// with param_type == TOKEN_AMOUNT. Returns 0, -1 on no matching field or
-// allocation failure.
+// Set TOKEN_AMOUNT format parameters on the last added display field, which must have
+// param_type == TOKEN_AMOUNT. The caller gives a fully-validated `format`, copied as a whole.
+// `format->max_label` is ignored: the template owns a heap copy of `max_label` (max_label_size
+// bytes, absent when the size is 0). Returns 0, -1 on no matching field or allocation failure.
 int cs_instruction_template_set_format_token_amount(const cs_format_token_amount_t *format,
                                                     const uint8_t *max_label,
                                                     size_t max_label_size);
@@ -451,7 +434,7 @@ int cs_instruction_template_set_format_string(const cs_format_string_t *format);
 
 // Set TRUSTED_NAME format parameters (type/source allow-list masks) on the last
 // added display field. Must be called immediately after adding a field with
-// param_type == TRUSTED_NAME. Returns 0 on success, -1 when no matching field.
+// param_type == TRUSTED_NAME or ACCOUNT. Returns 0 on success, -1 when no matching field.
 int cs_instruction_template_set_format_trusted_name(const cs_format_trusted_name_t *format);
 
 // Copy the IDL type pool into a right-sized heap buffer owned by the in-flight
@@ -488,9 +471,9 @@ int cs_instruction_template_set_account_schema(const uint8_t *payload, size_t si
 
 // Promote the in-flight builder into the committed array. Must be called only
 // once the substructure accumulation has matched the committed target. Refuses a
-// template declaring a VALUE_FLOW_PORT under an empty OPERATION_TYPE. Returns 0
-// on success, -1 when no builder is open, the template is refused, or the array
-// cannot be grown.
+// template declaring a VALUE_FLOW_PORT, a display field or a HIDE_RULE under an empty
+// OPERATION_TYPE. Returns 0 on success, -1 when no builder is open, the template is
+// refused, or the array cannot be grown.
 int cs_instruction_template_commit(void);
 
 // Number of committed (whole, walker-ready) templates.

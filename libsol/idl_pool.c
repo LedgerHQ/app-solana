@@ -1,10 +1,3 @@
-// IDL type pool. See idl_pool.h for the contract.
-//
-// Parses the raw IDL_TYPE_POOL descriptor into a module-global array of
-// structured entries and hands it back to the IDL walker through getters. The
-// entry array is owned here (allocated at provide, freed at reset); the raw
-// pool bytes the entries point into are borrowed and stay caller-owned.
-
 #include <string.h>
 
 #include "idl_pool.h"

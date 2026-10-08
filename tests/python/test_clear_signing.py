@@ -48,10 +48,10 @@ PARAM_AMOUNT_TAG_MAX_LABEL = 0x03  # PARAM_AMOUNT MAX_LABEL sentinel string
 PARAM_TOKEN_TAG_MAX_LABEL = 0x05   # PARAM_TOKEN_AMOUNT MAX_LABEL sentinel string
 PARAM_ENUM_TAG_SKIP_INNER = 0x02   # PARAM_ENUM 1=render variant name only
 PARAM_DATETIME_TAG_TICKS = 0x02       # PARAM_DATETIME ticks-per-second (BE uint)
-PARAM_UNIT_TAG_SYMBOL = 0x02          # PARAM_UNIT symbol string
-PARAM_UNIT_TAG_DECIMALS = 0x03        # PARAM_UNIT decimal scaling
+PARAM_UNIT_TAG_SYMBOL = 0x02
+PARAM_UNIT_TAG_DECIMALS = 0x03
 PARAM_UNIT_TAG_PREFIX = 0x04          # PARAM_UNIT 1=symbol before value
-PARAM_STRING_TAG_ENCODING = 0x02      # PARAM_STRING encoding selector
+PARAM_STRING_TAG_ENCODING = 0x02
 PARAM_STRING_TAG_SLICE_KIND = 0x03    # PARAM_STRING slice kind (bounded/sized)
 PARAM_STRING_TAG_SLICE_START = 0x04   # PARAM_STRING slice start (BE u16)
 PARAM_STRING_TAG_SLICE_END = 0x05     # PARAM_STRING bounded slice end (BE u16)
@@ -150,15 +150,12 @@ RESET_SCOPE_TAG_DISCRIMINATOR = 0x02
 
 
 def _substructures_hash(substructures: list) -> bytes:
-    """SUBSTRUCTURES_HASH over `substructures`, given as (type, tlv) pairs in streamed order.
-
-    Each substructure is folded in framed, as SUBSTRUCT_TYPE (uint8) then its TLV length
-    (uint32, big-endian) then its TLV, so the digest commits to where each substructure
-    begins and ends and to its type. The CAL tooling and the device use this framing byte
-    for byte: see spec/device/tlv_structs.md#substructure-framing.
-    """
+    """SUBSTRUCTURES_HASH over (type, tlv) pairs in streamed order."""
     digest = hashlib.sha256()
     for substructure_type, tlv in substructures:
+        # The type and the length frame each TLV, so the hash commits to each substructure type
+        # and boundary. The CAL tooling and the device both use this framing, see
+        # spec/device/tlv_structs.md#substructure-framing.
         digest.update(bytes([substructure_type]))
         digest.update(len(tlv).to_bytes(4, "big"))
         digest.update(tlv)
@@ -524,7 +521,6 @@ def _build_trusted_name_display_field(argument_path: bytes, name: str, *,
             + format_tlv(DISPLAY_FIELD_TAG_PARAM, param))
 
 
-# Sending a substructure without an open clear-signing session must be refused.
 def test_substructure_without_session_rejected(backend):
     sol = SolanaClient(backend)
     with pytest.raises(ExceptionRAPDU) as exc_info:
@@ -537,7 +533,6 @@ def test_substructure_without_session_rejected(backend):
 # ── TOKEN_ACCOUNT_STATE ──────────────────────────────────────────────────────
 
 def test_token_account_state_without_session_rejected(backend):
-    """Providing a token account state outside an open streaming session must be refused."""
     sol = SolanaClient(backend)
     challenge = sol.get_challenge()
     with pytest.raises(ExceptionRAPDU) as exc_info:
@@ -726,7 +721,6 @@ def test_alt_resolution_valid(backend):
 
 
 def test_alt_resolution_without_session_rejected(backend):
-    """ALT_RESOLUTION outside an open streaming session is refused."""
     sol = SolanaClient(backend)
     challenge = sol.get_challenge()
     with pytest.raises(ExceptionRAPDU) as exc_info:
@@ -800,7 +794,6 @@ def test_alt_resolution_duplicate_rejected(backend):
 # ── ENUM_VARIANT ─────────────────────────────────────────────────────────────
 
 def test_enum_variant_without_session_rejected(backend):
-    """Sending an enum variant outside an open streaming session must be refused."""
     sol = SolanaClient(backend)
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.provide_enum_variant(
@@ -841,8 +834,8 @@ def test_enum_variant_inline_payload(backend):
 
 
 def test_enum_variant_long_id_and_name_accepted(backend):
-    """enum_id and variant_name well past the removed 64-byte caps are stored,
-    proving both fields are now sized to their input."""
+    """ENUM_ID and VARIANT_NAME longer than 64 bytes are stored: both fields are sized to their
+    input."""
     sol = SolanaClient(backend)
     _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
     sol.provide_enum_variant(
@@ -875,8 +868,8 @@ def test_enum_variant_char_field_embedded_nul_rejected(backend, field):
 
 
 def test_enum_variant_large_inline_payload_accepted(backend):
-    """An INLINE payload well past the removed 128-byte cap is stored: the
-    descriptor is spec uint8[], sized to its input and bounded only by the pool."""
+    """An INLINE payload longer than 128 bytes is stored: the spec uint8[] descriptor is sized
+    to its input and bounded only by the pool."""
     sol = SolanaClient(backend)
     _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
     sol.provide_enum_variant(
@@ -899,7 +892,7 @@ def test_enum_variant_raw_size_payload(backend):
         variant_index=2,
         variant_name="Jupiter",
         payload_kind=0x03,  # RAW_SIZE
-        variant_payload=b'\x00\x10',  # 16 bytes
+        variant_payload=b'\x00\x10',  # skips 16 bytes (BE u16)
     )
     _wipe_session(sol)
 
@@ -961,7 +954,7 @@ def test_enum_variant_raw_size_wrong_length_rejected(backend):
             variant_index=0,
             variant_name="Bad",
             payload_kind=0x03,  # RAW_SIZE
-            variant_payload=b'\x00\x10\x20',  # 3 bytes, should be 2
+            variant_payload=b'\x00\x10\x20',  # 3 bytes instead of 2
         )
     assert exc_info.value.status == ErrorType.INVALID_ENUM_VARIANT
 
@@ -983,8 +976,8 @@ def test_instruction_info_valid_minimal(backend):
 
 
 def test_instruction_info_long_names_accepted(backend):
-    """OPERATION_TYPE and PROGRAM_NAME are stored in right-sized heap buffers, so
-    long names (well beyond the former 31-char buffers) are accepted verbatim."""
+    """OPERATION_TYPE and PROGRAM_NAME are stored in heap buffers sized to their input, so names
+    longer than 31 characters are accepted verbatim."""
     sol = SolanaClient(backend)
     _begin_session(sol, _craft_single_instruction_message(sol, b'\x05' * 32, b'\x00'))
     sol.provide_instruction_info(
@@ -1437,8 +1430,7 @@ def test_cs_account_schema_remaining_policy_enforced(backend, sol):
 
 def test_bridge_amount_max_label_accepted(backend, sol):
     """A PARAM_AMOUNT descriptor carrying the optional MAX_LABEL tag is accepted by
-    the substructure parser (previously an unregistered tag aborted the session)
-    and the session finalizes with the u64 leaf at its type maximum."""
+    the substructure parser and the session finalizes with the u64 leaf at its type maximum."""
     message = _craft_single_instruction_message(
         sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(1000, 0xFFFFFFFFFFFFFFFF))
     _begin_session(sol, message)
@@ -1605,9 +1597,8 @@ def _build_account_reset(*, account_index: int, require_zero: bool = True,
                          scope_program_id: bytes = None,
                          scope_discriminators: list = None) -> bytes:
     """An ACCOUNT_RESET in one balance domain, with an optional reset value and RESET_SCOPE.
-    The mint and the reset value are CONSTANT, or ARGUMENT_PATH when the `_path` form is given.
-    A native reset carries no token and takes REQUIRE_NATIVE_PRE_BALANCE_ZERO; an SPL one
-    names its mint and takes REQUIRE_PRE_BALANCE_ZERO."""
+    The mint and the reset value are CONSTANT, or ARGUMENT_PATH with the matching `_path`
+    argument."""
     payload = (format_tlv(ACCOUNT_RESET_TAG_VERSION, 1)
                + format_tlv(ACCOUNT_RESET_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_ACCOUNT_RESET)
                + format_tlv(ACCOUNT_RESET_TAG_ACCOUNT_INDEX, account_index)
@@ -1953,9 +1944,8 @@ def _reset_ingest_rejected(sol, reset: bytes) -> None:
 
 
 def test_cs_account_reset_domain_rules_enforced(backend, sol):
-    """A reset states a balance, and a balance the device cannot place in a domain is a claim
-    it can act on in no way at all. Each of these descriptors leaves the domain unreadable or
-    states one domain while carrying another's fields, and every one is refused at ingest."""
+    """A reset with a missing or unknown domain, or with fields of the other domain, is refused
+    at ingest: the device cannot use a balance that it cannot place in a domain."""
     base = (format_tlv(ACCOUNT_RESET_TAG_VERSION, 1)
             + format_tlv(ACCOUNT_RESET_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_ACCOUNT_RESET)
             + format_tlv(ACCOUNT_RESET_TAG_ACCOUNT_INDEX, 0))
@@ -2083,8 +2073,7 @@ def test_cs_account_reset_amount_and_mint_paths_walked(backend, sol):
 # ── Instructions with no intent ───────────────────────────────────────────────
 #
 # An empty OPERATION_TYPE means the instruction is never shown: a bridge tracker, an oracle
-# refresh. It is still walked and still feeds the merge guards. Its descriptor may carry
-# display fields and hide rules anyway, since the registry emits account fields regardless.
+# refresh. It is still walked and still feeds the merge guards.
 
 NO_INTENT_PROGRAM_ID = b'\x41' * 32
 NO_INTENT_DISCRIMINATOR = b'\x41'
@@ -2467,11 +2456,10 @@ def test_cs_no_intent_reset_still_admits_collapse(backend, sol, scenario_navigat
 
 def test_cs_reset_vouches_only_in_its_own_domain(backend, sol, scenario_navigator,
                                                 root_pytest_dir):
-    """The create declares what the junction holds in tokens of one mint, while the wrap takes
-    in lamports. An account holds one balance per domain and the domains do not interact: a
-    token account emptied of tokens still holds lamports. Nothing vouches for the wrap's leg,
-    so both instructions keep a screen, where the same reset in the native domain collapses
-    them into one."""
+    """The create declares the token balance of the junction, but the wrap takes lamports. An
+    account holds one balance per domain and the domains are separate: a token account with no
+    tokens still holds lamports. Nothing vouches for the wrap leg, so both instructions keep a
+    screen, where a native reset merges them."""
     _begin_session(sol, _craft_chain_message(sol))
     _provide_chain(sol, reset=_build_account_reset(account_index=CHAIN_SLOT_JUNCTION,
                                                   require_zero=False,
@@ -2587,15 +2575,12 @@ def test_cs_symbolic_junction_reset_scope_match_collapses(backend, sol, scenario
 def test_cs_scoped_reset_seeds_no_known_balance(backend, sol, scenario_navigator,
                                                 root_pytest_dir):
     """The transfer fills the junction and declares, in the same instruction, what it then
-    holds, so no later write stands between the declaration and the wrap that empties the
-    account. The declaration is restricted to a program this transaction does not carry.
-
-    A scoped reset states what one program records in its own accounting, which says nothing
-    about what the account holds, so it establishes no known balance. The wrap's leg stays
-    symbolic, the guard reads the scope and refuses, and the review keeps both instructions
-    with the wrap naming the account it empties. Were the figure believed, the leg would
-    carry a number equal to the transfer's, the junction would read as an exact relay, and
-    the scope would never be read at all."""
+    holds, so no write comes between the declaration and the wrap. The declaration has a
+    RESET_SCOPE on a program that this transaction does not carry. A scoped reset states what one
+    program records, not what the account holds, so it gives no known balance: the wrap leg stays
+    symbolic, the guard reads the scope and refuses, and both instructions show, the wrap with the
+    account it empties. If the device used the value, the leg equals the transfer amount, the
+    junction is an exact relay and the device never reads the scope."""
     _begin_session(sol, _craft_transfer_wrap_message(sol))
     _provide_chain_transfer(sol, reset=_build_account_reset(
         account_index=CHAIN_SLOT_JUNCTION,
@@ -2779,7 +2764,7 @@ def test_cs_read_only_reference_keeps_a_known_balance(backend, sol, scenario_nav
 def test_cs_symbolic_junction_pre_balance_zero_needs_attestation(backend, sol,
                                                                  scenario_navigator,
                                                                  root_pytest_dir):
-    """A reset carrying REQUIRE_PRE_BALANCE_ZERO obliges the device to read the
+    """A reset carrying REQUIRE_NATIVE_PRE_BALANCE_ZERO obliges the device to read the
     account's attested pre-balance. With no TOKEN_ACCOUNT_STATE for the junction
     there is nothing to read, so the reset vouches for nothing and both
     instructions are reviewed."""
@@ -2841,7 +2826,7 @@ def test_cs_symbolic_junction_pre_balance_non_zero_shows_both(backend, sol,
 def test_cs_symbolic_junction_non_existing_ata_collapses(backend, sol, scenario_navigator,
                                                          root_pytest_dir):
     """The junction account does not exist on chain yet, so its attested state carries
-    neither mint nor owner. The zero pre-balance is all REQUIRE_PRE_BALANCE_ZERO needs,
+    neither mint nor owner. The zero pre-balance is all REQUIRE_NATIVE_PRE_BALANCE_ZERO needs,
     so the collapse stands."""
     _begin_session(sol, _craft_chain_message(sol))
     sol.provide_token_account_state(challenge=sol.get_challenge(),
@@ -3038,10 +3023,9 @@ def test_cs_full_instruction_display_shows_a_hidden_instruction(backend, sol, sc
 
 @pytest.mark.parametrize("constant_width", [3, 5, 16])
 def test_cs_amount_constant_odd_width_rejected(backend, sol, constant_width):
-    """An AMOUNT_VALUE CONSTANT carries no kind of its own, so its byte count is the
-    only thing that says how wide the number is. A count that is not an integer width
-    describes no number, which makes the descriptor malformed: the substructure is
-    refused on arrival rather than stored as an amount nothing can read."""
+    """An AMOUNT_VALUE CONSTANT has no kind, so its byte count gives its width. A count that is
+    not an integer width makes the descriptor malformed: the substructure is refused on arrival
+    and not stored as an amount that nothing can read."""
     message = _craft_single_instruction_message(sol,
                                                 BRIDGE_PROGRAM_ID,
                                                 _bridge_instruction_data(1000, 5_000_000))
@@ -3102,11 +3086,9 @@ def test_cs_amount_constant_integer_widths_accepted(backend, sol):
 
 
 def test_cs_twenty_instructions_finalize(backend, sol):
-    """Twenty instructions sharing one template walk, merge and render. The dynamic
-    pool bounds how far this scales: measured on Flex, the display renderer runs out
-    of room building elements somewhere around the thirtieth instruction, well before
-    the merge engine's own scratch becomes the binding allocation. This pins a count
-    comfortably inside that range so a heavier per-instruction footprint shows up."""
+    """Twenty instructions sharing one template walk, merge and render. On Flex, the display
+    renderer runs out of pool memory near the thirtieth instruction, before the merge engine
+    scratch does. Twenty stays inside that limit, so a heavier per-instruction footprint shows."""
     message = _craft_multi_instruction_message(sol, ALT_PROGRAM_ID, ALT_DISCRIMINATOR, 20)
     _begin_session(sol, message)
 
@@ -3198,9 +3180,8 @@ def test_cs_unknown_substructure_type_rejected(backend, sol):
 
 
 def test_cs_more_instructions_than_old_template_cap(backend, sol):
-    """Regression: five instructions sharing one template. The removed
-    CS_MAX_INSTRUCTION_TEMPLATES (4) cap falsely rejected this at finalize; the
-    walk buffers are now sized to the real instruction count, so it succeeds."""
+    """Five instructions sharing one template finalize: the walk buffers are sized to the
+    instruction count."""
     data = _bridge_instruction_data(1000, 5_000_000)
     message = _craft_multi_instruction_message(sol, BRIDGE_PROGRAM_ID, data, 5)
     _begin_session(sol, message)
@@ -3225,9 +3206,8 @@ def test_cs_more_instructions_than_old_template_cap(backend, sol):
 
 
 def test_cs_more_display_fields_than_old_cap(backend, sol):
-    """Regression: a template carrying twelve display fields. The removed
-    CS_MAX_DISPLAY_FIELDS (8) cap falsely refused this; the demand-grown field
-    array and the field-count-sized walk buffers now assemble, walk and render it."""
+    """A template with twelve display fields is assembled, walked and rendered: the field array
+    and the walk buffers are sized to the field count."""
     message = _craft_single_instruction_message(sol,
                                                 BRIDGE_PROGRAM_ID,
                                                 _bridge_instruction_data(1000, 5_000_000))
@@ -3607,7 +3587,6 @@ def test_bridge_prompt_without_complete_substructures_rejected(backend):
 
 
 def test_bridge_prompt_without_session_rejected(backend):
-    """PROMPT UI DISPLAY with no open session must be refused."""
     sol = SolanaClient(backend)
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.prompt_ui_display()
@@ -3615,7 +3594,6 @@ def test_bridge_prompt_without_session_rejected(backend):
 
 
 def test_finalize_without_session_rejected(backend):
-    """FINALIZE GENERIC CLEAR SIGNING with no open session must be refused."""
     sol = SolanaClient(backend)
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.finalize_generic_clear_signing()
@@ -3623,7 +3601,6 @@ def test_finalize_without_session_rejected(backend):
 
 
 def test_prompt_without_finalize_rejected(backend):
-    """PROMPT UI DISPLAY without prior FINALIZE must be refused."""
     sol = SolanaClient(backend)
 
     message = _craft_single_instruction_message(sol,
@@ -3675,7 +3652,7 @@ def test_substruct_type_mismatch_rejected(backend):
     param_raw = (format_tlv(PARAM_TAG_VERSION, 1)
                  + format_tlv(PARAM_TAG_VALUE, value_tlv))
     bad_display_field = (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
-                         + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, 0x01)  # wrong!
+                         + format_tlv(DISPLAY_FIELD_TAG_SUBSTRUCT_TYPE, 0x01)
                          + format_tlv(DISPLAY_FIELD_TAG_NAME, "Amount")
                          + format_tlv(DISPLAY_FIELD_TAG_PARAM_TYPE, PARAM_TYPE_RAW)
                          + format_tlv(DISPLAY_FIELD_TAG_PARAM, param_raw))
@@ -4622,9 +4599,8 @@ def test_enum_inline_variant_inner_field(backend, sol, scenario_navigator, root_
 
 
 def test_enum_variant_inner_field_out_of_range_refused(backend, sol):
-    """A step past the fields the variant descriptor declares names a value for no data at
-    all. The device judges it against that descriptor and refuses, instead of dropping the
-    field as the absence an untaken branch would state."""
+    """A path step past the fields that the variant descriptor declares is refused at finalize,
+    and not dropped as an absent field."""
     inline_desc = bytes([0x20, 0x01, 0x01])  # STRUCT child_count=1, child U8
 
     data = ENUM_DISCRIMINATOR + bytes([1]) + bytes([0x42])
@@ -5291,10 +5267,8 @@ def test_typed_account_argument(backend, sol, scenario_navigator, root_pytest_di
 def test_typed_string_ascii(backend, sol, scenario_navigator, root_pytest_dir):
     """PARAM_STRING with ASCII encoding renders the leaf bytes through the host repertoire.
 
-    The value is 89 characters, past the old 65-char display cap, so it also
-    covers rendering a value longer than the previous fixed buffer. Its accented
-    character has no glyph on the screen and shows the substitute instead, which
-    the snapshots carry.
+    The value is 86 characters long. Its accented character has no glyph on the screen and
+    shows the substitute instead, which the snapshots carry.
     """
     memo = "This memo is deliberately longer than sixty-five characters to exercise the caf\u00e9 path.".encode("utf-8")
     message = _craft_single_instruction_message(
@@ -5756,13 +5730,9 @@ def _craft_v0_message_with_alt(sender_pubkey: bytes, program_id: bytes,
                                alt_table_address: bytes,
                                alt_writable_entries: list,
                                alt_readonly_entries: list) -> bytes:
-    """Hand-craft a v0 (versioned) message with one ALT lookup table.
+    """Build a v0 message with one ALT. Static keys are [sender, program].
 
-    Static keys are [sender (signer), program]. The single instruction's account
-    indexes may reference ALT-loaded accounts (global index >= static key count),
-    which the device resolves through the ALT section + a signed ALT_RESOLUTION
-    descriptor. All compact-u16 counts stay below 128 (single byte). The layout
-    mirrors libsol/parser.c parse_message_header + the ALT section."""
+    Each compact-u16 count stays below 128, so it is one byte."""
     static_keys = [sender_pubkey, program_id]
     body = bytes([0x80])              # version prefix: versioned, version 0
     body += bytes([1, 0, 1])         # num_required_sigs, ro_signed, ro_unsigned (program)
@@ -5893,12 +5863,9 @@ def test_alt_loaded_optional_slot_without_resolution_refused(backend, sol, strat
 
 
 def test_alt_truncated_section_refused(backend, sol):
-    """A v0 transaction whose address-table-lookup section is cut short is refused,
-    even though its only instruction references a static key and would display fine.
-    That section fixes which loaded accounts are writable, and the merge guards read
-    writability over every raw account, so a section the device cannot parse leaves it
-    unable to reason about the transaction. Session start validates the header alone,
-    so such a message reaches finalize."""
+    """A v0 message with a truncated ALT section is refused at finalize, even when its
+    instruction uses only static keys: the merge guards need the writable flags of the ALT
+    accounts. Session start validates only the header, so the message gets to finalize."""
     sender = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
     message = _craft_v0_message_with_alt(
         sender, ALT_PROGRAM_ID, ALT_DISCRIMINATOR,
@@ -6263,7 +6230,7 @@ def test_cs_unread_mint_predicate_pins_the_instruction(backend, sol, scenario_na
     _wipe_session(sol)
 
 
-# ── Descriptor and session validation added by the security review ────────────
+# ── Descriptor and session validation ─────────────────────────────────────────
 
 
 def test_cs_start_session_refuses_a_message_the_device_does_not_sign(backend, sol):
@@ -6363,7 +6330,7 @@ def test_cs_account_path_refused_by_non_address_formatters(backend, sol, param_t
 
 def test_cs_account_path_accepted_by_param_account(backend, sol, scenario_navigator,
                                                    root_pytest_dir):
-    """PARAM_ACCOUNT does describe an address, so an ACCOUNT_PATH under it still renders."""
+    """An ACCOUNT_PATH VALUE under PARAM_RAW shows the address."""
     account_pubkey = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     message = _craft_instruction_with_accounts(
         sol, BRIDGE_PROGRAM_ID, _bridge_instruction_data(42, 7_000_000),

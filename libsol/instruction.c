@@ -59,11 +59,10 @@ int instruction_validate_allow_ALT(const Instruction *instruction, const Message
     // The program_id must always resolve in the statically listed keys: it is dereferenced to
     // match the descriptor's program_id, and a program loaded from an ALT could not be matched.
     BAIL_IF(instruction->program_id_index >= header->pubkeys_header.pubkeys_length);
-    // Instruction account indices MAY reference accounts loaded from an Address Lookup Table
-    // (index >= pubkeys_length). These are not present in the wire format and cannot be resolved
-    // on the device. Their integrity is guaranteed by the swap tx_hash check (see ALT Option 2),
-    // not by structural validation here. Any descriptor that needs to inspect a concrete account
-    // is gated separately by get_account_from_ins(), which returns -1 for an ALT index.
+    // Account indices MAY reference ALT-loaded accounts (index >= pubkeys_length), which are not
+    // in the wire format and cannot be resolved on the device. The swap tx_hash check guarantees
+    // their integrity, not a structural check here. A descriptor that inspects an account goes
+    // through get_account_from_ins(), which returns NULL for them.
     return 0;
 }
 

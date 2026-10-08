@@ -22,15 +22,15 @@ typedef struct substructure_s {
     size_t tlv_size;
 } substructure_t;
 
-// Build the expected target digest the CAL announces: every substructure folded
-// as type || uint32be length || TLV. Built here rather than reusing the module,
-// so the test pins the wire framing and not just self-agreement.
+// Computes the target hash as the CAL does: SHA-256 over type || uint32be length || TLV of each
+// substructure.
 static void expected_digest(const substructure_t *substructures,
                             size_t count,
                             uint8_t out[CX_SHA256_SIZE]) {
     cx_sha256_t ctx;
     cx_sha256_init(&ctx);
     for (size_t i = 0; i < count; i++) {
+        // The test builds the frame without the module, so that the tests verify the framing.
         uint8_t frame[1 + sizeof(uint32_t)];
         frame[0] = substructures[i].type;
         U4BE_ENCODE(frame, 1, (uint32_t) substructures[i].tlv_size);
@@ -168,10 +168,9 @@ void test_type_change_never_completes() {
     assert(query_complete() == false);
 }
 
-// The finding this framing closes: one byte stream cut at two different places.
-// The cut the author signed matches; the recut stream, identical byte for byte,
-// never does. Here the last record of the first substructure is moved to the
-// front of the second one.
+// One byte stream cut at two different places: the signed cut matches, the recut stream,
+// identical byte for byte, never does. Here the last record of the first substructure is
+// moved to the front of the second one.
 void test_recut_of_same_byte_stream_never_completes() {
     setup();
 
@@ -297,7 +296,7 @@ void test_check_complete_is_non_destructive() {
     assert(query_complete() == true);
     assert(query_complete() == true);
 
-    // The accumulation can still progress past the first match.
+    // A new hash over both substructures matches its own target.
     cs_substructure_begin(target_both);
     assert(cs_substructure_add(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, field, sizeof(field)) == 0);
     assert(cs_substructure_add(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port, sizeof(port)) == 0);

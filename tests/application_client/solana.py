@@ -285,13 +285,9 @@ def build_account_schema(count_min: int,
                          slots: list,
                          remaining_policy: int,
                          count_max: int = ACCOUNT_COUNT_UNBOUNDED) -> bytes:
-    """Serialize an ACCOUNT_SCHEMA payload from its constraint nibbles.
-
-    `slots` holds one nibble per declared slot, packed two per SLOT_MASK byte:
-    slot i takes the low nibble of byte i // 2 when i is even, the high nibble
-    when odd.
-    """
+    """Serializes an ACCOUNT_SCHEMA payload. `slots` holds one constraint nibble per slot."""
     mask = bytearray((len(slots) + 1) // 2)
+    # Two slots per SLOT_MASK byte, the even slot in the low nibble
     for index, nibble in enumerate(slots):
         if index % 2 == 0:
             mask[index // 2] |= nibble & 0x0F
@@ -340,10 +336,8 @@ class SolanaClient:
         payload_split = [payload[x:x + MAX_CHUNK_SIZE] for x in range(0, len(payload), MAX_CHUNK_SIZE)]
         for i, p in enumerate(payload_split):
             p2 = P2_NONE
-            # Send all chunks with P2_MORE except for the last chunk
             if i != len(payload_split) - 1:
                 p2 |= P2_MORE
-            # Send all chunks with P2_EXTEND except for the first chunk
             if i != 0:
                 p2 |= P2_EXTEND
             rapdu = self._client.exchange(CLA, ins=ins, p1=p1, p2=p2, data=p)
@@ -551,11 +545,10 @@ class SolanaClient:
                                     native_pre_balance: int = 0,
                                     mint: bytes = None,
                                     owner: bytes = None):
-        """PRE_BALANCE is the token balance and NATIVE_PRE_BALANCE the unsynced wrappable
-        lamport excess, which are two separate domains. MINT and OWNER are optional: the
-        chain has no token state to report on an address that is not an initialized token
-        account. Without MINT the device requires a zero PRE_BALANCE, and leaves
-        NATIVE_PRE_BALANCE free."""
+        """PRE_BALANCE is the token balance. NATIVE_PRE_BALANCE is the unsynced wrappable lamport
+        excess, a separate domain. MINT and OWNER are optional because an address that is not an
+        initialized token account has no token state. Without MINT, the device requires a zero
+        PRE_BALANCE and accepts any NATIVE_PRE_BALANCE."""
         payload = format_tlv(TokenAccountStateTag.STRUCT_TYPE, 0x15)
         payload += format_tlv(TokenAccountStateTag.STRUCT_VERSION, 1)
         payload += format_tlv(TokenAccountStateTag.CHALLENGE, challenge)
@@ -651,9 +644,8 @@ class SolanaClient:
 
 
     def provide_instruction_substructure(self, substructure_type: int, tlv: bytes) -> RAPDU:
-        # First payload byte selects the substructure type; the rest is its raw TLV.
-        # The substructure is not individually signed: its authenticity is verified
-        # against the parent INSTRUCTION_INFO's SUBSTRUCTURES_HASH.
+        # The first byte gives the substructure type and the rest is its raw TLV.
+        # There is no signature because the SUBSTRUCTURES_HASH of INSTRUCTION_INFO covers it.
         payload = bytes([substructure_type]) + tlv
         return self._exchange_split(CLA, INS.INS_INSTRUCTION_SUBSTRUCTURE, P1_NON_CONFIRM, payload)
 
@@ -794,7 +786,6 @@ class SolanaClient:
 
         address_table_lookups is a list of tuples: (account_key_bytes_32, writable_indexes_bytes, readonly_indexes_bytes)
         """
-        # Get legacy message data
         legacy_data = self.craft_tx(instructions, sender_public_key, blockhash)
         # Convert to v0: prepend version prefix, append address_table_lookups section
         version_prefix = bytes([0x80])

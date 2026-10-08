@@ -33,16 +33,14 @@ typedef struct cs_display_renderer_table_s {
 
 static cs_display_renderer_table_t G_cs_display_renderer;
 
-// Widths of the fixed-shape renderings, each derived from the type being printed rather
-// than chosen: a u64 in decimal, the widest number any leaf prints (a signed 128-bit
-// integer, which also bounds every narrower integer and both float forms), the
-// "True"/"False" and "<empty>" literals, and the "YYYY-MM-DDThh:mm:ss+00:00" datetime form.
+// Buffer sizes, NUL included, of the renderings that have a fixed maximum length.
+// CS_NUMBER_TEXT_SIZE fits a signed 128-bit integer, the widest of all number kinds and floats.
 #define CS_UINT64_TEXT_SIZE   (20 + 1)
 #define CS_NUMBER_TEXT_SIZE   (1 + 39 + 1)
 #define CS_BOOL_TEXT_SIZE     (sizeof("False"))
 #define CS_EMPTY_TEXT_SIZE    (sizeof("<empty>"))
 #define CS_DATETIME_TEXT_SIZE (sizeof("YYYY-MM-DDThh:mm:ss+00:00"))
-// H:MM:SS where the hour count is a u64 of seconds divided by 3600.
+// "HH:MM:SS", where HH is a u64 of seconds divided by 3600, with at least two digits.
 #define CS_DURATION_TEXT_SIZE (CS_UINT64_TEXT_SIZE + sizeof(":MM:SS"))
 
 // Bytes print_token_amount can write for `decimals` scaling, before any symbol: the widest
@@ -58,9 +56,9 @@ static size_t larger_capacity(size_t left, size_t right) {
     return right;
 }
 
-// Bytes base58 needs for `byte_count` raw bytes: log(256)/log(58) is under 1.38, so 138/100
-// bounds the digit count, plus the NUL.
+// Bytes base58 needs for `byte_count` raw bytes, plus the NUL.
 static size_t base58_capacity(size_t byte_count) {
+    // log(256)/log(58) is under 1.38, so 138/100 bounds the digit count.
     return (byte_count * 138) / 100 + 2;
 }
 
@@ -162,7 +160,7 @@ static size_t leaf_render_capacity(const idl_resolved_leaf_t *leaf) {
     }
 }
 
-// Bytes a scaled amount plus its optional symbol and MAX_LABEL sentinel need.
+// Buffer size of a scaled amount with its optional symbol, or of max_label when it is longer.
 static size_t amount_render_capacity(uint8_t decimals, const char *symbol, const char *max_label) {
     size_t needed = CS_SCALED_AMOUNT_TEXT_SIZE(decimals);
     if (symbol != NULL) {
@@ -175,10 +173,11 @@ static size_t amount_render_capacity(uint8_t decimals, const char *symbol, const
     return needed;
 }
 
-// Bytes a PARAM_STRING needs. Without a slice the whole encoding is shown; a slice can only
-// select part of it, so the unsliced size bounds both.
+// Bytes a PARAM_STRING needs.
 static size_t string_render_capacity(const cs_format_string_t *string,
                                      const idl_resolved_leaf_t *leaf) {
+    // Without a slice the whole encoding is shown; a slice can only select part of it, so the
+    // unsliced size bounds both.
     size_t needed = encoded_capacity(string->encoding, leaf->value_size);
     // A fixed-size window holding padding only renders as the empty marker, which is longer
     // than the text a short window could hold.
@@ -260,7 +259,6 @@ static cs_display_instruction_t *append_instruction(void) {
     return instruction;
 }
 
-// Append a rendered field to an instruction's field list.
 static cs_rendered_field_t *append_instruction_field(cs_display_instruction_t *instruction) {
     if (ensure_field_capacity(&instruction->fields,
                               instruction->field_count,
@@ -273,7 +271,6 @@ static cs_rendered_field_t *append_instruction_field(cs_display_instruction_t *i
     return field;
 }
 
-// Append a rendered field to the transaction-level field list.
 static cs_rendered_field_t *append_transaction_field(void) {
     cs_display_transaction_fields_t *txn = &G_cs_display_renderer.transaction_fields;
     if (ensure_field_capacity(&txn->fields, txn->field_count, &txn->field_capacity) != 0) {
@@ -560,9 +557,8 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
             return 0;
 
         case IDL_KIND_ENUM: {
-            // ENUM leaves carry the selected variant's display name, which the signed
-            // ENUM_VARIANT descriptor supplied. Refuse rather than truncate: a shortened
-            // value would misrepresent what the user is signing.
+            // The value is the selected variant name, from the signed ENUM_VARIANT descriptor.
+            // Refuse rather than truncate: a shortened value would misrepresent what is signed.
             if (leaf->value_size >= value_out_size) {
                 PRINTF(
                     "format_leaf: enum name (%u) does not fit buffer "
@@ -580,11 +576,9 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
         case IDL_KIND_BYTES_REMAINDER:
         case IDL_KIND_STRING_FIXED:
         case IDL_KIND_STRING_PREFIXED:
-            // A text or byte-sequence leaf holds its encoding in the type pool, and the
-            // resolved leaf does not carry it, so this formatter cannot honour it. Copying
-            // the bytes here would also draw a host-chosen NUL as the end of the value and
-            // hide everything the transaction put after it. PARAM_STRING binds an encoding
-            // to the value and validates it, and is the only formatter for these kinds.
+            // Only PARAM_STRING can show these kinds: it binds an encoding to the value and
+            // validates it. The resolved leaf does not carry the encoding, which is in the type
+            // pool, and a C string copy would hide all bytes after a host-chosen NUL.
             PRINTF("format_leaf: kind %d is text or bytes, needs PARAM_STRING\n", leaf->kind);
             return -1;
 
@@ -595,7 +589,7 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
 }
 
 // Read a little-endian unsigned integer from leaf bytes into a u64.
-// Returns 0 on success, -1 on unsupported kind.
+// Returns 0 on success, -1 on unsupported kind or truncation.
 static int read_leaf_u64(const idl_resolved_leaf_t *leaf, uint64_t *out) {
     size_t width = 0;
     if (idl_unsigned_kind_width(leaf->kind, &width) != 0) {
@@ -633,7 +627,6 @@ static bool leaf_at_unsigned_max(uint8_t kind, uint64_t value) {
     }
 }
 
-// Render a MAX_LABEL sentinel.
 static int render_max_label(const char *max_label, char *value_out, size_t value_out_size) {
     if (strlen(max_label) >= value_out_size) {
         PRINTF("render_max_label: label does not fit buffer (%u)\n", (unsigned) value_out_size);
@@ -668,11 +661,10 @@ static int format_amount(const idl_resolved_leaf_t *leaf,
     return status;
 }
 
-// Resolve the ticker and decimal scaling a PARAM_TOKEN_AMOUNT displays with, per spec
-// "Token amount metadata resolution": the mint's TOKEN_INFO supplies both, an explicit
-// DECIMALS overrides the magnitude, and an unresolved mint degrades to a bare amount.
-// Sizing and formatting both call this, so the buffer always matches what is written.
-// Returns 0 on success, -1 when the descriptor names a mint the walk never resolved.
+// Resolve the ticker and decimal scaling of a PARAM_TOKEN_AMOUNT, per spec "Token amount
+// metadata resolution": the mint's TOKEN_INFO supplies both, an explicit DECIMALS overrides the
+// magnitude. Returns -1 on an unknown mint_source, or when the descriptor names a mint the walk
+// never resolved.
 static int resolve_token_display(const cs_format_token_amount_t *fmt,
                                  const uint8_t *mint_pubkey,
                                  const char **symbol_out,
@@ -844,13 +836,12 @@ static int format_account_named(const idl_resolved_leaf_t *leaf,
     }
 }
 
-// True for the signed integer leaf kinds.
 static bool is_signed_int_kind(uint8_t kind) {
     return kind == IDL_KIND_I8 || kind == IDL_KIND_I16 || kind == IDL_KIND_I32 ||
            kind == IDL_KIND_I64;
 }
 
-// PARAM_DURATION: a numeric value of seconds rendered as "H:MM:SS".
+// PARAM_DURATION: a numeric value of seconds rendered as "HH:MM:SS".
 static int format_duration(const idl_resolved_leaf_t *leaf,
                            char *value_out,
                            size_t value_out_size) {
@@ -1100,9 +1091,8 @@ static int compute_string_slice(const cs_format_string_t *string,
         PRINTF("compute_string_slice: unsupported slice_kind %d\n", string->slice_kind);
         return -1;
     }
-    // A window closing over a value that had bytes means the descriptor's window and this
-    // transaction's length disagree. Drawing the label with nothing after it would present a
-    // field that was never rendered as a field the transaction left empty.
+    // An empty window over a value that has bytes means the descriptor window and the
+    // transaction length disagree. Refuse it, so that the value does not show as an empty field.
     if (*len_out == 0) {
         PRINTF("compute_string_slice: window selects no unit of the %u available\n",
                (unsigned) total_len);
@@ -1111,9 +1101,8 @@ static int compute_string_slice(const cs_format_string_t *string,
     return 0;
 }
 
-// Encode the whole leaf, then keep only the slice window. The caller sized value_out for the
-// unsliced encoding, which is what makes the encode-then-shift possible in place: a window
-// is never longer than the text it is cut from.
+// Encode the whole leaf, then keep only the slice window, in place. This works because the
+// caller sized value_out for the unsliced encoding, and a window is never longer than its text.
 static int format_formatted_slice(const idl_resolved_leaf_t *leaf,
                                   const cs_format_string_t *string,
                                   char *value_out,
@@ -1203,10 +1192,8 @@ static int format_string(const idl_resolved_leaf_t *leaf,
                          const cs_format_string_t *string,
                          char *value_out,
                          size_t value_out_size) {
-    // A STRING_FIXED leaf reserves its whole window whatever the text length, so its
-    // trailing NULs are padding and not content. They are dropped before anything reads the
-    // bytes as text, because the text encoders refuse a NUL. A prefixed string is sized by
-    // the transaction itself, so its trailing NULs stay and refuse.
+    // The trailing NULs of a STRING_FIXED are padding, dropped here because the text encoders
+    // refuse a NUL. A prefixed string is sized by the transaction, so its NULs stay and refuse.
     idl_resolved_leaf_t text;
     memcpy(&text, leaf, sizeof(text));
     if (leaf->kind == IDL_KIND_STRING_FIXED && encoding_is_text(string->encoding)) {
@@ -1372,7 +1359,8 @@ static const cs_resolved_port_t *find_port_by_argument_path(
 }
 
 // Point a TOKEN_AMOUNT field at the token a merge rewrote its amount port to. Returns -1
-// when the field states its units itself or the port's figure is not measured in its token.
+// when the field states its units itself, the port's figure is not measured in its token, or
+// the port states no mint.
 static int take_units_from_rewritten_port(const cs_display_field_t *display_field,
                                           const cs_resolved_port_t *amount_port,
                                           const uint8_t **mint) {
@@ -1659,8 +1647,7 @@ static size_t field_render_capacity(const cs_display_field_t *field,
     }
 }
 
-// Write the field's label: the descriptor's NAME, or a positional fallback when it carries
-// none, followed by the instance ordinal when the field walks an array of several elements.
+// Write the field title: its NAME or "Field N", plus " (i/count)" when instance_count > 1.
 // Returns 0 on success, -1 when the label cannot be allocated.
 static int render_field_title(cs_rendered_field_t *rendered,
                               const cs_display_field_t *field,
@@ -1802,11 +1789,11 @@ static bool fields_share_iteration(const cs_instruction_result_t *instruction,
     return true;
 }
 
-// Extend the run of consecutive fields that walk one array, starting at `first`. A field
-// that resolved no value renders nothing, so it neither joins a run nor ends one.
+// Extend the run of consecutive fields that walk one array, starting at `first`.
 static size_t iteration_run_end(const cs_instruction_result_t *instruction, size_t first) {
     size_t end = first + 1;
     for (size_t f = first + 1; f < instruction->resolved_count; f++) {
+        // A field that resolved no value renders nothing, so it neither joins a run nor ends one.
         if (instruction->resolved[f].value_count == 0) {
             continue;
         }
@@ -1835,9 +1822,8 @@ static int compare_instance_keys(const uint16_t *left, const uint16_t *right, ui
     return 0;
 }
 
-// Collect, in on-wire order, every element index any field of the run resolved a value for.
-// The union rather than one field's own keys: a member some elements omit must not renumber
-// the record the rest of the run is labelled with. Returns 0, -1 on allocation failure.
+// Collect in on-wire order the union of the instance keys of all fields in the run.
+// Returns 0, -1 on allocation failure.
 static int collect_run_instances(const cs_instruction_result_t *instruction,
                                  size_t first,
                                  size_t run_end,
@@ -1847,6 +1833,7 @@ static int collect_run_instances(const cs_instruction_result_t *instruction,
     size_t capacity = 0;
     *out_keys = NULL;
     *out_count = 0;
+    // Use all fields, so a field missing from some elements does not change the ordinals.
     for (size_t f = first; f < run_end; f++) {
         for (size_t v = 0; v < instruction->resolved[f].value_count; v++) {
             const uint16_t *key = &instruction->resolved[f].instance_keys[v * width];
@@ -1890,8 +1877,7 @@ static int collect_run_instances(const cs_instruction_result_t *instruction,
 }
 
 // Render one run element by element: every field of element 1, then every field of element
-// 2. Field by field would ask the reviewer to align two lists by counting, and a
-// mis-aligned read is a wrong recipient for an amount. Returns 0, -1 on error.
+// 2. Returns 0, -1 on error.
 static int render_iteration_run(cs_display_instruction_t *display_instruction,
                                 const cs_instruction_result_t *instruction,
                                 size_t first,
@@ -1899,6 +1885,7 @@ static int render_iteration_run(cs_display_instruction_t *display_instruction,
                                 const uint16_t *keys,
                                 size_t instance_count) {
     uint8_t width = instruction->resolved[first].key_width;
+    // One element at a time, so that each recipient shows next to its own amount.
     for (size_t ordinal = 0; ordinal < instance_count; ordinal++) {
         for (size_t f = first; f < run_end; f++) {
             for (size_t v = 0; v < instruction->resolved[f].value_count; v++) {

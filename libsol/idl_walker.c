@@ -1,15 +1,9 @@
-// IDL walker. See idl_walker.h for the contract.
+// IDL walker. See idl_walker.h.
 //
-// Decodes the raw argument bytes of a Solana instruction against the
-// kind-driven IDL_TYPE_POOL descriptor and delivers matched leaves to the
-// collector. The pool descriptor is owned by the idl_pool module and read here
-// through its getters; the data bytes are borrowed, never copied. The walk's
-// own scratch (frame stack, path, fixed-size table) is released before
-// idl_walker_run() returns.
-//
-// Descent is iterative over an explicit heap frame stack (no C recursion), so
-// deeply nested descriptors cannot overflow the device stack. Any inconsistency
-// between the descriptor and the data returns -1, resolving no leaf.
+// Descent is iterative over a heap frame stack, so deeply nested descriptors cannot overflow
+// the device stack. The walk scratch (frame stack, path, fixed-size table) is released before
+// idl_walker_run() returns. Any inconsistency between the descriptor and the data returns -1,
+// resolving no leaf.
 
 #include <string.h>
 
@@ -275,14 +269,10 @@ static bool pool_has_option_fixed(void) {
 // Walk state
 // =============================================================================
 
-// One node on the descent stack. A frame is pushed when its parent steps into
-// it and popped once its subtree is fully consumed.
-//
-// A frame walks either a shared pool entry (is_inline == false, addressed by
-// `entry_idx`) or a self-contained inline type descriptor (is_inline == true,
-// addressed by `inline_ptr`/`inline_end`). Inline descriptors carry their
-// children embedded sequentially instead of as pool ref indices; they back an
-// enum variant's INLINE payload.
+// One node on the descent stack, pushed when its parent steps into it and popped once its
+// subtree is fully consumed. It walks a pool entry (`entry_idx`) or a node of a self-contained
+// inline type descriptor (`inline_descriptor`), which backs the INLINE payload of an enum
+// variant.
 typedef struct frame_s {
     uint8_t kind;         // cached entry kind (pool or inline header)
     bool entered;         // first-visit work (length/flag reads) already done
@@ -359,9 +349,7 @@ typedef struct walk_ctx_s {
     uint16_t *key_scratch;  // reusable scratch for one comparison's instance key
     size_t key_cap;
 
-    // Collector I/O: paths to match, the slots filled on a match, and the running
-    // count of filled slots, which exceeds the number of matched leaves when several
-    // slots name one path.
+    // Paths to match and the slots that receive the matched leaves.
     const idl_match_path_t *match_paths;
     size_t match_count;
     idl_resolved_slot_t *resolved;
@@ -428,13 +416,10 @@ static void select_child(const idl_pool_entry_t *entry,
 // The nodes of such a payload are read through the idl_inline module. What
 // follows is the data footprint the walk needs on top of them.
 
-// Static serialized DATA size of the inline type subtree rooted at `ptr`
-// (bounded by `end`): the number of instruction-data bytes it occupies once
-// encoded. Writes a concrete size, or FS_VARIABLE when any part is
-// variable-width, to *out. Iterative post-order over the reusable size stack
-// (no recursion), mirroring try_static_size over inline descriptors instead of
-// pool refs. Returns 0 on success, -1 on a truncated/unknown descriptor,
-// allocator failure, or size overflow.
+// Static serialized DATA size of the inline type subtree at `ptr` (bounded by `end`): the
+// instruction-data bytes it occupies, or FS_VARIABLE when any part is variable-width, in *out.
+// Iterative post-order over the reusable size stack, the inline counterpart of try_static_size.
+// Returns 0, or -1 on a truncated or unknown descriptor, allocator failure, or size overflow.
 static int inline_static_data_size(walk_ctx_t *walk,
                                    const uint8_t *ptr,
                                    const uint8_t *end,
@@ -648,7 +633,6 @@ static void select_child_inline(uint8_t kind, size_t child_i, size_t *dci, size_
     }
 }
 
-// Whether `size` bytes are still available at the cursor.
 static bool fits_in_remaining(const walk_ctx_t *walk, uint64_t size) {
     // Subtract instead of add: `size` can be a 64-bit attacker-controlled length, and
     // `cursor + size` would be evaluated in 64-bit arithmetic and could wrap past
@@ -949,11 +933,10 @@ static int emit_leaf(walk_ctx_t *walk, uint8_t kind, const uint8_t *value, size_
            path_len,
            walk->path);
 
-    // Every slot naming this path is filled, not merely the first. One argument commonly
-    // feeds several requests: a transfer states the same amount on its input and its output
-    // port, and a field may be labelled twice. Stopping early left those slots empty, and
-    // an empty slot carries no kind, so whatever read it either refused the transaction or
-    // quietly treated the value as absent.
+    // Every slot naming this path is filled, not only the first: one argument can feed several
+    // requests, such as the same amount on the input and the output port of a transfer, or a
+    // field labelled twice. An empty slot carries no kind, so its reader would refuse the
+    // transaction or treat the value as absent.
     path_match_t match = {0};
     match.keys = walk->key_scratch;
     bool matched = false;
@@ -1386,10 +1369,8 @@ static int walk_top(walk_ctx_t *walk) {
                     PRINTF("idl_walker: OPTION_FIXED flag=%llu present, descending\n", flag);
                     frame->child_count = 1;
                 } else if (frame->is_inline) {
-                    // Absent inline OPTION_FIXED: the inner bytes are still
-                    // present as padding, so advance by the inner's static data
-                    // size computed straight from the inline descriptor (the
-                    // pool-wide size table does not index inline subtrees).
+                    // Skip the padding of the absent inner. The fixed-size table has no
+                    // inline entries.
                     size_t inner_size;
                     if (inline_static_data_size(walk,
                                                 children_base,

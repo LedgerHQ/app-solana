@@ -38,13 +38,11 @@ void clear_preview_state(void) {
     APP_MEM_FREE_AND_NULL((void **) &G_preview_state);
 }
 
-// Compute SHA-512 of message with blockhash region replaced by zeros,
-// without modifying the input buffer.
-// Parses the header to locate the blockhash, then hashes in 3 parts:
-// before blockhash, zeroed blockhash, after blockhash.
+// Computes the SHA-512 of the message with a zeroed blockhash, without modifying the message.
 static int hash_message_with_zeroed_blockhash(const uint8_t *message,
                                               size_t message_length,
                                               uint8_t output[CX_SHA512_SIZE]) {
+    // Locate the blockhash in the header, then hash before it, a zeroed blockhash, and after it
     Parser parser = {message, message_length};
     MessageHeader header;
     if (parse_message_header(&parser, &header) != 0) {
@@ -76,7 +74,6 @@ static int hash_message_with_zeroed_blockhash(const uint8_t *message,
     return 0;
 }
 
-// Verify delayed message matches preview fingerprint
 // Returns ApduReplySuccess on match, error code otherwise
 static uint16_t verify_delayed_message_matches_preview(void) {
     // Verify message length matches
@@ -191,7 +188,6 @@ static int handle_sign_message_delayed_internal(void) {
         return reply_sw(ApduReplySdkNotSupported);
     }
 
-    // Verify the delayed message matches the preview fingerprint
     uint16_t verification_result = verify_delayed_message_matches_preview();
     if (verification_result != ApduReplySuccess) {
         ui_transaction_modal(false);

@@ -362,8 +362,7 @@ static void test_add_display_fields_grows_past_old_cap(void) {
     cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
     assert(builder != NULL);
 
-    // The old CS_MAX_DISPLAY_FIELDS cap (8) is gone: add well past it. Each field
-    // carries a distinct path so the demand-grown array is verified byte for byte.
+    // Each field carries a distinct path so the demand-grown array is verified byte for byte.
     const size_t total = 20;
     for (size_t i = 0; i < total; i++) {
         uint8_t path[] = {0x20, (uint8_t) i};
@@ -533,7 +532,6 @@ static void test_commit_grows_past_old_cap(void) {
     mock_mem_reset();
     cs_instruction_template_table_reset();
 
-    // The old CS_MAX_INSTRUCTION_TEMPLATES cap (4) is gone: commit well past it.
     const uint8_t total = 10;
     for (uint8_t i = 0; i < total; i++) {
         uint8_t disc = i;

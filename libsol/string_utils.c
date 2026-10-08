@@ -1,10 +1,7 @@
 #include "include/sol/string_utils.h"
 #include "os_print.h"
 
-/**
- * Checks if data is in UTF-8 format.
- * Adapted from: https://www.cl.cam.ac.uk/~mgk25/ucs/utf8_check.c
- */
+// Adapted from: https://www.cl.cam.ac.uk/~mgk25/ucs/utf8_check.c
 bool is_data_utf8(const uint8_t *data, size_t length) {
     if (!data) {
         return false;
@@ -50,9 +47,6 @@ bool is_data_utf8(const uint8_t *data, size_t length) {
     return true;
 }
 
-/*
- * Checks if data is in ASCII format
- */
 bool is_data_ascii(const uint8_t *data, size_t length) {
     if (!data) {
         return false;

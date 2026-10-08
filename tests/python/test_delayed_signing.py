@@ -14,10 +14,8 @@ class TestDelayedSigning:
 
     def test_delayed_signing_valid_flow(self, sol, backend, scenario_navigator, navigator, root_pytest_dir, test_name):
         """Test valid delayed signing: preview with zero blockhash, then sign with real blockhash"""
-        # Get public key
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
-        # Create instruction
         instruction = SystemInstructionTransfer(from_public_key, SOL.FOREIGN_PUBLIC_KEY, SOL.AMOUNT)
 
         # Step 1: Preview transaction with ZERO blockhash (INS 0x08)

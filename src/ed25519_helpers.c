@@ -16,7 +16,7 @@ static bool is_on_curve_internal(const uint8_t compressed_point[PUBKEY_LENGTH]) 
         return false;
     }
 
-    // cx_decode_coord may hide the flag sign byte from the compressed point, we make a local copy
+    // cx_decode_coord reverses its input and clears the sign bit, so work on a local copy
     memcpy(compressed_point_tmp, compressed_point, PUBKEY_LENGTH);
     int sign = cx_decode_coord(compressed_point_tmp, PUBKEY_LENGTH);
     // Recovering x from y fails when no root exists, which is what an off-curve point looks like.

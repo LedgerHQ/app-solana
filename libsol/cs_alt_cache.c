@@ -1,9 +1,3 @@
-// Address Lookup Table resolution cache for clear signing. See cs_alt_cache.h.
-//
-// Holds the signed ALT_RESOLUTION descriptors provided during the descriptor
-// preload so the finalize step can resolve an ALT-loaded account index to its
-// chain-attested concrete public key.
-
 #include "cs_alt_cache.h"
 
 #include <string.h>
@@ -36,7 +30,6 @@ int cs_alt_cache_add(const uint8_t alt_address[PUBKEY_SIZE],
         PRINTF("cs_alt_cache_add: duplicate (alt_address, entry_index)\n");
         return -1;
     }
-    // Grow the pointer array to hold exactly one more entry.
     cs_alt_entry_t **grown = APP_MEM_REALLOC(G_alt_cache.entries,
                                              (G_alt_cache.count + 1) * sizeof(*grown));
     if (grown == NULL) {

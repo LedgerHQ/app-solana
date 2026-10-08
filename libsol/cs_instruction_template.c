@@ -1,10 +1,3 @@
-// Instruction template table for clear signing. See cs_instruction_template.h.
-//
-// Assembles each signed INSTRUCTION_INFO template in a single in-flight builder
-// and promotes it into the committed array only once its substructure hash has
-// matched the descriptor's committed target, so committed templates are always
-// whole and walker-ready.
-
 #include <string.h>
 
 #include "cs_instruction_template.h"

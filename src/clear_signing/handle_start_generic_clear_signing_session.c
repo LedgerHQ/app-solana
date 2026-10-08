@@ -13,9 +13,7 @@
 int handle_start_generic_clear_signing_session(void) {
     PRINTF("handle_start_generic_clear_signing_session\n");
 
-    // This APDU opens the flow from any state: a host abandoning a session mid-stream
-    // restarts by sending it again, so whatever was buffered is dropped here rather than
-    // refused. Every later clear-signing APDU still demands its own state.
+    // Accepted in any state so that the host can restart an interrupted session.
     cs_session_reset();
 
     if (G_command.instruction != InsStartGenericClearSigningSession ||

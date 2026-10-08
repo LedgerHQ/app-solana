@@ -1,31 +1,18 @@
 #pragma once
 
-// IDL walker.
+// Decodes the argument bytes of an instruction against the IDL type pool loaded in idl_pool and
+// collects the leaves that match the requested paths. The walker keeps no state across calls.
+// Each requested path is checked first (see idl_path.h): one that can name no value makes the
+// walk return -1.
 //
-// Decodes the raw argument bytes of a Solana instruction against the
-// kind-driven IDL type pool descriptor, matching each decoded leaf's path
-// against the provided match_paths. Matched leaves are written to the resolved
-// output array. The pool descriptor is owned by the idl_pool module (provide
-// before walking, reset after). The walker is stateless across calls.
+// An IDL_KIND_ENUM discriminator selects a variant in cs_enum_cache, and a variant that is not
+// cached makes the walk return -1. The variant name is the enum leaf. Its PAYLOAD_KIND moves the
+// cursor: EMPTY reads nothing, RAW_SIZE skips a fixed byte count, INLINE descends the inline type
+// descriptor, whose fields become leaves under the enum.
 //
-// Every requested path is read against the pool and the variant descriptors
-// before the walk starts, and one that can name no value aborts it (returns
-// -1): see idl_path.h.
-//
-// Enum (IDL_KIND_ENUM) entries are decoded against the enum-variant cache
-// (cs_enum_cache): the discriminator selects a variant, whose display name is
-// emitted as the enum leaf and whose PAYLOAD_KIND drives cursor advancement —
-// EMPTY consumes nothing, RAW_SIZE skips a fixed byte count, and INLINE
-// descends the variant's self-contained inline type descriptor (its fields
-// become leaves under the enum). A discriminator with no cached variant aborts
-// the walk (returns -1).
-//
-// Resolved value pointers are borrowed, not copied. Most leaves point into the
-// instruction data buffer passed to idl_walker_run(). The exception is an enum
-// leaf, whose value is the variant name owned by the enum-variant cache: it
-// stays valid only as long as that cache does (until cs_enum_cache_reset()).
-// A caller must keep BOTH the data buffer and the enum cache alive until it has
-// finished consuming the resolved leaves.
+// Leaf values are borrowed: they point into the data buffer, or for an enum leaf into the variant
+// name in cs_enum_cache, valid until cs_enum_cache_reset(). The caller keeps BOTH alive until it
+// has consumed the leaves.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -52,25 +39,19 @@ typedef struct {
     size_t value_size;
 } idl_resolved_leaf_t;
 
-// What one requested path resolved to over one instruction.
-//
-// A plain path matches at most one leaf. A path carrying an iterate-all step
-// matches one leaf per array element, and `instance_keys` then names the
-// element indexes the walk substituted for its wildcards, `key_width` of them
-// per value, outermost first. That is the instance a value belongs to, which is
-// not its position in `values`: an array member only some elements carry
-// resolves to fewer values than the array holds.
-//
-// `group_prefix_size` is the packed byte count of the path up to and including
-// its last iterate-all step, counted from the first step byte, and
-// `group_step_count` the number of steps it spans. Two display fields walk the
-// same array when their paths agree over that prefix, which is what makes them
-// render as one record per element.
+// What one requested path resolved to over one instruction. A plain path matches at most one
+// leaf, a path with an iterate-all step matches one leaf per array element.
 typedef struct {
     idl_resolved_leaf_t *values;  // heap, value_count entries; NULL when none matched
-    uint16_t *instance_keys;      // heap, value_count * key_width entries; NULL when none
+    // Heap, value_count * key_width entries; NULL when none. The key_width entries of a value
+    // are the element indexes that replace the iterate-all steps of the path, outermost first.
+    // Elements without the member add no value, so the position in `values` can differ.
+    uint16_t *instance_keys;
     size_t value_count;
     uint8_t key_width;
+    // Path prefix that ends with the last iterate-all step: its size in bytes from the first
+    // step byte, and its number of steps. Two display fields with the same prefix walk the same
+    // array, so they render as one record per element.
     uint8_t group_prefix_size;
     uint8_t group_step_count;
     // Whether the walk read a container that decides its own contents above this path. A
@@ -79,25 +60,11 @@ typedef struct {
     bool parent_visited;
 } idl_resolved_slot_t;
 
-// Run the walk over `data` (`data_size` bytes) against the pool currently
-// loaded in the idl_pool module.
-//
-// INPUT:
-//   program_id   — 32-byte program id, used as the enum-variant cache key
-//   match_paths  — array of paths to look for (read-only, not modified)
-//   match_count  — number of entries in match_paths
-//
-// OUTPUT:
-//   resolved     — caller-allocated array of at least match_count entries;
-//                  on success, resolved[i] holds every leaf that matched
-//                  match_paths[i]. The caller owns the heap arrays inside each
-//                  slot and releases them with idl_walker_free_slots().
-//
-// A pool must have been provided via idl_pool_provide(). `data` may be NULL
-// only when `data_size` is 0. The data buffer is borrowed for the duration of
-// the call only.
-//
-// Returns 0 on success, -1 on error.
+// Run the walk over `data` (`data_size` bytes, NULL only when 0, borrowed for the call) against
+// the pool loaded by idl_pool_provide(). `program_id` is the enum-variant cache key. On success,
+// resolved[i] (caller-allocated, match_count entries) holds every leaf that matched
+// match_paths[i], and the caller releases the heap arrays of each slot with
+// idl_walker_free_slots(). Returns 0 on success, -1 on error.
 int idl_walker_run(const uint8_t *data,
                    size_t data_size,
                    const uint8_t program_id[PUBKEY_SIZE],

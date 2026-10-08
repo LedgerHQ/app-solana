@@ -300,7 +300,7 @@ void test_amount_as_string_is_greater_or_equal() {
     assert(amount_as_string_is_greater_or_equal("12 SOL", "12.00 SOL") == true);
     assert(amount_as_string_is_greater_or_equal("7.10 SOL", "7.1 SOL") == true);
 
-    // ---- Different integer part lengths (the original bug) ----
+    // ---- Different integer part lengths ----
     assert(amount_as_string_is_greater_or_equal("10 SOL", "9 SOL") == true);
     assert(amount_as_string_is_greater_or_equal("9 SOL", "10 SOL") == false);
     assert(amount_as_string_is_greater_or_equal("100 SOL", "99 SOL") == true);

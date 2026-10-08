@@ -1,14 +1,9 @@
 #pragma once
 
-// IDL type-pool kind codes, as carried verbatim in the leading byte of every
-// IDL_TYPE_POOL entry (and inline *_kind markers) shipped inside an
-// INSTRUCTION_INFO TLV. Mirrors spec/device/idl_descriptor.md "Type-pool
-// kinds". These values are also surfaced on `idl_resolved_leaf_t.kind` so the
-// consumer knows how to interpret a leaf's raw value bytes.
-//
-// Convention reminders (enforced by the walker, not this header):
-//   - multi-byte descriptor metadata (sizes, counts) is big-endian;
-//   - numeric leaves in the instruction data are little-endian.
+// IDL type-pool kind codes (spec/device/idl_descriptor.md "Type-pool kinds"), carried in the
+// leading byte of each IDL_TYPE_POOL entry and in the inline *_kind markers of INSTRUCTION_INFO.
+// Descriptor metadata (sizes, counts) is big-endian.
+// Numbers in the instruction data are little-endian.
 
 #include <stdint.h>
 

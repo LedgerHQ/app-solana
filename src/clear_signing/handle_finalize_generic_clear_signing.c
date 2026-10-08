@@ -255,9 +255,7 @@ static enum account_slot_resolution resolve_account_slot(const cs_transaction_t 
                                                          const uint8_t **out_pubkey) {
     *out_pubkey = NULL;
     enum account_slot_resolution outcome;
-    // The range test comes first because it is the whole of the OMITTED predicate, while
-    // pubkey_from_account_index answers NULL for an out-of-range and an unattested ALT
-    // slot alike.
+    // Test the range first: an unresolved ALT key also has no address, but it is not OMITTED.
     if (account_index >= instruction->accounts_length) {
         if (is_optional && strategy == CS_OPTIONAL_ACCOUNT_STRATEGY_OMITTED) {
             PRINTF("finalize cs: slot %d is past the account list, OMITTED means unset\n",
@@ -423,8 +421,6 @@ static int match_set_register(argument_match_set_t *match_set,
     return 0;
 }
 
-// Register every ARGUMENT_PATH VALUE of the template into the walker match set. Returns 0,
-// -1 on error.
 static int register_argument_paths(const cs_instruction_template_t *template,
                                    argument_match_set_t *match_set) {
     PRINTF("finalize cs: register argument paths, storage=%d\n", match_set->paths != NULL);
@@ -512,7 +508,7 @@ static int register_argument_paths(const cs_instruction_template_t *template,
 // What one use site that reads a single value got back from the walk.
 enum slot_outcome {
     SLOT_OUTCOME_RESOLVED,   // the walk matched the leaf the path names
-    SLOT_OUTCOME_ABSENT,     // a container the transaction decides said it holds nothing
+    SLOT_OUTCOME_ABSENT,     // the walk visited the parent, which holds no value
     SLOT_OUTCOME_UNREACHED,  // the walk never visited the parent: descriptor and data disagree
 };
 
@@ -595,7 +591,7 @@ static const uint8_t *resolve_pubkey_value_direct(const cs_transaction_t *cs_tx,
     return NULL;
 }
 
-// Width of a CONSTANT amount embedded in a descriptor. Returns 0, -1.
+// Gives the unsigned IDL kind that matches the size of a CONSTANT amount.
 static int constant_amount_leaf_kind(size_t payload_size, uint8_t *out_kind) {
     // A CONSTANT carries no IDL kind, so its byte count is its width, read little-endian like
     // every other embedded number. The parser already refused any other length.
@@ -898,9 +894,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         return -1;
     }
 
-    // Scatter each walker result to its recorded destination. What an absence licenses is
-    // the use site's own answer; a path whose parent the walk never visited refuses the
-    // transaction wherever it sits.
+    // Scatter each walker result to its recorded destination. Each use site decides what an
+    // absent value means, but an unreached path always refuses the transaction.
     const uint8_t *owner_walker_pubkey = NULL;
     for (size_t w = 0; w < match_set->count; w++) {
         size_t index = match_set->targets[w].index;
@@ -958,9 +953,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                 }
                 break;
             case WALK_SCATTER_RESET_AMOUNT:
-                // A figure the device failed to obtain is the one input an implicit zero
-                // must not stand in for: that would be the strongest claim the substructure
-                // can make, made on nothing.
+                // An unread reset value must not count as zero: a zero is the strongest claim
+                // the substructure can make.
                 if (outcome == SLOT_OUTCOME_ABSENT || !amount_leaf_kind_is_readable(leaf->kind)) {
                     PRINTF("finalize cs: reset %d value went unread\n", (int) index);
                     result->resolved_resets[index].value_unread = true;
@@ -1094,9 +1088,8 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
         }
     }
 
-    // Seed the owner-binding map from this instruction's OWNER_ASSOC pair. An owner the
-    // transaction states is not there binds nothing, and the pair is dropped rather than
-    // bound to an address the descriptor never named.
+    // Seed the owner-binding map from this instruction's OWNER_ASSOC pair. When the transaction
+    // states that the owner is absent, the pair is dropped and binds no other address.
     bool owner_assoc_bound = template->has_owner_assoc;
     if (template->has_owner_assoc &&
         template->owner_assoc_owner.source == CS_VALUE_SOURCE_ARGUMENT_PATH &&
@@ -1368,11 +1361,9 @@ static int accumulate_compute_budget(const Instruction *instruction,
     return 0;
 }
 
-// Whether the attested account is the canonical ATA of its attested owner.
 static bool attested_account_is_canonical_ata(const cs_token_account_t *entry) {
-    // The descriptor never says which token program holds the account, so the SPL Token and
-    // the Token-2022 derivations are both tried. Matching the wrong one would be a PDA
-    // collision.
+    // The descriptor does not give the token program of the account, so try SPL Token and
+    // Token-2022. Matching the wrong one would be a PDA collision.
     bool is_canonical = validate_associated_token_address(entry->owner,
                                                           entry->mint,
                                                           entry->account_address,

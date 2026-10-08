@@ -155,7 +155,6 @@ fn test_ledger_sign_versioned_transaction_with_table() -> Result<(), RemoteWalle
 }
 
 fn test_ledger_sign_transaction_too_big() -> Result<(), RemoteWalletError> {
-    // Test too big of a transaction
     let (ledger, ledger_base_pubkey) = get_ledger();
 
     let derivation_path = DerivationPath::new_bip44(Some(12345), None);

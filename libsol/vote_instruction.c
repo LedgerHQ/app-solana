@@ -45,7 +45,7 @@ static int parse_vote_initialize_instruction(Parser *parser,
     instruction_accounts_iterator_init(&it, header, instruction);
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
-    // Skip rent sysvat
+    // Skip rent sysvar
     BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
     // Skip clock sysvar
     BAIL_IF(instruction_accounts_iterator_next(&it, NULL));

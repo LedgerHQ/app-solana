@@ -149,9 +149,7 @@ static int handle_provide_dynamic_descriptor_internal(void) {
         }
     }
 
-    // We have received the addresses in string base58 format.
-    // We will save this decode them and save both the encoded and decoded format.
-    // We could save just one but as we need to decode them to ensure they are valid we save both
+    // Decode the base58 mint address to validate it, and keep both forms
     if (copy_and_decode_pubkey(tlv_TUID_data.encoded_mint_address,
                                new_entry.encoded_mint_address,
                                new_entry.mint_address) != 0) {

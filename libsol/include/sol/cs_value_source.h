@@ -3,8 +3,7 @@
 // Clear-signing VALUE sub-TLV source types — spec/device/tlv_structs.md §VALUE.
 // Determines where a display field's value comes from at resolution time.
 
-// Even if this is a TLV related value, it is forwarded to the walker in libsol therefor is defined
-// in libsol
+// Defined in libsol, although it is a TLV value, because the walker in libsol receives it.
 
 enum cs_value_source {
     CS_VALUE_SOURCE_ARGUMENT_PATH = 0x00,
