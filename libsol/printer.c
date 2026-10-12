@@ -494,7 +494,6 @@ bool amount_as_string_is_greater_or_equal(const char *a, const char *b) {
            b,
            a_ticker);
 
-    // Validate numeric parts
     int a_dot = validate_numeric_part(a, a_num_len);
     int b_dot = validate_numeric_part(b, b_num_len);
     if (a_dot < 0 || b_dot < 0) {

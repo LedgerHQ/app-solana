@@ -81,10 +81,7 @@ static int handle_provide_trusted_info_internal(void) {
         return -1;
     }
 
-    // We have received 3 addresses in string base58 format.
-    // We will save this decode them and save both the encoded and decoded format.
-    // We could save just one but as we need to decode them to ensure they are valid we save both
-
+    // Decode the 3 base58 addresses to validate them, and keep both forms
     if (copy_and_decode_pubkey(tlv_output.address,
                                g_trusted_info->encoded_owner_address,
                                g_trusted_info->owner_address) != 0) {

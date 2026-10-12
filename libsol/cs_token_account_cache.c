@@ -1,10 +1,3 @@
-// Token-account-state cache for clear signing. See cs_token_account_cache.h.
-//
-// Holds the signed TOKEN_ACCOUNT_STATE descriptors provided during the
-// descriptor preload so the finalize step can resolve a token account to its
-// chain-attested mint (and thus a ticker/decimals) when the mint is not an
-// in-transaction account.
-
 #include "cs_token_account_cache.h"
 
 #include <string.h>
@@ -36,7 +29,6 @@ int cs_token_account_cache_add(const uint8_t account_address[PUBKEY_SIZE],
         PRINTF("cs_token_account_cache_add: duplicate account address\n");
         return -1;
     }
-    // Grow the pointer array to hold exactly one more entry.
     cs_token_account_t **grown = APP_MEM_REALLOC(
         G_token_account_cache.accounts,
         (G_token_account_cache.count + 1) * sizeof(*grown));

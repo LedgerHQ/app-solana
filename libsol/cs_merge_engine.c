@@ -24,14 +24,13 @@ enum cs_merge_rule {
 // pre-balance rather than by an ACCOUNT_RESET. No instruction carries this index.
 #define ATTESTED_DECLARER_INDEX SIZE_MAX
 
-// The domain one balance claim is held in. An account holds one balance per domain and the
-// domains do not interact: a token account emptied of tokens still holds lamports, and an
-// address may hold lamports before it is a token account at all. `mint` is always populated
-// on a domain that exists, a NATIVE one naming wrapped SOL, so two claims agree only by
-// naming the same token rather than by both failing to name one.
+// One balance of an account: its lamports or one of its tokens. The domains of an account do
+// not interact: a token account with zero tokens still holds lamports, and an address can hold
+// lamports before it is a token account.
 typedef struct value_domain_s {
     const uint8_t *account;
     uint8_t value_kind;  // enum cs_value_kind
+    // Never NULL on a resolved domain, wrapped SOL for NATIVE, so two unknown mints never match.
     const uint8_t *mint;
 } value_domain_t;
 
@@ -39,20 +38,16 @@ typedef struct value_domain_s {
 // guard needs from it.
 typedef struct safe_account_s {
     value_domain_t domain;
-    // Instruction that declared the reset, or ATTESTED_DECLARER_INDEX. The guard needs it
-    // to place the reset in time against the legs it vouches for, and to exempt that
-    // instruction's own write of the account.
+    // Instruction that declared the reset, or ATTESTED_DECLARER_INDEX. The guard uses it to
+    // place the reset in time against the legs, and to exempt the write of that instruction.
     size_t declarer_index;
     // Restricts which instruction may rely on the reset. NULL admits any of them.
     const cs_reset_scope_t *scope;
 } safe_account_t;
 
-// One account whose balance a collapse would have to take on trust, and which of the two
-// instructions rests a symbolic leg on it. A junction has exactly two participants, so a
-// pair of flags names every instruction a reset scope has to admit.
+// Domain whose balance a collapse must trust, and the instructions with a symbolic leg on it.
+// A junction has exactly two instructions, so two flags cover all that a reset scope must allow.
 typedef struct guarded_account_s {
-    // The domain the symbolic legs move value in, which is the domain a reset has to have
-    // spoken for to vouch for them.
     value_domain_t domain;
     bool survivor_owns_leg;
     bool consumed_owns_leg;
@@ -61,9 +56,9 @@ typedef struct guarded_account_s {
     bool consumed_reads_balance;
 } guarded_account_t;
 
-// The scratch one guard call fills, carrying the room it was allocated with. The two
-// travel together because the collection walks three loops over two instructions, and a
-// count that outgrows the block has to refuse the collapse rather than write past it.
+// Accounts collected by one guard call, with the allocated capacity. The collection walks three
+// loops over two instructions, so a count over the capacity refuses the collapse instead of
+// writing past the block.
 typedef struct guarded_account_list_s {
     guarded_account_t *entries;
     size_t capacity;
@@ -84,8 +79,7 @@ typedef struct merge_state_s {
     // Set by the hide stage's forward pass. The backward pass acts on these and on nothing
     // else, so an instruction the merge consumed or one carrying no intent never comes back.
     bool hidden_by_rules;
-    // Every instruction whose value flow this one now accounts for, itself included.
-    // The guard reads it to tell a chain member from an unaccounted depositor.
+    // Instructions merged into this one, itself included.
     bool *merged_from;  // slice of the shared history block, indexed by instruction
 } merge_state_t;
 
@@ -103,9 +97,7 @@ typedef struct merge_scratch_s {
 // implicit zero. Static so the known-balance map can borrow it like any other amount.
 static const uint8_t G_implicit_zero_reset_le[8] = {0};
 
-// The mint every lamport balance is denominated in once wrapped. A NATIVE port names no
-// mint of its own, which does not leave it without a token identity, and stating this one
-// is what tells a wrap apart from lamports meeting an unrelated token.
+// Mint of a NATIVE port, so lamports match wrapped SOL and no other token.
 static const uint8_t G_wrapped_sol_mint[PUBKEY_SIZE] = {MINT_WRAPPED_SOL};
 
 bool cs_port_is_active(const cs_resolved_port_t *port) {
@@ -114,9 +106,6 @@ bool cs_port_is_active(const cs_resolved_port_t *port) {
     return active;
 }
 
-// Whether any of an instruction's ports was excluded, whatever the cause. The merge reads
-// ports by position, and a position only means what the descriptor wrote while every
-// declared port is still standing in it.
 static bool instruction_lost_a_port(const cs_instruction_result_t *item) {
     for (size_t p = 0; p < item->resolved_port_count; p++) {
         if (!cs_port_is_active(&item->resolved_ports[p])) {
@@ -213,7 +202,6 @@ static int decode_le_amount(const uint8_t *amount_le,
     return 0;
 }
 
-// Whether a port names which token it moves.
 static bool port_has_token(const cs_resolved_port_t *port) {
     // A descriptor states NULL when the port is a creation placeholder, which asserts no
     // token identity and so contradicts nothing another port claims.
@@ -258,7 +246,6 @@ static bool port_amount_is_zero(const cs_resolved_port_t *port) {
 }
 
 // Whether a port declares an account coming into existence rather than value moving.
-// The depositor check uses it to let a creation step past.
 static bool port_moves_no_value(const cs_resolved_port_t *port) {
     // Descriptors write that shape as a zero amount and no token. Either of those being
     // absent means value may well be moving.
@@ -418,13 +405,9 @@ static bool tokens_compatible(const cs_resolved_port_t *output_port,
     enum cs_token_identity output_identity = port_token_identity(output_port, &output_mint);
     enum cs_token_identity input_identity = port_token_identity(input_port, &input_mint);
 
-    // Only two legs that both state what they carry can be read as carrying the same
-    // thing. An absent mint is an unknown, never an agreement: read as an agreement it lets
-    // a leg of any token pair with a leg of any other, and across the lamport and token
-    // boundary that leaves the equality of two raw integers as the only remaining test,
-    // both of which the host picks. The collapse across the two value kinds survives this,
-    // because that is what wrapping is: a native leg states the wrapped-SOL mint, so it
-    // agrees with a token leg exactly when that leg holds wrapped SOL.
+    // An unread mint is never an agreement: it lets a leg of any token pair with any other,
+    // and leaves only the equality of two raw amounts, both picked by the host. A native leg
+    // states the wrapped SOL mint, so it matches a token leg only when that leg holds wrapped SOL.
     bool compatible = false;
     if (output_identity == CS_TOKEN_IDENTITY_UNKNOWN ||
         input_identity == CS_TOKEN_IDENTITY_UNKNOWN) {
@@ -440,9 +423,7 @@ static bool tokens_compatible(const cs_resolved_port_t *output_port,
     return compatible;
 }
 
-// Build the domain one balance claim is held in. Returns false when the claim states no
-// domain the device can act on, which leaves it unable to read a known balance and unable to
-// be vouched for by one.
+// Returns false when the account, the value kind or the mint of the claim is unknown.
 static bool value_domain_resolve(const uint8_t *account,
                                  uint8_t value_kind,
                                  uint8_t token_kind,
@@ -478,13 +459,11 @@ static bool value_domain_resolve(const uint8_t *account,
     return resolved;
 }
 
-// The domain one port's leg moves value in.
 static bool port_domain(const cs_resolved_port_t *port, value_domain_t *out) {
     PRINTF("port_domain: reading the leg's domain\n");
     return value_domain_resolve(port->account, port->value_kind, port->token_kind, port->mint, out);
 }
 
-// The domain one reset declares a balance in.
 static bool reset_domain(const cs_resolved_reset_t *resolved, value_domain_t *out) {
     PRINTF("reset_domain: reading the reset's domain\n");
     return value_domain_resolve(resolved->account,
@@ -540,9 +519,8 @@ static bool junction_pair_matches(const cs_resolved_port_t *output_port,
         PRINTF("junction_pair_matches: value kinds do not line up\n");
         return false;
     }
-    // Part of the account match, so it holds before the rule is classified and therefore
-    // over both rules: two legs naming different tokens describe different movements
-    // whatever their amounts say, and equal amounts are no test of what is the same.
+    // Tested before the rule is classified, so it applies to both rules: equal amounts of two
+    // different tokens are not one movement.
     return tokens_compatible(output_port, input_port);
 }
 
@@ -640,7 +618,6 @@ enum cs_item_role {
     CS_ITEM_ROLE_PASS_THROUGH_TRANSFORMER,
 };
 
-// Whether an instruction names no amount anywhere, on either side.
 static bool all_ports_symbolic(const cs_instruction_result_t *item) {
     // Both directions count: such an instruction has no number to put on a screen, which
     // is what disqualifies it from surviving a collapse.
@@ -685,12 +662,8 @@ static bool legs_change_form(const cs_resolved_port_t *input_port,
     return false;
 }
 
-// Work out what an instruction does to the value crossing it. Computed once per
-// instruction and read by the role assignment.
 static enum cs_item_role classify_item_role(const cs_instruction_result_t *item) {
-    // Legs are compared in pairs, so sides of unequal length cannot be read as relaying
-    // anything at all. Treat that as converting value: it is the answer that keeps such
-    // an instruction on screen.
+    // Unequal leg counts cannot pair. TRANSFORMER is the role that keeps the instruction on screen.
     size_t input_count = count_directional_ports(item, CS_PORT_DIRECTION_INPUT);
     size_t output_count = count_directional_ports(item, CS_PORT_DIRECTION_OUTPUT);
     if (input_count != output_count) {
@@ -912,7 +885,6 @@ static bool reset_is_applicable(const cs_account_reset_t *reset,
     return applicable;
 }
 
-// Read out the balance a reset declares for its account.
 static void reset_established_balance(const cs_resolved_reset_t *resolved,
                                       const uint8_t **out_amount_le,
                                       size_t *out_amount_size,
@@ -989,9 +961,8 @@ static void known_balance_set(merge_scratch_t *scratch,
     scratch->known_balance_count++;
 }
 
-// The domains one attested state starts empty, reported through `out` and counted through
-// the return value. The cache outlives the merge run, so its storage backs the borrowed
-// account and mint pointers the domains keep.
+// Writes to `out` the domains that the state attests empty and returns their count.
+// The domains borrow pointers from the token account cache, which outlives the merge run.
 static size_t attested_empty_domains(const cs_token_account_t *state, value_domain_t out[2]) {
     size_t count = 0;
     if (state == NULL) {
@@ -1051,11 +1022,9 @@ static void forget_written_balances(const cs_instruction_result_t *item, merge_s
                 known_balance_forget(scratch, item->resolved_ports[p].account);
             }
         }
-        // Then the raw writable list, the only complete record of what an instruction may
-        // change: the ports enumerate the movements worth showing a user, not every balance
-        // the program touches. A credit no descriptor declares would otherwise leave the
-        // figure standing, and a leg that resolved against it is no longer symbolic, so its
-        // junction never reaches the guard that audits writes to the account.
+        // Then the raw writable list: the ports list only the movements to show, not every
+        // balance that the program changes. An undeclared credit leaves a stale known balance,
+        // and a leg that reads it is not symbolic, so the guard does not examine it.
         for (size_t w = 0; w < item->writable_account_count; w++) {
             known_balance_forget(scratch, item->writable_accounts[w]);
         }
@@ -1135,12 +1104,10 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
                        (int) i,
                        (int) r);
             } else if (walked_instructions[i].template->account_resets[r].has_scope) {
-                // A scoped reset states what one program records in its own accounting, which
-                // says nothing about what the account holds, so nothing may resolve against it.
-                // The suppression belongs here rather than at the use site: a leg that took a
-                // figure is no longer symbolic, and a junction with no symbolic leg is an exact
-                // relay that never reaches the guard, the only other reader of the scope. The
-                // instruction ran and wrote the account, so what was known ends here too.
+                // A scoped reset gives what one program records in its own accounting, not the
+                // account balance, so no leg reads it. It is skipped here and not at the use: a
+                // leg that reads a figure is not symbolic, so the guard never examines the scope.
+                // The instruction still wrote the account, so the known balance ends.
                 PRINTF("resolve_balance_amounts: instruction %d reset %d is scoped\n",
                        (int) i,
                        (int) r);
@@ -1206,19 +1173,16 @@ static bool reset_figure_vouches(const cs_account_reset_t *reset,
                                  const cs_resolved_reset_t *resolved) {
     bool vouches = false;
     if (reset->has_scope) {
-        // A scoped reset is not held to a figure because it is not read for one: its
-        // RESET_VALUE is ignored and what it vouches for is the scope. Testing it against a
-        // value would deny the guard the entry the scope exists to give it.
+        // The RESET_VALUE of a scoped reset is not used, its scope limits it instead. A test
+        // against a value would deny the guard the entry that the scope exists to give.
         PRINTF("reset_figure_vouches: scoped reset stands on its scope\n");
         vouches = true;
     } else if (resolved->value_unread) {
         PRINTF("reset_figure_vouches: reset has no figure to stand on\n");
         vouches = false;
     } else {
-        // Only an emptied account qualifies, because then the whole balance crossing the
-        // junction is exactly what the chain itself put there. A non-zero reset serves the
-        // numeric path instead, and can only arrive here after a write has already
-        // invalidated the figure it declared.
+        // With a zero start balance, all value at the junction comes from the merged chain. A
+        // non-zero reset serves the numeric path, and gets here only after a write ends it.
         vouches = reset_establishes_empty_account(resolved);
     }
     return vouches;
@@ -1352,10 +1316,8 @@ static bool safe_account_entry_covers(const safe_account_t *entry,
     if (!value_domains_match(&entry->domain, domain)) {
         return false;
     }
-    // A reset states what the account holds once its own instruction has run. One
-    // declared after the junction therefore says nothing about the balance that already
-    // crossed it, and the balance this guard exists to neutralise is one the account held
-    // before the chain started. An attested pre-balance predates every instruction.
+    // A reset declared after the start of the junction says nothing about the balance that the
+    // account held before the chain. An attested pre-balance comes before every instruction.
     if (entry->declarer_index != ATTESTED_DECLARER_INDEX &&
         entry->declarer_index > junction_index) {
         PRINTF("safe_account_entry_covers: reset declared at %d is later than junction %d\n",
@@ -1408,10 +1370,8 @@ static bool guarded_account_is_vouched(const merge_scratch_t *scratch,
                                        size_t survivor_index,
                                        size_t consumed_index,
                                        size_t junction_index) {
-    // A reset scoped to one program vouches for that program only, and any other program
-    // still sees the account's full balance. Whichever instruction survives keeps its
-    // whole-balance leg on the review, so a scope admitting one side and not the other
-    // vouches for nothing the user is shown.
+    // Both legs need cover: a scope can allow one instruction and not the other, and either
+    // instruction can survive with its whole-balance leg on the review.
     bool vouched = true;
     if (guarded->survivor_owns_leg && !safe_account_admits(scratch,
                                                            &guarded->domain,
@@ -1496,10 +1456,9 @@ static bool declares_admitting_reset(const merge_scratch_t *scratch,
 // Whether an instruction could have put value into an account. Answers conservatively:
 // only a definite no lets a collapse through.
 static bool instruction_may_deposit(const cs_instruction_result_t *item, const uint8_t *account) {
-    // Two independent signals answer this: what the descriptor declares, and the raw
-    // writable list. A port's account is normally writable too, so the zero-amount
-    // exemption below only decides the outcome for a caller whose writable list does not
-    // name the account.
+    // The ports and the raw writable list are two independent signals. A port account is
+    // normally writable too, so the zero-amount exemption below matters only when the writable
+    // list does not contain the account.
     for (size_t p = 0; p < item->resolved_port_count; p++) {
         if (item->template->ports[p].direction != CS_PORT_DIRECTION_OUTPUT ||
             !cs_port_is_active(&item->resolved_ports[p]) ||
@@ -1605,10 +1564,9 @@ static int record_downstream_far_leg_bound(const cs_instruction_result_t *consum
         PRINTF("record_downstream_far_leg_bound: leg %d is fed by a junction leg already listed\n",
                (int) leg);
     } else {
-        // The junction leg names a number, which settles the junction and says nothing
-        // about what leaves on this side: the two legs of one instruction are not required
-        // to balance. What bounds this leg is the junction holding only what the chain put
-        // there, so handing all of it on moves exactly that much.
+        // A numeric junction leg does not bound this leg, because the legs of one instruction
+        // do not have to balance. The junction must hold only what the chain put there, so that
+        // this leg moves exactly that much.
         PRINTF("record_downstream_far_leg_bound: leg %d needs its junction port %d vouched for\n",
                (int) leg,
                (int) junction_index);
@@ -1623,9 +1581,8 @@ static int record_downstream_far_leg_bound(const cs_instruction_result_t *consum
     return rc;
 }
 
-// List the accounts a collapse would take on trust for the legs it propagates onto the
-// survivor, which are the far legs of the consumed instruction. The domain each one needs
-// vouched for follows the direction and is not always the leg itself.
+// Lists the domains to cover for the consumed legs that the merge copies onto the survivor.
+// The domain to cover depends on the direction and is not always that of the leg.
 // Returns 0, -1 when a leg cannot be listed.
 static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *consumed,
                                                  bool consumed_is_downstream,
@@ -1636,10 +1593,9 @@ static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *
     // states what the account starts with, not how much an instruction moves into it. The
     // two directions are bounded by different facts, so each is collected its own way.
     if (consumed_is_downstream) {
-        // This far side is fed by the junction the consumed instruction drains, so the
-        // junction's bound carries over to it. That bound only exists where the guard's
-        // checks ran, which is over the symbolic legs at the junction, so a junction leg
-        // naming a number established nothing and leaves its far leg unbounded.
+        // The consumed instruction drains the junction into its outputs, so a cover of the
+        // junction also bounds them. The guard examines only symbolic junction legs, so a
+        // numeric junction leg leaves its far leg unbounded.
         size_t far_leg_count = count_directional_ports(consumed, CS_PORT_DIRECTION_OUTPUT);
         for (size_t leg = 0; leg < far_leg_count && rc == 0; leg++) {
             const cs_resolved_port_t *far_leg = nth_directional_port(consumed,
@@ -1664,9 +1620,8 @@ static int collect_unbounded_propagated_accounts(const cs_instruction_result_t *
         }
     } else {
         // The consumed instruction fills the junction and drains its far side, so a reset on
-        // the junction bounds neither. The collapse still keeps the survivor's figure and
-        // stamps the far account onto it, which would state a fixed number about a movement
-        // of that account's whole balance. Hold it to the same standard as the junction.
+        // the junction bounds neither. The merge keeps the survivor amount on a whole-balance
+        // drain of the far account, so each symbolic input needs its own cover.
         for (size_t p = 0; p < consumed->resolved_port_count && rc == 0; p++) {
             if (consumed->template->ports[p].direction == CS_PORT_DIRECTION_INPUT &&
                 cs_port_is_active(&consumed->resolved_ports[p]) &&
@@ -1705,10 +1660,8 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
         consumed_direction = CS_PORT_DIRECTION_INPUT;
     }
 
-    // The sides facing each other come first, and only the ports naming no amount: a leg
-    // with a number needs nothing taken on trust here, and its instruction is not tested
-    // against a reset scope for it. The far-side walk below is the one place a numeric
-    // junction leg still comes under scrutiny, and only ever the consumed side's.
+    // First the symbolic junction legs of both instructions: a numeric leg needs no cover here.
+    // Only the far-side walk below examines a numeric junction leg, on the consumed side.
     int rc = 0;
     *out_count = 0;
     for (size_t p = 0; p < survivor->resolved_port_count && rc == 0; p++) {
@@ -1745,14 +1698,9 @@ static int collect_guarded_accounts(const cs_instruction_result_t *survivor,
     return rc;
 }
 
-// Decide whether a collapse may adopt every symbolic leg it would put on the survivor,
-// whether at the junction or by propagation from the consumed far side. Such a collapse
-// shows one amount while a leg moves an account's whole balance, so it is only honest if
-// that balance is provably nothing more than what the chain itself put there. Runs for
-// either rule: legs that agree on a number settle the junction and say nothing about the
-// far leg the collapse copies across.
-// `guarded_accounts` is caller-owned scratch, allocated with one entry per port of either
-// instruction.
+// True when each symbolic leg of the collapse, at the junction or copied from the consumed far
+// side, is on a domain that holds only the value that the merged chain puts there.
+// `guarded_accounts` is caller-owned scratch with one entry per port of either instruction.
 static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instructions,
                                     const merge_scratch_t *scratch,
                                     size_t survivor_index,
@@ -1793,10 +1741,8 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
         junction_index = consumed_index;
     }
 
-    // The chain ends at whichever of the pair runs last, which is where the depositor walk
-    // below has to reach. A reset speaks for the moment it ran, and what it is asked to
-    // license is the surviving whole-balance leg: that leg executes at this index, so a
-    // deposit anywhere up to here still changes the balance it reads.
+    // The depositor walk below must reach the last instruction of the pair: the surviving
+    // whole-balance leg runs there, so a deposit up to that index changes the balance it reads.
     size_t chain_end_index = survivor_index;
     if (consumed_index > chain_end_index) {
         chain_end_index = consumed_index;
@@ -1821,11 +1767,9 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
             PRINTF("symbolic_junction_guard: account %d is not vouched for\n", (int) a);
             return false;
         }
-        // A reset alone is not enough: it says what the account held when it ran, so
-        // anything running between then and the drain could have added more. Every such
-        // instruction has to be excused for a reason, or the collapse is refused. An
-        // instruction some other merge folded away is excused by nothing here: being off
-        // the screen is a fact about the review, and it still executes and still writes.
+        // A reset gives the balance only at the time it ran, so refuse when an instruction
+        // between then and the drain can deposit into the account. An instruction consumed by
+        // another merge still executes, so it is not excused.
         for (size_t i = 0; i < chain_end_index; i++) {
             if (i == survivor_index || i == consumed_index) {
                 continue;
@@ -1861,9 +1805,9 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
 // Applying a merge
 // ============================================================================
 
-// Move the value one port carries onto another. The destination keeps its own
-// accounts-array slot, which is what the renderer keys field overrides on.
+// Copies the value fields of a port.
 static void copy_port_value(cs_resolved_port_t *destination, const cs_resolved_port_t *source) {
+    // account_index is not copied because display fields find their port with it.
     destination->account = source->account;
     destination->account_display_mint = source->account_display_mint;
     destination->value_kind = source->value_kind;
@@ -1881,10 +1825,8 @@ static void copy_port_value(cs_resolved_port_t *destination, const cs_resolved_p
 // token alone.
 static void copy_port_amount_and_value_kind(cs_resolved_port_t *destination,
                                             const cs_resolved_port_t *source) {
-    // Whether the amount is readable travels with it, since the bytes mean nothing
-    // without it. So does the value kind: lamports and a six-decimal token's base units
-    // are both raw integers, so a figure taken from one leg and shown in the units of
-    // another states a quantity of one asset as a quantity of the other.
+    // is_symbolic and value_kind give the meaning of the amount bytes, so they are copied too:
+    // lamports and token base units are both raw integers.
     destination->amount_kind = source->amount_kind;
     destination->amount_le = source->amount_le;
     destination->amount_size = source->amount_size;
@@ -1987,10 +1929,8 @@ static void apply_merge(cs_instruction_result_t *survivor,
                         const cs_instruction_result_t *consumed,
                         enum cs_merge_rule rule,
                         bool consumed_is_downstream) {
-    // Two different sides, which happen to sit on the same direction: fold a downstream
-    // instruction away and the shared account is the survivor's output, while the endpoint
-    // worth keeping is that instruction's output as well. Naming both stops the
-    // coincidence from reading as one idea.
+    // The survivor junction legs and the copied legs of the consumed instruction have the same
+    // direction, but are two different sides, so each has its own variable.
     uint8_t survivor_junction_direction = CS_PORT_DIRECTION_INPUT;
     uint8_t consumed_far_side_direction = CS_PORT_DIRECTION_INPUT;
     if (consumed_is_downstream) {
@@ -2074,12 +2014,9 @@ static bool try_merge_pair(cs_instruction_result_t *walked_instructions,
                            size_t downstream_index,
                            const guarded_account_list_t *guarded_accounts,
                            bool *consumed_is_downstream) {
-    // Comes before the rule, because it is what makes reading the ports positionally mean
-    // anything at all. Excluding a port at one position in one direction and one at another
-    // position in the other shifts the two directions by different amounts, so the surviving
-    // legs face legs the descriptor never paired. Only the partial case is refused: an
-    // instruction that lost every port has no leg to merge on, and one that kept them all
-    // reaches here unaffected.
+    // Tested before the rule: an excluded port shifts the positions of its direction, so the
+    // remaining legs face legs that the descriptor never paired. This also keeps an instruction
+    // with an UNRESOLVED port out of every merge.
     if (instruction_lost_a_port(&walked_instructions[upstream_index]) ||
         instruction_lost_a_port(&walked_instructions[downstream_index])) {
         PRINTF("try_merge_pair: instruction %d or %d lost a declared port, refusing\n",
@@ -2113,17 +2050,16 @@ static bool try_merge_pair(cs_instruction_result_t *walked_instructions,
     if (!consumed_is_symmetric(&walked_instructions[consumed_index])) {
         return false;
     }
-    // Both rules stamp the consumed far-side account onto the survivor's junction leg. Where
-    // that leg only marks an account coming into existence, the one field it has means the
-    // account created, so the review would name a recipient under a label for something else.
-    // The instruction carrying the rules about that recipient is the one folded away, so
-    // refusing the collapse is what returns the decision to it.
+    // Both rules put the far account on the survivor junction leg. On a creation marker, the
+    // screen then shows that account as created. Refusing the merge keeps the consumed
+    // instruction, which has the rules about that account.
     if (survivor_is_a_creation_marker(&walked_instructions[survivor_index],
                                       *consumed_is_downstream)) {
         PRINTF("try_merge_pair: instruction %d survives as a creation marker, refusing\n",
                (int) survivor_index);
         return false;
     }
+    // Also for an exact relay: equal junction amounts do not bound the copied legs.
     if (!symbolic_junction_guard(walked_instructions,
                                  scratch,
                                  survivor_index,
@@ -2186,12 +2122,9 @@ static void run_merge_scan(cs_instruction_result_t *walked_instructions,
         size_t downstream = upstream + 1;
         while (downstream < count) {
             if (scratch->states[downstream].consumed) {
-                // Folded away is a fact about the review, not about the transaction: the
-                // instruction still executes and still writes, so it has to stop the scan
-                // on a junction overlap exactly as an unconsumed one would. What this
-                // chain already accounts for is the one exception, and its write is on the
-                // screen by construction: in transfer, wrap, swap the consumed wrap writes
-                // the junction it was folded into.
+                // A consumed instruction still executes, so its write to the junction stops
+                // the scan. An instruction of this chain is the exception, its write is on
+                // screen: in transfer, wrap, swap the consumed wrap writes the junction.
                 if (!scratch->states[upstream].merged_from[downstream] &&
                     touches_upstream_outputs(&walked_instructions[upstream],
                                              &walked_instructions[downstream])) {
@@ -2243,10 +2176,8 @@ static void run_merge_scan(cs_instruction_result_t *walked_instructions,
                 }
             } else if (touches_upstream_outputs(&walked_instructions[upstream],
                                                 &walked_instructions[downstream])) {
-                // It may write the junction account, so no later instruction can be assumed
-                // to still carry the same value. The reason the pair did not merge makes no
-                // difference, the guard's refusal included: what stops the scan is the
-                // write, not the verdict.
+                // A write to the junction means later instructions cannot carry the same value,
+                // so it stops the scan whatever the reason for no merge, a guard refusal included.
                 PRINTF("run_merge_scan: instruction %d touches the junction, stopping the scan\n",
                        (int) downstream);
                 downstream = count;
@@ -2267,21 +2198,17 @@ static void run_merge_scan(cs_instruction_result_t *walked_instructions,
 // Condition vocabulary (shared by the Annotate and Hide stages)
 // ============================================================================
 
-// What one predicate concluded about the port it guards. A predicate reads something, and
-// what it reads is not always there: the host chooses which attestations it sends. Telling
-// the two negatives apart is what stops that choice from deciding which declared movements
-// the review accounts for.
+// What one predicate concluded about the port it guards.
 enum cs_predicate_result {
     CS_PREDICATE_HOLDS = 0,
     // Evaluated, and the answer is no.
     CS_PREDICATE_FAILS,
-    // An input the predicate needed was unavailable, so it tested nothing.
+    // A needed input, such as an attestation that the host did not send, is missing.
+    // It is not FAILS, so that the host cannot exclude a port by not sending an attestation.
     CS_PREDICATE_UNRESOLVED,
 };
 
-// Whether an output port marks an account coming into existence rather than value moving
-// through it. UNRESOLVED when the port means to name a token and the device could not read
-// which, since reading that as the absent token of a marker answers an unknown as a fact.
+// HOLDS for a creation marker. UNRESOLVED for a zero amount with an unresolved token reference.
 static enum cs_predicate_result port_is_creation_marker(const cs_resolved_port_t *port) {
     enum cs_predicate_result result = CS_PREDICATE_FAILS;
     // A descriptor writes the marker as a zero amount under no token identity, which is the
@@ -2300,10 +2227,8 @@ static enum cs_predicate_result port_is_creation_marker(const cs_resolved_port_t
     return result;
 }
 
-// Whether an instruction preceding the port's own creates the target account. Reads only
-// instructions before `before_index`: an account created later does not exist where this one
-// executes, and looking strictly backwards means every port read has already settled.
-// UNRESOLVED when no preceding creation is active but one of them went unread.
+// HOLDS when an instruction before `before_index` creates the target. UNRESOLVED when no
+// such instruction creates it but one has an unread port on it.
 static enum cs_predicate_result condition_created_in_transaction_result(
     const cs_instruction_result_t *walked_instructions,
     size_t before_index,
@@ -2312,9 +2237,8 @@ static enum cs_predicate_result condition_created_in_transaction_result(
         PRINTF("condition_created_in_transaction_result: no target\n");
         return CS_PREDICATE_UNRESOLVED;
     }
-    // An unread port on the account is this predicate inheriting another one's unknown: the
-    // device does not know whether that instruction creates the account. One active marker
-    // outranks it and ends the walk, since it settles the question whatever went unread.
+    // Only earlier instructions count: an account created later does not exist when this one
+    // runs. One creation settles the result, even when another port is unread.
     bool created = false;
     bool unknown = false;
     for (size_t i = 0; i < before_index && !created; i++) {
@@ -2383,10 +2307,8 @@ static bool owner_binding_in_effect(const cs_owner_binding_t *binding, size_t in
     return in_effect;
 }
 
-// Whether the target is the device user's own signing key, directly or as a token account
-// the device signer owns. Never matches the fee payer or any other transaction signer.
-// UNRESOLVED when no binding says who owns the target: an unbound token account is not one
-// known to belong to somebody else, and one of the user's own is what it cannot rule out.
+// HOLDS when the target is the device signer or a token account it owns. Never matches the fee
+// payer or another signer. UNRESOLVED when no owner binding covers the target.
 static enum cs_predicate_result condition_is_device_signer_result(
     const uint8_t *target,
     size_t instruction_index,
@@ -2416,6 +2338,7 @@ static enum cs_predicate_result condition_is_device_signer_result(
         PRINTF("condition_is_device_signer_result: an attested owner is somebody else\n");
         result = CS_PREDICATE_FAILS;
     } else {
+        // An unbound token account can still belong to the device signer, so this is not FAILS.
         PRINTF("condition_is_device_signer_result: nothing says who owns the target\n");
     }
     return result;
@@ -2490,9 +2413,8 @@ static bool condition_account_used_elsewhere(const cs_instruction_result_t *walk
             continue;
         }
         for (size_t p = 0; p < walked_instructions[i].resolved_port_count; p++) {
-            // Activation is not consulted: the claim is that the address is referenced, which
-            // an excluded port makes as well as an active one. Reading declared ports is also
-            // what keeps the answer independent of how far the activation walk has got.
+            // Activation is ignored: an excluded port still references the account, and the
+            // result must not depend on the progress of the Annotate stage.
             if (walked_instructions[i].resolved_ports[p].account != NULL &&
                 memcmp(walked_instructions[i].resolved_ports[p].account, target, PUBKEY_SIZE) ==
                     0) {
@@ -2897,10 +2819,9 @@ static bool account_represented_by_survivor(const uint8_t *target,
     return false;
 }
 
-// Whether hiding the instruction loses nothing: a non-hidden survivor stands in for the target
-// and re-displays every effect the hidden instruction produced for it. Any doubt leaves it
-// visible: no target, no survivor standing in, a drained target, a symbolic amount, an
-// uncovered mint or owner.
+// True when a non-hidden survivor shows every effect of the instruction on the target. Any doubt
+// returns false: no target, no survivor, a drained target, a symbolic amount, an uncovered
+// mint or owner.
 static bool condition_account_effects_displayed_elsewhere(
     const uint8_t *target,
     const bool *survivors,
@@ -3173,10 +3094,8 @@ static int annotate_one_port(cs_resolved_port_t *resolved_port,
                              size_t count,
                              size_t instruction_index,
                              const cs_merge_context_t *context) {
-    // The predicates are ANDed, and the asymmetry between the two negatives is the whole of
-    // it. One predicate that did not hold settles the port on its own, since under AND
-    // nothing left unread could have brought it back. One that went unread settles nothing,
-    // and only decides the port when every other predicate held.
+    // The predicates are ANDed: one FAILS makes the port inactive, since no unread predicate
+    // can bring it back. UNRESOLVED applies only when no predicate fails.
     size_t offset = 0;
     // A port with no ACTIVE_WHEN keeps the loop below unentered, so it stays active.
     enum cs_port_activation activation = CS_PORT_ACTIVATION_ACTIVE;
@@ -3342,10 +3261,8 @@ static void hide_rules_forward_pass(const cs_instruction_result_t *walked_instru
     PRINTF("hide_rules_forward_pass: entered\n");
     for (size_t i = 0; i < count; i++) {
         if (instruction_is_pinned(&walked_instructions[i])) {
-            // A HIDE_RULE reasons about accounts and never about the movement that went
-            // unread, so passing one says nothing about whether that movement reaches a
-            // screen. ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE in particular passes on an
-            // instruction whose effects were all excluded, with nothing left to cover.
+            // HIDE_RULEs read accounts, not the unresolved movement, so they cannot hide it.
+            // ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE passes even when all effects are excluded.
             PRINTF("hide_rules_forward_pass: instruction %d is pinned, it keeps its screen\n",
                    (int) i);
         } else if (survivors[i] && walked_instructions[i].template != NULL &&
@@ -3373,19 +3290,14 @@ static void retract_uncovered_hides(const cs_instruction_result_t *walked_instru
                                     merge_scratch_t *scratch,
                                     bool *survivors) {
     PRINTF("retract_uncovered_hides: entered\n");
-    // Back to front, because a hide is only ever fragile forwards. The forward pass judged
-    // each instruction against everything before it already settled, so walking backwards
-    // settles every potential witness before the hides that lean on it. What the walk has
-    // not reached can only become visible later, which makes coverage easier, so a hide that
-    // passes here still holds once the walk ends.
+    // In reverse order: later survivors are final before a hide is tested again, and earlier
+    // ones can only reappear, which does not break a hide.
     for (size_t i = count; i > 0; i--) {
         size_t index = i - 1;
         if (!scratch->states[index].hidden_by_rules) {
             continue;
         }
-        // The rule sets run again rather than the forward pass naming the survivor that
-        // justified the hide: a hide is owed a witness and not a named one, so another
-        // survivor still covering it, or a second rule set still passing, keeps it hidden.
+        // Test all rule sets again: any survivor or rule set can still justify the hide.
         if (instruction_is_hidden(walked_instructions, count, index, context, survivors, scratch)) {
             PRINTF("retract_uncovered_hides: instruction %d keeps its hide\n", (int) index);
         } else {
@@ -3406,10 +3318,8 @@ static void apply_hide_rules(const cs_instruction_result_t *walked_instructions,
                              merge_scratch_t *scratch,
                              bool *survivors) {
     PRINTF("apply_hide_rules: %d instructions\n", (int) count);
-    // Two passes, and exactly two. ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE claims another
-    // instruction shows the effect, and that instruction's own rules run later, so one
-    // forward pass can hide a witness the earlier hide rested on and leave the effect on no
-    // screen at all. The backward pass takes those hides back.
+    // ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE relies on a later survivor, which the forward pass can
+    // hide after the earlier hide. The reverse pass undoes such hides.
     hide_rules_forward_pass(walked_instructions, count, context, scratch, survivors);
     // A third pass would hide more rather than less: an instruction the retract pass brought
     // back is a witness the forward pass never got to use. Walking to stability would land
@@ -3520,10 +3430,8 @@ static int merge_engine_run_inner(cs_instruction_result_t *walked_instructions,
     bool full_instruction_display = (context != NULL) && context->full_instruction_display;
     PRINTF("merge_engine_run_inner: full_instruction_display=%d\n", full_instruction_display);
 
-    // Annotate first: excluding a port changes the balances the next pass reads and the
-    // junctions the scan meets, so it has to settle the port set before either runs. It runs
-    // under full instruction display too: a port the descriptor excluded moves nothing
-    // whatever the user asked to see.
+    // Annotate runs first because the excluded ports change the balances and the junctions.
+    // It also runs under full instruction display: an excluded port moves nothing.
     if (annotate_ports(walked_instructions, count, context) != 0) {
         PRINTF("merge_engine_run_inner: port annotation failed\n");
         return -1;
@@ -3590,10 +3498,8 @@ int cs_merge_engine_run(cs_instruction_result_t *walked_instructions,
         total_reset_count(walked_instructions, walked_instructions_count) +
             attested_empty_domain_count());
     if (rc == 0) {
-        // Allocated once for the whole run rather than per guard call: the guard fills it
-        // and reads the count back, so nothing carries over between calls. One entry per
-        // port of either instruction is what a single call can list, since each side
-        // contributes its junction direction and the consumed side its far one.
+        // Allocated once for the run: each guard call fills it and reads the count back. One
+        // call lists at most one entry per port of each of its two instructions.
         guarded_accounts.capacity = 2 *
                                     max_port_count(walked_instructions, walked_instructions_count);
         if (guarded_accounts.capacity > 0 &&

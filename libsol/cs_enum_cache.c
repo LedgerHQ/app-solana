@@ -1,9 +1,3 @@
-// Enum-variant cache for clear signing. See cs_enum_cache.h.
-//
-// Holds the signed ENUM_VARIANT descriptors provided during the descriptor
-// preload so the IDL walker can resolve an IDL_KIND_ENUM discriminator to its
-// variant name and payload shape at finalize time.
-
 #include "cs_enum_cache.h"
 
 #include <string.h>
@@ -97,7 +91,6 @@ int cs_enum_cache_add(const uint8_t program_id[PUBKEY_SIZE],
         PRINTF("cs_enum_cache_add: duplicate variant %d for enum\n", variant_index);
         return -1;
     }
-    // Grow the pointer array to hold exactly one more variant.
     cs_enum_variant_t **grown = APP_MEM_REALLOC(G_enum_cache.variants,
                                                 (G_enum_cache.count + 1) * sizeof(*grown));
     if (grown == NULL) {
@@ -145,7 +138,6 @@ int cs_enum_cache_add(const uint8_t program_id[PUBKEY_SIZE],
         case CS_VARIANT_PAYLOAD_EMPTY:
             break;
         case CS_VARIANT_PAYLOAD_INLINE:
-            // Size the inline buffer to the exact payload length.
             if (!APP_MEM_CALLOC((void **) &slot->payload.inline_descriptor.bytes, payload_size)) {
                 PRINTF("cs_enum_cache_add: inline payload allocation failed\n");
                 free_variant(&slot);

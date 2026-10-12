@@ -91,14 +91,10 @@ int parse_instruction(Parser *parser, Instruction *instruction);
 
 int skip_address_table_lookups(Parser *parser);
 
-// Resolve a versioned (v0) transaction global account index that references an
-// ALT-loaded account back to the (alt_address, entry_index) pair that supplies
-// it. `transaction` is the full serialized message; `global_index` must be at
-// least the static pubkeys length. On success returns 0, sets `*out_alt_address`
-// to a borrowed pointer into `transaction` (the 32-byte ALT account key) and
-// `*out_entry_index` to the index within that ALT. Returns non-zero when the
-// message is not versioned, the index is static, the index is beyond the loaded
-// range, or the message is malformed.
+// Resolves the global account index of an ALT-loaded account of a v0 message to the 32-byte ALT
+// address and the entry index in that ALT. `transaction` is the full serialized message, and
+// `*out_alt_address` is a borrowed pointer into it. Returns 0, or non-zero when the message is not
+// versioned or is malformed, or when the index is static or past the loaded range.
 int resolve_alt_loaded_index(const uint8_t *transaction,
                              size_t transaction_size,
                              uint16_t global_index,

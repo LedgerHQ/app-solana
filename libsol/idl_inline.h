@@ -1,16 +1,8 @@
 #pragma once
 
-// Inline type-descriptor reader.
-//
-// An ENUM_VARIANT ships its payload type as a self-contained inline descriptor:
-// every node carries its metadata header followed by its children embedded in
-// order, where the IDL type pool would carry u8 ref indices instead. This
-// module reads one node, measures one subtree and locates one embedded child.
-// The IDL walker and the argument-path checker both read variant payloads
-// through it.
-//
-// Mirrors spec/device/tlv_structs.md ENUM_VARIANT and
-// spec/device/idl_descriptor.md "Type-pool kinds".
+// Reader of the inline type descriptors of ENUM_VARIANT payloads (spec/device/tlv_structs.md
+// ENUM_VARIANT, spec/device/idl_descriptor.md "Type-pool kinds"). An inline node holds its
+// header, then its embedded children in order, where the type pool holds u8 ref indices.
 
 #include <stdbool.h>
 #include <stddef.h>

@@ -215,9 +215,7 @@ static void ui_main_menu(uint8_t page) {
 void ui_idle(void) {
     ui_main_menu(INIT_HOME_PAGE);
 }
-/**
- * Go to settings screen
- */
+
 void ui_settings(void) {
     ui_main_menu(0);
 }

@@ -4,13 +4,10 @@
 #include "print_float.h"
 #include "os_print.h"
 
-// IEEE-754 -> decimal rendering, integer-only (no float/double arithmetic in
-// this module; the value is decoded to an exact rational M * 2^e2 and scaled
-// into a fixed number of significant decimal digits with round-half-to-even).
-//
-// The only non-trivial machinery is a small fixed-size big integer. Denominators
-// are always powers of two, so the sole division needed is a right shift with
-// rounding; no big/big division is required.
+// IEEE-754 to decimal conversion with integer arithmetic only: the value is decoded to an exact
+// rational M * 2^e2 and scaled to a fixed number of significant digits with round-half-to-even.
+// A small fixed-size big integer is enough: the denominators are powers of two, so the only
+// division is a right shift with rounding, and no big/big division is needed.
 
 // 40 limbs (1280 bits) covers every intermediate: the largest is 5^s for a f64
 // (|s| up to ~340, ~790 bits) or mantissa << e2 (up to ~1024 bits).
@@ -240,7 +237,6 @@ static int bn_to_decimal(fp_bignum_t *bn, char *out, size_t out_size) {
     return n;
 }
 
-// True if bn >= threshold (threshold must be a plain u64).
 static bool bn_ge_u64(const fp_bignum_t *bn, uint64_t threshold) {
     if (bn->len > 2) {
         return true;
@@ -252,7 +248,6 @@ static bool bn_ge_u64(const fp_bignum_t *bn, uint64_t threshold) {
     return value >= threshold;
 }
 
-// bn += 1.
 static void bn_increment(fp_bignum_t *bn) {
     uint64_t carry = 1;
     for (int i = 0; i < bn->len && carry != 0; i++) {
@@ -284,11 +279,11 @@ static int highest_bit(uint64_t v) {
     return index;
 }
 
-// floor(a / b) for b > 0 (C division truncates toward zero, so a negative
-// remainder means the quotient was rounded up and must be decremented).
+// floor(a / b) for b > 0.
 static long floor_div(long a, long b) {
     long quotient = a / b;
     long remainder = a % b;
+    // C division truncates toward zero: a negative remainder means the quotient is one too high
     if (remainder < 0) {
         quotient--;
     }

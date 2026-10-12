@@ -76,7 +76,6 @@ def clone_or_pull(repo_url: str, clone_dir: str):
         # Use develop unlike on Boilerplate
         repo.git.reset('--hard', 'origin/develop')
 
-        # Update submodules
         print(f"Updating submodules in {clone_dir}")
         run_cmd("git submodule sync", cwd=Path(clone_dir))
         run_cmd("git submodule update --init --recursive", cwd=Path(clone_dir))

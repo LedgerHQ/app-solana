@@ -19,11 +19,6 @@ void roll_challenge(void) {
 #endif
 }
 
-/**
- * Get the current challenge
- *
- * @return challenge
- */
 uint32_t get_challenge(void) {
     return challenge;
 }

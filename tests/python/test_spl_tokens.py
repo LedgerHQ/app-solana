@@ -33,10 +33,8 @@ SYSTEM_TRANSFER = 2
 class TestSPL:
 
     def test_solana_create_account(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
 
         create_instruction = create_associated_token_account(
@@ -54,10 +52,8 @@ class TestSPL:
 class TestTrustedName:
 
     def test_solana_trusted_name(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -134,10 +130,8 @@ class TestTrustedName:
 
 
     def test_solana_trusted_name_undisplayable_decimals(self, sol):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -168,10 +162,8 @@ class TestTrustedName:
 
 
     def test_solana_trusted_name_create(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
 
         destination_ata = str(get_associated_token_address(
@@ -205,10 +197,8 @@ class TestTrustedName:
 
 
     def test_solana_trusted_name_ata_input(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -501,9 +491,7 @@ class TestToken2022:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_token_2022_default_account_state_alone_warns_on_blind_signing(self, sol, navigation_helper):
-        """The extension instruction is not displayed, so a message holding nothing else has
-        nothing left to clear sign and falls back to blind signing. The extension warning
-        applies to that screen too."""
+        """The extension instruction is not displayed, so a message with only this instruction is blind signed with the extension warning."""
         update_default_state_instruction = Instruction(
             program_id=TOKEN_2022_PROGRAM_ID,
             accounts=[
@@ -522,10 +510,8 @@ class TestToken2022:
 
 class TestTokenDynamic:
     def test_dynamic_token_simple(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.GORK_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -554,10 +540,8 @@ class TestTokenDynamic:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_dynamic_token_address_mismatch_address(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.GORK_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -586,10 +570,8 @@ class TestTokenDynamic:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_dynamic_token_address_mismatch_token_kind(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.GORK_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -618,10 +600,8 @@ class TestTokenDynamic:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_dynamic_token_address_priority(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),

@@ -271,10 +271,9 @@ static void test_alloc_failure(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// Every allocation after the instruction array, failed in turn: the run refuses, the partial
-// group it had already built is retained for the session teardown, and the teardown releases
-// it whole. The sweep ends at the budget that lets the render finish, so an allocation added
-// to the render path is covered without a bound to update here.
+// Each allocation after the instruction array fails in turn: the run returns -1 and the reset
+// frees the partial group whole. The sweep ends at the budget that lets the run finish, so a new
+// allocation in the render path is covered with no bound to update here.
 static void test_oom_at_each_alloc_site(void) {
     printf("  test_oom_at_each_alloc_site\n");
     init_dummy_template();
@@ -927,8 +926,6 @@ static void test_render_string_long_now_renders(void) {
     template.display_fields[0].argument.param_type = CS_PARAM_TYPE_ENUM;
     template.display_field_count = 1;
 
-    // 100 chars is past the old 65-char cap but within the working buffer, so it
-    // must now render in full rather than be refused.
     char long_value[101];
     memset(long_value, 'y', 100);
     long_value[100] = '\0';
@@ -2216,8 +2213,7 @@ static void test_render_string_slice_formatted_sized_reversed(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// Helper: run a single RAW-typed leaf and return its rendered value, or NULL on
-// a render failure. The caller supplies the leaf kind and raw bytes.
+// Build a result with one RAW field that holds the given leaf.
 static void run_raw_leaf(uint8_t kind,
                          const uint8_t *value,
                          size_t value_size,
@@ -2361,10 +2357,8 @@ static void test_render_raw_bool_u16_high_byte(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// PARAM_RAW renders scalars only. A text or byte-sequence leaf carries its encoding in the
-// type pool, which the resolved leaf does not hold, so such a field is a descriptor error.
-// The value here is the attack it closes: the bytes after the NUL are signed, and a
-// renderer copying them to a C string would draw the transaction as "approved" alone.
+// PARAM_RAW renders scalars only: a text or byte leaf has its encoding in the type pool, not in
+// the resolved leaf, so such a field is a descriptor error.
 static void test_render_raw_text_and_bytes_refused(void) {
     printf("  test_render_raw_text_and_bytes_refused\n");
     const uint8_t kinds[] = {IDL_KIND_STRING_FIXED,
@@ -2376,6 +2370,7 @@ static void test_render_raw_text_and_bytes_refused(void) {
         mock_mem_reset();
         cs_display_renderer_reset();
 
+        // The bytes after the NUL are signed, and a C string copy would show only "approved".
         const uint8_t value[] = "approved\0 then DRAIN 999 SOL";
         cs_instruction_result_t instr;
         cs_instruction_template_t template;

@@ -33,7 +33,6 @@ static bool prepare_primary_items(const OffchainMessageHeader *header,
                                   const size_t signer_index) {
     if (N_storage.settings.display_mode == DisplayModeExpert) {
         SummaryItem *item = transaction_summary_primary_or_general_item();
-        // First signer
         summary_item_set_pubkey(item, "Signer", &header->signers[signer_index]);
 
         if (header->signers_length > 1) {
@@ -83,7 +82,7 @@ static int setup_offchain_signing_ui(const OffchainMessageHeader *header,
             return ApduReplySolanaSummaryFinalizeFailed;
         }
         // The review callback cannot report an error, so it exits the application on a
-        // format failure. Refuse the transaction here instead.
+        // format failure. Refuse the message here instead.
         if (!transaction_summary_can_display_all_items(num_summary_steps, review_display_flags())) {
             PRINTF("Error a summary item cannot be displayed\n");
             return ApduReplySolanaSummaryFinalizeFailed;

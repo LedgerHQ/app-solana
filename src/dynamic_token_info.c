@@ -107,6 +107,7 @@ int get_token_magnitude(const uint8_t *mint_address, bool is_token_2022_kind) {
 }
 
 const char *get_token_symbol_by_mint(const uint8_t *mint_address) {
+    // a mint address identifies one token, so the token program is not necessary
     const dynamic_token_info_t *found = find_entry(mint_address, false, false);
     if (found == NULL) {
         PRINTF("get_token_symbol_by_mint: no dynamic match, fallback on hardcoded list\n");

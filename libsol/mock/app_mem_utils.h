@@ -1,12 +1,9 @@
 #pragma once
 
-// Host-side mock of the SDK dynamic allocator (lib_alloc/app_mem_utils.h).
-//
-// On device, libsol is compiled with ENABLE_DYNAMIC_ALLOC=1 and resolves
-// `app_mem_utils.h` to the real SDK header. In the libsol unit-test build the
-// `-Imock` include path makes this stub take precedence instead, mapping the
-// APP_MEM_* macros onto a malloc-backed allocator that supports out-of-space
-// fault injection and outstanding-allocation accounting (for leak detection).
+// Host-side mock of the SDK dynamic allocator (lib_alloc/app_mem_utils.h). The device build
+// (ENABLE_DYNAMIC_ALLOC=1) uses the SDK header, the unit-test build finds this one first through
+// `-Imock`. The APP_MEM_* macros map to a malloc-based allocator with out-of-space fault
+// injection and a count of live allocations for leak detection.
 
 #include <stdbool.h>
 #include <stddef.h>

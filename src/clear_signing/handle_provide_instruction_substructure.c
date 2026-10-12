@@ -405,8 +405,6 @@ static bool param_trusted_name_handle_ignore(const tlv_data_t *data,
 
 DEFINE_TLV_PARSER(PARAM_TRUSTED_NAME_TAGS, NULL, parse_param_trusted_name)
 
-// DISPLAY_FIELD parser. PARAM (tag 0x04) and SUBSTRUCT_TYPE (tag 0x01) are
-// captured; the others are accepted and ignored.
 typedef struct display_field_out_s {
     TLV_reception_t received_tags;
     uint8_t substruct_type;
@@ -513,7 +511,6 @@ static int extract_value(const buffer_t *value_buf, cs_value_t *out) {
     return 0;
 }
 
-// Register an ACCOUNT_PATH value as an account display field.
 // A use site that declares no allow-list permits every cached type and source.
 static void trusted_name_allow_all(cs_format_trusted_name_t *out) {
     out->allowed_types_mask = UINT8_MAX;
@@ -521,6 +518,7 @@ static void trusted_name_allow_all(cs_format_trusted_name_t *out) {
     PRINTF("trusted_name_allow_all: every type and source permitted\n");
 }
 
+// Register an ACCOUNT_PATH value as an account display field.
 static int register_account_path_value(const cs_value_t *value,
                                        const char *field_name,
                                        const uint8_t *optional_account_strategy,
@@ -599,10 +597,8 @@ static int register_param_enum(const display_field_out_t *display_field, const c
         return -1;
     }
 
-    // SKIP_INNER is optional and must be a single 0/1 byte. The path-driven
-    // renderer already shows the variant name alone and displays inner-payload
-    // fields only when the descriptor emits explicit inner display fields, so the
-    // flag drives no rendering state; it is validated and accepted here.
+    // SKIP_INNER is optional and must be a single 0/1 byte. It drives no rendering state: the
+    // renderer shows the variant name alone, and inner fields only from explicit display fields.
     if (param.skip_inner.ptr != NULL &&
         (param.skip_inner.size != 1 || param.skip_inner.ptr[0] > 1)) {
         PRINTF("substructure: PARAM_ENUM SKIP_INNER must be a 0/1 byte (size %d)\n",
@@ -632,7 +628,6 @@ static int register_param_enum(const display_field_out_t *display_field, const c
     return 0;
 }
 
-// Register a PARAM_AMOUNT display field.
 static int register_param_amount(const display_field_out_t *display_field, const char *field_name) {
     param_amount_out_t param = {0};
     if (!parse_param_amount(&display_field->param, &param, &param.received_tags)) {
@@ -1107,7 +1102,6 @@ static int trusted_name_build_mask(const buffer_t *list, cs_trusted_name_mask_t 
     return 0;
 }
 
-// Register a PARAM_TRUSTED_NAME display field.
 static int register_param_trusted_name(const display_field_out_t *display_field,
                                        const char *field_name) {
     param_trusted_name_out_t param = {0};
@@ -1340,10 +1334,8 @@ static int register_display_field(uint8_t apdu_type, const uint8_t *tlv, size_t 
 }
 
 // ---- Merge-engine substructures: VALUE_FLOW_PORT / HIDE_RULE / ACCOUNT_RESET --
-// These are decoded and forwarded into the instruction template so the merge
-// engine can perform value-flow matching and hiding. Embedded VALUE / AMOUNT_VALUE
-// / TOKEN_VALUE / RESET_SCOPE are parsed with their own nested parsers; the built
-// structs carry borrowed views that the template's add_* setters deep-copy.
+// These are decoded into the instruction template for value-flow matching and hiding. The
+// built structs carry borrowed views that the add_* setters of the template deep-copy.
 
 // Copy a parsed VALUE into a borrowed cs_stored_value_t (no allocation).
 static void borrow_value(cs_stored_value_t *dst, const cs_value_t *value) {
@@ -1930,9 +1922,8 @@ static int account_reset_build_and_add(uint8_t apdu_type,
     bool has_require_zero = TLV_CHECK_RECEIVED_TAGS(parsed.received_tags, AR_TAG_REQUIRE_ZERO);
     bool has_require_native_zero = TLV_CHECK_RECEIVED_TAGS(parsed.received_tags,
                                                            AR_TAG_REQUIRE_NATIVE_ZERO);
-    // Each domain carries its own corroboration and its own mint. A field belonging to the
-    // other domain says nothing here, and a descriptor mixing the two states a claim whose
-    // domain cannot be read off it.
+    // Each value kind has its own zero requirement and its own mint. A field of the other value
+    // kind makes the domain of the reset ambiguous.
     if (parsed.value_kind == CS_VALUE_KIND_SPL_TOKEN) {
         if (!has_token) {
             PRINTF("substructure: ACCOUNT_RESET SPL_TOKEN requires TOKEN\n");
@@ -2014,8 +2005,7 @@ static int register_account_reset(uint8_t apdu_type, const uint8_t *tlv, size_t 
     return rc;
 }
 
-// Check one VALUE that may carry an argument path. Returns 0, -1 on a path the descriptor
-// refuses.
+// Returns -1 when an ARGUMENT_PATH value does not lead to a value in the IDL.
 static int check_stored_value_path(const uint8_t program_id[PUBKEY_SIZE],
                                    const cs_stored_value_t *value,
                                    bool iteration_allowed) {
@@ -2031,13 +2021,13 @@ static int check_stored_value_path(const uint8_t program_id[PUBKEY_SIZE],
     return 0;
 }
 
-// Check every argument path of the assembled template against its own type pool. Only a
-// display field may iterate: every other use site reads exactly one value.
+// Check every argument path of the assembled template against its own type pool.
 static int check_template_paths_inner(const cs_instruction_template_t *template) {
     for (size_t f = 0; f < template->display_field_count; f++) {
         if (template->display_fields[f].source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
             continue;
         }
+        // Only a display field may iterate: every other use site reads exactly one value.
         if (idl_path_check(template->program_id,
                            template->display_fields[f].argument.path,
                            template->display_fields[f].argument.path_size,

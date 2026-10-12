@@ -1,4 +1,4 @@
-// Inline type-descriptor reader. See idl_inline.h for the contract.
+// Inline type-descriptor reader. See idl_inline.h.
 
 #include <string.h>
 
@@ -129,7 +129,6 @@ int idl_inline_span(idl_inline_scratch_t *scratch,
     const uint8_t *cur = ptr;
     size_t depth = 0;
 
-    // Seed with a virtual parent that expects exactly one subtree (the root).
     if (scratch->capacity == 0) {
         scratch->frames = APP_MEM_ALLOC(IDL_INLINE_STACK_STEP * sizeof(idl_inline_span_frame_t));
         if (scratch->frames == NULL) {
@@ -138,6 +137,7 @@ int idl_inline_span(idl_inline_scratch_t *scratch,
         }
         scratch->capacity = IDL_INLINE_STACK_STEP;
     }
+    // Seed with a virtual parent that expects exactly one subtree (the root).
     scratch->frames[depth].children_left = 1;
     scratch->frames[depth].is_zeroable = false;
     depth++;

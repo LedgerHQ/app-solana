@@ -27,7 +27,7 @@
 
 // Content of the review flow
 static nbgl_contentTagValueList_t G_content;
-// Used by NBGL to display the reference the pair number N
+// Pair that the NBGL callback returns
 static nbgl_layoutTagValue_t G_current_pair;
 // Used to differentiate between message and transaction review
 static nbgl_operationType_t G_operation_type;
@@ -70,7 +70,6 @@ static dynamic_slot_t displayed_slots[MAX_SIMULTANEOUS_DISPLAYED_SLOTS];
 // NBGL library has to know how many steps will be displayed
 static size_t G_transaction_steps_number;
 
-// Warning structure for blind signing reviews
 static nbgl_warning_t G_warning;
 
 // Returns true when the review flow can reach every part of the text.
@@ -104,10 +103,8 @@ enum DisplayFlags review_display_flags(void) {
     }
 }
 
-// function called by NBGL to get the G_current_pair indexed by "index"
-// G_current_pair will point at values stored in displayed_slots[]
-// this will enable displaying at most sizeof(displayed_slots) values
-// simultaneously
+// NBGL callback that returns the pair at index. G_current_pair points at values stored in
+// displayed_slots, so at most ARRAY_COUNT(displayed_slots) values show at the same time.
 static nbgl_contentTagValue_t *get_review_pair(uint8_t index) {
     PRINTF("get_review_pair index = %d\n", index);
     explicit_bzero(&G_current_pair, sizeof(G_current_pair));
@@ -153,10 +150,8 @@ static nbgl_reviewStatusType_t get_status_type(bool accepted) {
     }
 }
 
-// Release everything the interactive sign/preview flow consumed once the review is answered: the
-// CS session (its fingerprint, if any, was already extracted) and the token-metadata pools. The
-// received buffer and the delayed fingerprint are handled by the reply_* teardown points.
 static void reset_signing_context(void) {
+    // The preview fingerprint stays for the delayed sign.
     cs_session_reset();
     reset_trusted_info();
     reset_dynamic_token_info();

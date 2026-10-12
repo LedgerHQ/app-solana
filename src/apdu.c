@@ -173,11 +173,8 @@ void apdu_reset_command(apdu_command_t *apdu_command) {
     explicit_bzero(apdu_command, sizeof(*apdu_command));
 }
 
-// Ensures message can hold message_length + incoming_length bytes plus a trailing NUL, growing the
-// buffer as needed. Payloads grow dynamically and are bounded only by allocation success, except a
-// chunked offchain message which preallocates its full cap once (realloc cannot grow a large buffer
-// in the pool, as growth needs the old and new blocks resident simultaneously) and cannot exceed
-// it.
+// Grows the message buffer to hold the incoming data plus a NUL terminator. The size has no limit
+// other than the allocation, except MAX_OFFCHAIN_MESSAGE_LENGTH for an offchain message.
 static int ensure_message_capacity(apdu_command_t *apdu_command,
                                    uint8_t instruction,
                                    bool first_data_chunk,
@@ -193,6 +190,7 @@ static int ensure_message_capacity(apdu_command_t *apdu_command,
                    (unsigned) MAX_OFFCHAIN_MESSAGE_LENGTH);
             return ApduReplySolanaInvalidMessageSize;
         }
+        // a realloc needs the old and new blocks at the same time, so allocate the maximum once
         if (first_data_chunk && more) {
             target_capacity = MAX_OFFCHAIN_MESSAGE_LENGTH;
         }
@@ -217,19 +215,6 @@ static int ensure_message_capacity(apdu_command_t *apdu_command,
     return 0;
 }
 
-/**
- * Deserialize APDU into apdu_command_t structure.
- *
- * @param[in] apdu_message
- *   Pointer to raw APDU buffer.
- * @param[in] apdu_message_len
- *   Size of the APDU buffer.
- * @param[out] apdu_command
- *   Pointer to apdu_command_t structure.
- *
- * @return zero on success, ApduReply error code otherwise.
- *
- */
 int apdu_handle_message(const uint8_t *apdu_message,
                         size_t apdu_message_len,
                         apdu_command_t *apdu_command) {
@@ -238,7 +223,6 @@ int apdu_handle_message(const uint8_t *apdu_message,
         return ApduReplySdkInvalidParameter;
     }
 
-    // parse header
     ApduHeader header;
     int ret = parse_apdu_header(apdu_message, apdu_message_len, &header);
     if (ret != 0) {

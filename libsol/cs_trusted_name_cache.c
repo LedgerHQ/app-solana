@@ -31,7 +31,6 @@ int cs_trusted_name_cache_add(const uint8_t address[PUBKEY_SIZE],
         PRINTF("cs_trusted_name_cache_add: duplicate address\n");
         return -1;
     }
-    // Grow the pointer array to hold exactly one more entry.
     cs_trusted_name_t **grown = APP_MEM_REALLOC(G_trusted_name_cache.names,
                                                 (G_trusted_name_cache.count + 1) * sizeof(*grown));
     if (grown == NULL) {

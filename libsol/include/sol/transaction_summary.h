@@ -4,41 +4,17 @@
 #include "sol/printer.h"
 #include "spl/token.h"
 
-// TransactionSummary management
-//
-// TransactionSummary sits behind a singleton and is expected to be accessed
-// via the following methods
-//
-// A TransactionSummary consists of several SummaryItems.  If set previously,
-// they will be displayed in the following order:
-//
-// primary          -- Required
-// general[0..N]    -- Optional
-// nonce_account    -- Optional
-// nonce_authority  -- Optional
-// fee_payer        -- Required
-//
-// If all _Required_ `SummaryItem`s have not been set, finalization will fail.
+// Singleton summary of the transaction to display.
+// Items show in this order: primary (required), general, nonce_account, nonce_authority,
+// fee_payer (required). Finalization fails when a required item is not set.
 
-// Two composite printers compete for the worst case, the budget takes the larger one.
-//
-// print_create_stake_account_with_seed_and_delegate:                 11
-//   print_system_create_account_with_seed_info (display_owner=false): 4
-//     deposit + from + base + seed
-//   print_stake_initialize_info:                                      5
-//     new_stake_auth + new_withdraw_auth + lockup_time + lockup_epoch + lockup_authority
-//   print_delegate_stake_info:                                        2
-//     vote_account + authorized_by
-//
-// print_spl_token_create_multisig:                     Token_MAX_SIGNERS + 3
-//   one identity per signer:                           Token_MAX_SIGNERS
-//   required signers + funded by + funded with:                        3
-//
-// plus what the callers of the composite printers add on top of it:
-//   print_compute_budget_max_fee:                                     1
-//     max_fees
-//   print_spl_token_extension_warning:                                2
-//     warning + verify prompt
+// Largest general item count: the larger of two composite printers, plus the items its callers add.
+// print_create_stake_account_with_seed_and_delegate: 11 = create with seed, owner not shown
+// (deposit, from, base, seed) + initialize (stake auth, withdraw auth, lockup time, lockup epoch,
+// lockup authority) + delegate (vote account, authorized by).
+// print_spl_token_create_multisig: Token_MAX_SIGNERS + 3 = one identity per signer + required
+// signers, funded by, funded with.
+// Callers: max fee (1), extension warning and verify prompt (2).
 #define NUM_GENERAL_ITEMS          (Token_MAX_SIGNERS + 3 + 1 + 2)
 #define DEFAULT_COMPUTE_UNIT_LIMIT 200000
 #define COMPUTE_UNIT_PRICE_DIVIDER 1000000
@@ -57,7 +33,7 @@ typedef struct TokenAmount {
 } TokenAmount;
 
 enum SummaryItemKind {
-    SummaryItemNone = 0,  // SummaryItemNone always zero
+    SummaryItemNone = 0,  // a zeroed item is unused
     SummaryItemAmount,
     SummaryItemTokenAmount,
     SummaryItemI64,

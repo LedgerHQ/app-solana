@@ -1,9 +1,3 @@
-// Clear-signing substructure hash accumulator. See cs_substructure.h.
-//
-// Owns the running SHA-256 over the substructures streamed for the current
-// instruction template, and compares it against the target digest committed by
-// the signed INSTRUCTION_INFO descriptor.
-
 #include <string.h>
 
 #include "cs_substructure.h"
@@ -16,7 +10,7 @@
 
 // Running hash of substructures
 static cx_sha256_t G_substructure_ctx;
-// Target substructure hash from top structure descriptor
+// Target hash from the INSTRUCTION_INFO descriptor
 static uint8_t G_substructure_target[CX_SHA256_SIZE];
 static bool G_substructure_active = false;
 

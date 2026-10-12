@@ -14,7 +14,6 @@ class TestMessageSigning:
     def test_solana_simple_transfer_ok_1(self, sol, scenario_navigator, root_pytest_dir):
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
-        # Create instruction
         instruction: SystemInstructionTransfer = SystemInstructionTransfer(from_public_key, SOL.FOREIGN_PUBLIC_KEY, SOL.AMOUNT)
         message: bytes = Message([instruction]).serialize()
 
@@ -28,7 +27,6 @@ class TestMessageSigning:
     def test_solana_simple_transfer_ok_2(self, sol, scenario_navigator, root_pytest_dir):
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH_2)
 
-        # Create instruction
         instruction: SystemInstructionTransfer = SystemInstructionTransfer(from_public_key, SOL.FOREIGN_PUBLIC_KEY_2, SOL.AMOUNT_2)
         message: bytes = Message([instruction]).serialize()
 

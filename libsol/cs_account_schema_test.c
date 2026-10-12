@@ -14,10 +14,8 @@
 //   remaining           SIGNER=EITHER   WRITABLE=EITHER   -> 0x5
 static const uint8_t TRANSFER_SCHEMA[] = {0x03, 0xFF, 0x03, 0x05, 0x99, 0x05};
 
-// Message header shaped for the tests: three signers, of which one is readonly,
-// then three static non-signers, of which one is readonly. So the resolved key
-// ordering is: 0-1 writable signers, 2 readonly signer, 3-4 writable static,
-// 5 readonly static, 6+ ALT-loaded.
+// Message header with these account indices: 0-1 writable signers, 2 readonly signer,
+// 3-4 writable static, 5 readonly static, 6+ ALT-loaded.
 static MessageHeader test_header(void) {
     MessageHeader header;
     memset(&header, 0, sizeof(header));
@@ -139,8 +137,6 @@ static void test_decode_trailing_nibble_not_zero(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// The reserved constraint value has no meaning, so it is refused rather than
-// read as "no constraint".
 // The high nibble of REMAINING_POLICY carries nothing, so it must be zero just
 // like the SLOT_MASK padding nibble.
 static void test_decode_remaining_policy_high_nibble_not_zero(void) {

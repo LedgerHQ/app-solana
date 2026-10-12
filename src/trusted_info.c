@@ -12,10 +12,6 @@ bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
         return false;
     }
 
-    // We have received a destination ATA, we will validate it by comparing it against the
-    // derivation of the owner address + mint address
-    // We must have received the owner address from the descriptor for this
-
     PRINTF("=== TX INFO ===\n");
     if (src_account != NULL) {
         // We have no use of src_account here for computation but this log is useful.
@@ -42,6 +38,7 @@ bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
         return false;
     }
 
+    // dest_account must derive from the trusted owner address and the mint
     if (!validate_associated_token_address(g_trusted_info->owner_address,
                                            mint_account,
                                            dest_account,

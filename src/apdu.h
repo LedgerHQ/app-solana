@@ -13,10 +13,7 @@ typedef enum ApduState {
 } ApduState;
 
 typedef enum ApduReply {
-    /* ApduReplySdk* come from nanos-secure-sdk/include/os.h.  Here we add the
-     * 0x68__ prefix that app_main() ORs into those values before sending them
-     * over the wire
-     */
+    /* SDK exception codes from os.h, with the 0x68__ prefix added */
     ApduReplySdkException = 0x6801,
     ApduReplySdkInvalidParameter = 0x6802,
     ApduReplySdkExceptionOverflow = 0x6803,
@@ -140,6 +137,7 @@ typedef struct apdu_command_s {
 
 extern apdu_command_t G_command;
 
+// Deserializes one APDU into apdu_command. Returns zero or an ApduReply error code.
 int apdu_handle_message(const uint8_t *apdu_message,
                         size_t apdu_message_len,
                         apdu_command_t *apdu_command);

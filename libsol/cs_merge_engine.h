@@ -1,49 +1,20 @@
 #pragma once
 
-// Merge engine for clear signing.
-//
-// Receives the per-instruction resolved leaf values and reduces the transaction to the
-// intent the user reviews, over three stages run in order:
-//
-//   - Annotate: each port's ACTIVE_WHEN predicates are evaluated; a port whose predicates
-//     did not all hold is excluded, so it contributes no leg and the renderer draws nothing
-//     for it. Runs before the collapse scan, since it changes the port set the scan sees.
-//     A port excluded on a predicate the device could not evaluate pins its instruction: the
-//     device cannot say whether the movement happens, so the instruction neither merges nor
-//     hides and reaches a screen on its own display fields.
-//   - Merge (collapse): chains of value-flow legs that describe one movement are fused, so
-//     the review shows the intent rather than the plumbing. Two rules apply at a junction,
-//     the account both a downstream input port and an upstream output port name:
-//       - exact relay: both legs carry the same concrete amount, so the upstream leg
-//         provably passes its value through untouched.
-//       - symbolic junction: at least one leg drains or fills a whole balance the device
-//         cannot read from the instruction data. Collapsing is only sound when an
-//         ACCOUNT_RESET establishes that balance and no unaccounted instruction deposited
-//         into the account first, which the symbolic-junction guard checks.
-//     The surviving instruction's junction ports are rewritten with the consumed
-//     instruction's far-side ports, so the review shows the real endpoints and amount
-//     instead of the intermediate account. That rewrite is why the walked instructions are
-//     passed mutable: the display renderer reads the merged ports.
-//     Under either rule the collapse is also refused when every leg the survivor faces the
-//     junction with is a creation marker, a zero amount under no token identity. The rewrite
-//     would stamp a recipient onto a leg whose only field means the account created.
-//   - Hide: each merge survivor is tested against its HIDE_RULEs, grouped by rule set
-//     (AND within a set, OR across sets); a survivor whose rules pass is dropped from the
-//     output so its plumbing does not reach the screen.
-//
-// Intent-less instructions are dropped too: those declaring no OPERATION_TYPE and left with no
-// port at all, which carry neither value flow nor anything else the user needs. That happens
-// after the scan rather than before, so their writable accounts and ACCOUNT_RESETs still reach
-// the guards above. A pinned instruction is never dropped this way, since its empty port list
-// records what went unread rather than what does not happen.
-//
-// Under full instruction display the collapse and the hide stage do not run, so every
-// instruction the user can review reaches a screen of its own with its own endpoints. Annotate
-// still runs, since a port the descriptor excluded describes no movement whatever the user asked
-// to see, and intent-less instructions are still dropped, since they declare no intent to draw.
-//
-// Output is a caller-provided bool array: survivors[i] == true means
-// walked_instructions[i] should be rendered.
+// Merge engine for clear signing. It reduces the walked instructions to the intent that the
+// user reviews, with three stages in this order:
+//   - Annotate: excludes each port whose ACTIVE_WHEN predicates do not all hold. An excluded
+//     port has no leg and no screen line. An UNRESOLVED port pins its instruction: the
+//     instruction does not merge or hide, and shows its own display fields.
+//   - Merge: collapses a chain of value-flow legs that describes one movement. A junction is
+//     the account of an upstream output and a downstream input. An exact relay has the same
+//     amount on both legs. A symbolic junction moves a whole balance, and needs an
+//     ACCOUNT_RESET and no unaccounted deposit. The junction ports of the survivor take the
+//     far-side ports of the consumed instruction, so the walked instructions are mutable. A
+//     merge is refused when every junction leg of the survivor is a creation marker.
+//   - Hide: drops each survivor whose HIDE_RULEs pass (AND in a set, OR across sets).
+// After the merge scan, instructions with no OPERATION_TYPE and no port are dropped, except
+// pinned ones. Under full instruction display, the Merge and Hide stages do not run.
+// survivors[i] is true for each walked instruction to show.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -53,17 +24,16 @@
 #include "cs_instruction_template.h"
 #include "sol/parser.h"
 
-// What the Annotate stage concluded about one port's ACTIVE_WHEN predicates. Inactive and
-// unresolved both exclude the port, since neither leaves an amount or a token to draw. They
-// differ in what the rest of the engine may read into the gap: inactive is an answer about
-// this transaction, unresolved is the absence of one.
+// Result of the ACTIVE_WHEN predicates of a port. INACTIVE and UNRESOLVED both exclude the port,
+// since neither leaves an amount or a token to show. INACTIVE is an answer about the
+// transaction, UNRESOLVED is the absence of one.
 enum cs_port_activation {
     // Every predicate was evaluated and held. Value 0, so a port with no ACTIVE_WHEN and any
     // port before annotation runs is active.
     CS_PORT_ACTIVATION_ACTIVE = 0,
-    // Every predicate was evaluated and at least one did not hold.
+    // A predicate does not hold, or the port account is unset.
     CS_PORT_ACTIVATION_INACTIVE,
-    // At least one predicate could not be evaluated, and none was evaluated false.
+    // No predicate fails, and a predicate or the port amount cannot be read.
     CS_PORT_ACTIVATION_UNRESOLVED,
 };
 
@@ -97,14 +67,12 @@ typedef struct cs_resolved_port_s {
     // came back absent, or the leaf it reached is not an integer the decoders take. The
     // Annotate stage turns this into an unresolved port unless a predicate said no first.
     bool amount_unread;
-    // A BALANCE amount the engine could not tie to a known balance: the device does
-    // not know how much this leg moves. Set by the merge engine's balance pass, for
-    // NUMERIC ports always false. A symbolic leg may only be collapsed under the
-    // symbolic-junction guard.
+    // The amount is a BALANCE whose value the device does not know. Always false for a NUMERIC
+    // amount. Set by the balance pass of the merge engine.
     bool is_symbolic;
     uint8_t token_kind;   // enum cs_token_kind
     const uint8_t *mint;  // resolved mint pubkey, or NULL
-    // Mint that token amount metadata resolution gives for `account`, or NULL.
+    // Mint of the token account `account`, or NULL.
     const uint8_t *account_display_mint;
     uint8_t units;  // enum cs_port_units, written by the merge
 } cs_resolved_port_t;

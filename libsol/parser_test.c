@@ -130,7 +130,7 @@ void test_parse_sized_string() {
                         0x00,
                         0x00,
                         0x00,
-                        /* buffer to short to read length */
+                        /* buffer too short to read length */
                         0x00,
                         0x00,
                         0x00,

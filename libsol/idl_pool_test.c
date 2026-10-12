@@ -6,11 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
-// Bring the module to a known-empty state with a clean allocator (counters
-// zeroed, no fault injection). idl_pool_reset() must run before
-// mock_mem_reset() so any outstanding entry array is freed while the allocator
-// counters are still valid.
 static void setup(void) {
+    // Free the entry array before mock_mem_reset() clears the allocator counters.
     idl_pool_reset();
     mock_mem_reset();
 }

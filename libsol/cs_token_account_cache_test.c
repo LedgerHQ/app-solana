@@ -142,8 +142,8 @@ static void test_duplicate_rejected(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// No count cap: the cache grows past the former CS_MAX_TOKEN_ACCOUNTS (8),
-// bounded only by the pool. Every entry stays stored and findable.
+// No count cap: the cache is bounded only by the pool. Every entry stays stored
+// and findable.
 static void test_grows_past_old_cap(void) {
     printf("  test_grows_past_old_cap\n");
     mock_mem_reset();

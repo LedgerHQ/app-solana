@@ -666,11 +666,10 @@ static void test_value_kind_change_collapses(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// The reported attack: lamports leaving the user's wallet for an account the attacker
-// controls, and the token transfer the user came to review drawing on that same account.
-// The host picks both figures, so it makes the two raw integers equal. Only the token
-// identity tells the two movements apart, and a native leg states one: the wrapped-SOL
-// mint. Nothing merges, and the lamport transfer keeps its own screen.
+// Lamports go from the user wallet to an account of the attacker, and the reviewed token
+// transfer draws on that same account. The host makes both raw amounts equal. Only the token
+// identity tells the two apart, and a native leg states the wrapped-SOL mint: nothing merges,
+// and the lamport transfer keeps its own screen.
 static void test_lamports_do_not_fuse_with_a_token(void) {
     printf("  test_lamports_do_not_fuse_with_a_token\n");
     mock_mem_reset();
@@ -1305,10 +1304,7 @@ static void test_reset_scope_discriminator_mismatch_refused(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// A reset scoped to the declaring program does not vouch for another program's drain of
-// the same account. The drain survives the collapse and keeps moving a whole balance, so
-// the scope has to admit it, and naming only the program that fills the account leaves
-// that movement vouched for by nobody.
+// A reset scoped to the fill program does not cover a drain by PROGRAM_OTHER: both survive.
 static void test_reset_scope_does_not_vouch_for_a_foreign_survivor(void) {
     printf("  test_reset_scope_does_not_vouch_for_a_foreign_survivor\n");
     mock_mem_reset();
@@ -1322,6 +1318,7 @@ static void test_reset_scope_does_not_vouch_for_a_foreign_survivor(void) {
     cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
     bool survivors[3] = {false, false, false};
     assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    // The drain survives with a whole-balance leg, so the scope must also cover the drain.
     assert(survivors[1] == true);
     assert(survivors[2] == true);
     // The drain still names the account it empties, so the movement keeps its screen.
@@ -1401,10 +1398,8 @@ static void build_deposit_drain_chain(test_item_t *deposit,
 }
 
 // A scoped reset establishes no known balance, so the drain keeps a symbolic leg and the
-// guard decides the junction. Were the figure believed, the leg would carry a number equal
-// to the one facing it, the junction would read as an exact relay, and the guard that is
-// the only reader of the scope would never be called: a scope naming a program that drains
-// nothing would then collapse the junction exactly as one naming the program that does.
+// guard, the only reader of the scope, decides the junction. If the drain read the reset
+// figure, the junction would be an exact relay and a scope on any program would collapse it.
 static void test_scoped_reset_establishes_no_known_balance(void) {
     printf("  test_scoped_reset_establishes_no_known_balance\n");
     test_item_t deposit;
@@ -1425,10 +1420,8 @@ static void test_scoped_reset_establishes_no_known_balance(void) {
     assert(out_of_scope[1].resolved_ports[0].account == ACCT_JUNCTION);
     assert(mock_mem_outstanding() == 0);
 
-    // The same transaction with the scope naming the program that drains: the leg is still
-    // symbolic, and it is the guard, reading the scope, that lets the collapse through. The
-    // reset carries a figure and is still in the safe-account set, because a scoped reset is
-    // not read for one.
+    // The scope names the program that drains: the leg stays symbolic and the guard lets the
+    // collapse through. The reset stays in the safe-account set, but its figure is not read.
     mock_mem_reset();
     build_deposit_drain_chain(&deposit, &drain, PROGRAM_TOKEN);
     item_set_last_reset_scope(&deposit, PROGRAM_TOKEN, NULL, 0);
@@ -1786,10 +1779,6 @@ static void test_native_pre_balance_non_zero_without_mint_refused(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// An attested zero pre-balance is itself a reset: the account held nothing before the
-// transaction, so the junction collapses with no ACCOUNT_RESET declared at all. The create
-// moves no value and lists no writable account, so nothing here looks like a depositor; an
-// instruction writing the junction still needs a reset of its own to be excused.
 // The wrap chain with the junction leg moved into one mint's token domain, so what the
 // guard has to be given is a claim about tokens rather than about lamports.
 static void build_token_wrap_chain(test_item_t *create, test_item_t *transfer, test_item_t *wrap) {
@@ -1907,6 +1896,10 @@ static void test_attested_zero_vouches_only_in_its_own_domain(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// An attested zero pre-balance is itself a reset: the account held nothing before the
+// transaction, so the junction collapses with no ACCOUNT_RESET declared at all. The create
+// moves no value and lists no writable account, so nothing here looks like a depositor; an
+// instruction writing the junction still needs a reset of its own to be excused.
 static void test_attested_empty_account_admits_without_reset(void) {
     printf("  test_attested_empty_account_admits_without_reset\n");
     mock_mem_reset();
@@ -2147,13 +2140,11 @@ static void test_incomplete_writable_list_refused(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// An instruction that sits between the two ends of a candidate chain and touches the
-// junction must stop the scan, whatever the reason the device declined to merge with
-// it. Here the reset is scoped to the interloper's program while the only whole-balance
-// leg belongs to the producer, so no reset vouches for the leg the guard is asked about
-// and the junction is declined; that verdict must not let the scan look past the
-// interloper, because nothing else examines it: the guard only reaches instructions
-// before the consumed one.
+// An instruction between the two ends of a chain that touches the junction stops the scan,
+// even when the device declined to merge with it. Here the reset is scoped to the program of
+// the interloper and only the producer has a whole-balance leg, so no reset covers that leg
+// and the junction is declined. The scan must still stop at the interloper, because the guard
+// only reaches the instructions before the consumed one.
 //
 //   create       out (junction, 0) + reset(junction) scoped to the interloper's program
 //   producer     in (source, MINT_X, 100) -> out (junction, MINT_Y, all)
@@ -2216,12 +2207,9 @@ static void test_declined_junction_stops_the_scan(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// A reset states what an account holds once its own instruction has run, so one
-// declared after the junction says nothing about the balance crossing that junction.
-// Here a drain of the whole balance follows a deposit, and only afterwards does an
-// instruction declare the account empty. Trusting that reset would let the collapse
-// present the deposited amount as the whole movement, while the drain in fact carries
-// away whatever the account already held.
+// A reset states the balance after its own instruction, so one that declares the account empty
+// after a whole-balance drain does not cover that drain. A collapse would show the deposited
+// amount as the whole movement, but the drain also takes what the account already held.
 static void test_reset_after_the_junction_refused(void) {
     printf("  test_reset_after_the_junction_refused\n");
     mock_mem_reset();
@@ -2475,11 +2463,10 @@ static void build_exact_relay_far_side_chain(test_item_t *wrap,
     item_set_port_mint(forward, 1, MINT_X);
 }
 
-// The two junction legs agree on a number, so nothing about the junction is taken on
-// trust. That settles the junction and nothing else: the collapse also repoints the wrap's
-// output at the forward's far leg, and that leg moves a whole balance no reset covers. The
-// review would be one wrap screen carrying a stated amount while everything the junction
-// holds leaves for another account, with no screen of its own.
+// The junction legs agree on a number, but the collapse also points the wrap output at the
+// far leg of the forward, which moves a whole balance that no reset covers. The review would
+// show one wrap screen with a stated amount while the whole junction balance leaves for
+// another account with no screen.
 static void test_exact_relay_symbolic_far_side_refused(void) {
     printf("  test_exact_relay_symbolic_far_side_refused\n");
     mock_mem_reset();
@@ -2529,7 +2516,7 @@ static void test_exact_relay_symbolic_far_side_vouched_collapses(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// The ordinary exact relay, where the far leg names a number: the new check collects
+// The ordinary exact relay, where the far leg names a number: the far-side check collects
 // nothing, no reset is needed, and the collapse still carries the far account and its
 // figure onto the survivor.
 static void test_exact_relay_numeric_far_side_collapses(void) {
@@ -3013,7 +3000,7 @@ static void test_active_when_mint_predicate_mismatch(void) {
     assert(item.resolved_ports[0].activation == CS_PORT_ACTIVATION_INACTIVE);
 }
 
-// A MINT_PREDICATE excludes a port whose token never resolved to a mint.
+// A MINT_PREDICATE on a native port with no mint makes the port inactive.
 static void test_active_when_mint_predicate_no_mint(void) {
     printf("  test_active_when_mint_predicate_no_mint\n");
     mock_mem_reset();
@@ -3827,8 +3814,7 @@ static void test_hide_account_effects_mint_binding(void) {
     assert(mismatch_survivors[1] == true);
 }
 
-// An owner the hidden instruction binds the target to reduces on screen to a survivor rendering
-// the account: rendered hides, not rendered stays visible.
+// A candidate with an OWNER_ASSOC on the target is hidden only when a survivor shows the target.
 static void test_hide_account_effects_owner_binding(void) {
     printf("  test_hide_account_effects_owner_binding\n");
     mock_mem_reset();
@@ -4236,7 +4222,7 @@ static void test_hide_retracted_when_its_witness_is_hidden_later(void) {
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
                        ACCT_JUNCTION);
-    // Spends the candidate's credit, and its own rule owes nothing to anybody.
+    // The witness spends the credit of the candidate, and its isSigner rule hides it.
     item_add_unmergeable_spend(&witness, ACCT_JUNCTION, AMT_50);
     item_add_hide_rule(&witness, 0, CS_HIDE_CONDITION_IS_SIGNER, SIGNER_DEVICE);
 

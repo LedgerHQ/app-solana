@@ -523,10 +523,9 @@ class TestStakeSplitComposite:
 
     @pytest.mark.parametrize("branch", STAKE_SPLIT_BRANCHES)
     def test_stake_split_composite_into_own_wallet(self, sol, branch):
-        """Splitting into the wallet that signs turns it into a stake account it can never leave.
-        Every account bind passes, so only the destination bind refuses this. The runtime derives
-        the destination of the seeded shapes, but the device does not check that derivation, so
-        all six shapes bind the destination."""
+        """A split into the signing wallet turns it into a stake account it can never leave. Every
+        account bind passes, so only the destination bind refuses it. The device does not check the
+        runtime derivation of the seeded destination, so all six shapes bind the destination."""
         message_data = sol.craft_tx(self._instructions_into_own_wallet(branch), self.payer_pubkey)
         with pytest.raises(ExceptionRAPDU) as e:
             with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):

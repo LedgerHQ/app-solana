@@ -56,9 +56,8 @@ void test_process_message_body_too_few_ix_fail() {
     assert(process_message_body(NULL, 0, &print_config) == 1);
 }
 
-// No instruction-count cap remains. A batch of transfers larger than any
-// supported display combination is refused by the display layer, not by an
-// arbitrary count guard, returning -1 and parsing no instruction.
+// A batch of transfers larger than any supported display combination is refused by the
+// display layer, not by a count guard, returning -1 and parsing no instruction.
 void test_process_message_body_too_many_ix_fail() {
     Pubkey accounts[] = {
         {{171, 88, 202, 32, 185, 160, 182, 116, 130, 185, 73, 48, 13, 216, 170, 71, 172, 195, 165, 123, 87, 70, 130, 219, 5, 157, 240, 187, 26, 191, 158, 218}},
@@ -242,11 +241,9 @@ static void process_message_body_and_expect_refusal_for_signer(const uint8_t* me
 }
 
 /**
- * A refused message falls back to blind signing, which builds its screen on top of whatever
- * is already in the summary. Check that the refused printer left the primary item free and
- * added nothing of its own: `expected_blind_sign_fields` counts the blind signing primary
- * item plus the items set before the printer ran, which for a nonced message are the two
- * nonce items written by the nonce sentinel.
+ * Checks that the printer of a refused message leaves the primary item free and adds no item.
+ * `expected_blind_sign_fields` counts the primary item and the items set before the printer runs:
+ * the two nonce items of the nonce sentinel for a nonced message.
  */
 static void process_message_body_and_expect_refusal_without_leak(const uint8_t* message, size_t message_length, size_t expected_blind_sign_fields) {
     PrintConfig print_config = {0};
@@ -257,6 +254,7 @@ static void process_message_body_and_expect_refusal_without_leak(const uint8_t* 
     transaction_summary_reset();
     assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == -1);
 
+    // Blind signing builds its screen on top of the summary of the refused message
     SummaryItem *item = transaction_summary_primary_item();
     assert(item != NULL);
     summary_item_set_string(item, "Unrecognized", "format");
@@ -302,7 +300,7 @@ void test_process_message_body_transfer_with_compute_budget_limit_and_unit_price
         4, 0, 5, 2,
         205, 171, 0, 0, // New compute budget limit
         4, 0, 9, 3,
-        16, 0, 0, 0, 0, 0, 0, 0, // Unit price 16 lamports
+        16, 0, 0, 0, 0, 0, 0, 0, // Unit price 16 micro-lamports
         //system - transfer
         3, 2, 1, 2, 12, 2, 0, 0, 0,
         6, // Transfer 6 lamports
@@ -323,10 +321,10 @@ void test_process_message_body_transfer_with_request_units(){
         2, 0, 2,
         5, 21, 114, 229, 47, 44, 94, 126, 102, 188, 25, 172, 108, 211, 11, 109, 105, 110, 167, 153, 207, 230, 215, 132, 84, 42, 183, 216, 183, 254, 49, 91, 92, 151, 92, 21, 68, 212, 0, 50, 152, 29, 184, 10, 237, 93, 26, 195, 28, 41, 242, 83, 160, 179, 163, 125, 22, 218, 2, 189, 250, 180, 15, 129, 237, 190, 59, 47, 250, 178, 1, 186, 135, 5, 102, 210, 129, 210, 83, 78, 169, 121, 6, 224, 25, 147, 92, 26, 51, 146, 176, 173, 69, 99, 246, 206, 134, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0, 250, 188, 80, 35, 70, 214, 185, 174, 0, 85, 72, 57, 132, 27, 182, 217, 110, 155, 200, 108, 152, 84, 26, 168, 236, 225, 222, 143, 69, 140, 60, 201, 2,
-        //compute budget - unit limit
+        //compute budget - request units
         4, 0, 9, 0,
-        2, 0, 0, 0, // Units (lamports) = 2
-        1, 0, 0, 0, // Additional fee = 1,
+        2, 0, 0, 0, // Units = 2
+        1, 0, 0, 0, // Additional fee = 1 lamport
         //system - transfer
         3, 2, 1, 2, 12, 2, 0, 0, 0,
         5, // Transfer 5 lamports
@@ -348,7 +346,7 @@ void test_process_message_body_transfer_with_heap_frame(){
     2, 0, 2,
     5, 21, 114, 229, 47, 44, 94, 126, 102, 188, 25, 172, 108, 211, 11, 109, 105, 110, 167, 153, 207, 230, 215, 132, 84, 42, 183, 216, 183, 254, 49, 91, 92, 151, 92, 21, 68, 212, 0, 50, 152, 29, 184, 10, 237, 93, 26, 195, 28, 41, 242, 83, 160, 179, 163, 125, 22, 218, 2, 189, 250, 180, 15, 129, 237, 85, 241, 243, 183, 151, 207, 142, 210, 108, 198, 224, 74, 55, 239, 133, 160, 214, 5, 194, 146, 151, 245, 221, 22, 236, 240, 44, 213, 111, 1, 175, 209, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0, 8, 142, 237, 31, 151, 51, 227, 223, 112, 195, 240, 42, 185, 66, 83, 129, 10, 87, 175, 124, 84, 108, 23, 194, 79, 130, 56, 226, 197, 55, 25, 151, 2,
-    //compute budget - unit limit
+    //compute budget - request heap frame
     4, 0, 5, 1,
     204, 214, 90, 29,  // Bytes 0x1D 0x5A 0xD6 0xCC
     //system - transfer
@@ -1034,10 +1032,8 @@ void test_process_message_body_stake_authorize_both_checked() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
-// Two stake authorize instructions targeting DIFFERENT stake accounts must not
-// be collapsed into the composite "Set stake auth" screen, which would only
-// show the first account and hide the second target. The composite printer
-// must refuse to render and the message must be rejected.
+// Two stake authorize instructions on different stake accounts are refused: the composite
+// "Set stake auth" screen would show only the first account and hide the second target.
 void test_process_message_body_stake_authorize_both_mismatched_accounts() {
     uint8_t message[] = {
         1, 1, 2,
@@ -1256,9 +1252,8 @@ void test_process_message_body_vote_authorize_both_checked() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
-// Two vote authorize instructions targeting DIFFERENT vote accounts must not be
-// collapsed into the composite "Set vote auth" screen, which would only show
-// the first account and hide the second target.
+// Two vote authorize instructions on different vote accounts are refused: the composite
+// "Set vote auth" screen would show only the first account and hide the second target.
 void test_process_message_body_vote_authorize_both_mismatched_accounts() {
     uint8_t message[] = {
         1, 1, 2,
@@ -3523,7 +3518,7 @@ void test_process_message_body_spl_associated_token_create() {
             0x8c, 0x97, 0x25, 0x8f, 0x4e, 0x24, 0x89, 0xf1, 0xbb, 0x3d, 0x10, 0x29, 0x14, 0x8e, 0x0d, 0x83, 0x0b, 0x5a, 0x13, 0x99, 0xda, 0xff, 0x10, 0x84, 0x04, 0x8e, 0x7b, 0xd8, 0xdb, 0xe9, 0xf8, 0x59,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x01,
-            // SPL Associate Token Account -- Create
+            // SPL Associated Token Account -- Create
             0x05,
             0x06,
                 0x00, 0x01, 0x00, 0x02, 0x03, 0x04,
@@ -3642,7 +3637,7 @@ void test_process_message_body_spl_associated_token_create_deprecated() {
             0x8c, 0x97, 0x25, 0x8f, 0x4e, 0x24, 0x89, 0xf1, 0xbb, 0x3d, 0x10, 0x29, 0x14, 0x8e, 0x0d, 0x83, 0x0b, 0x5a, 0x13, 0x99, 0xda, 0xff, 0x10, 0x84, 0x04, 0x8e, 0x7b, 0xd8, 0xdb, 0xe9, 0xf8, 0x59,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x01,
-            // SPL Associate Token Account -- Create
+            // SPL Associated Token Account -- Create
             0x06,
             0x07,
                 0x00, 0x01, 0x00, 0x02, 0x03, 0x04, 0x05,

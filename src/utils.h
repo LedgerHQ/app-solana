@@ -12,7 +12,7 @@
 
 #define ARRAY_COUNT(array) (sizeof(array) / sizeof(array[0]))
 
-// Marker flag for DEPRECATED ADPU exchange format
+// Marker flag for DEPRECATED APDU exchange format
 #define DATA_HAS_LENGTH_PREFIX (1 << 15)
 
 typedef enum rlpTxType {
@@ -48,21 +48,7 @@ bool is_signer_associated_token_address(const uint32_t *derivation_path,
                                         const uint8_t token_account[PUBKEY_LENGTH],
                                         bool is_token_2022);
 
-/**
- * Deserialize derivation path from raw bytes.
- *
- * @param[in] data_buffer
- *   Pointer to serialized bytes.
- * @param[in] data_size
- *   Size of the data_buffer.
- * @param[out] derivation_path
- *   Pointer to the target array to store deserialized data into.
- * @param[out] derivation_path_length
- *   Pointer to the variable that will hold derivation path length.
- *
- * @return zero on success, ApduReply error code otherwise.
- *
- */
+// Deserializes a derivation path from raw bytes. Returns zero or an ApduReply error code.
 int read_derivation_path(const uint8_t *data_buffer,
                          size_t data_size,
                          uint32_t *derivation_path,

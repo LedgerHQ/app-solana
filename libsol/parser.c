@@ -175,12 +175,12 @@ int parse_offchain_message_header(Parser *parser, OffchainMessageHeader *header)
     }
     advance(parser, domain_len);  // Signing domain - 16 bytes
 
-    BAIL_IF(parse_u8(parser, &header->version));  // Header version
+    BAIL_IF(parse_u8(parser, &header->version));
 
     if (header->version == 0) {
         // V0: parse application domain and format
         BAIL_IF(parse_offchain_message_application_domain(parser, &header->application_domain));
-        BAIL_IF(parse_u8(parser, &header->format));  // Message format
+        BAIL_IF(parse_u8(parser, &header->format));
     } else {
         // V1+: no application domain or format
         header->application_domain = NULL;
@@ -188,7 +188,7 @@ int parse_offchain_message_header(Parser *parser, OffchainMessageHeader *header)
     }
 
     uint8_t signers_length = 0;
-    BAIL_IF(parse_u8(parser, &signers_length));  // Signer count
+    BAIL_IF(parse_u8(parser, &signers_length));
     header->signers_length = signers_length;
     BAIL_IF(parse_pubkeys_with_len(parser, header->signers_length, &header->signers));
 

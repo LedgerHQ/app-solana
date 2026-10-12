@@ -26,11 +26,7 @@ pytest_plugins = ("ragger.conftest.base_conftest", )
 
 @pytest.fixture(scope="session")
 def snapshots_path():
-    """
-    This fixture provides the default path for screenshots.
-    It is used in the ExchangeNavigationHelper.
-    """
-    # Use the current file's directory as the base path
+    """Returns the default path for the snapshots."""
     return Path(__file__).parent.resolve()
 
 @pytest.fixture(scope="function")
@@ -44,5 +40,4 @@ def pytest_collection_modifyitems(config, items):
         # Sort by node id as usual
         return item.nodeid
 
-    # re-order the items using the param_part function as key
     items[:] = sorted(items, key=param_part)

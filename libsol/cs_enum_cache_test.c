@@ -202,7 +202,6 @@ static void test_cache_grows_unbounded(void) {
     mock_mem_reset();
     cs_enum_cache_reset();
 
-    // Add well past the removed cap (was 8); every add must succeed.
     const size_t added = 32;
     for (size_t i = 0; i < added; i++) {
         assert(cs_enum_cache_add(PROGRAM_A,
@@ -308,7 +307,7 @@ static void test_invalid_fields_rejected(void) {
 }
 
 // enum_id, variant_name and the INLINE payload are each sized to their input,
-// so lengths well past the old fixed caps round-trip intact.
+// so long values round-trip intact.
 static void test_long_id_and_name_roundtrip(void) {
     printf("  test_long_id_and_name_roundtrip\n");
     mock_mem_reset();
@@ -319,7 +318,6 @@ static void test_long_id_and_name_roundtrip(void) {
     char long_name[201];
     memset(long_name, 'n', sizeof(long_name) - 1);
     long_name[sizeof(long_name) - 1] = '\0';
-    // Well past the old 128-byte payload cap: only the pool bounds this now.
     uint8_t long_payload[512];
     memset(long_payload, 'p', sizeof(long_payload));
 

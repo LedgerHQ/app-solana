@@ -101,22 +101,15 @@ void test_overflow_just_over(void) {
     assert_overflow(UINT64_MAX, 10001);
 }
 
-// --- The specific bug case: hi_div == UINT32_MAX, final addition overflows ---
+// --- q_hi == UINT32_MAX passes the shift check, but the final addition overflows ---
 void test_overflow_hi_div_at_boundary(void) {
-    // swap_amount = (655370000ULL << 32) | 0xFFFFFFFF, bps = 65535
-    // This makes hi_div == UINT32_MAX, but the final addition overflows u64.
-    // The old code (checking only hi_div > UINT32_MAX) would miss this.
     uint64_t a = (655370000ULL << 32) | 0xFFFFFFFFULL;
     assert_overflow(a, 65535);
 }
 
-// --- hi_div exactly UINT32_MAX but NO overflow in the final addition ---
+// --- q_hi == UINT32_MAX and no overflow in the final addition ---
 void test_hi_div_at_uint32_max_no_overflow(void) {
-    // swap_amount_hi = 655370000, bps = 65535
-    // hi32 = 655370000 * 65535 = UINT32_MAX * 10000 exactly
-    // hi_div = UINT32_MAX, hi_rem = 0
-    // lo32 = 0 * 65535 = 0 (lower bits = 0)
-    // lo_part = 0, hi_part = UINT32_MAX << 32 -> no overflow in addition
+    // 655370000 * 65535 = UINT32_MAX * 10000, so q_hi = UINT32_MAX and r_hi = 0
     uint64_t a = 655370000ULL << 32;  // lower 32 bits are 0
     uint64_t result;
     assert(safe_mul_bps_div10000(a, 65535, &result) == 0);
@@ -145,8 +138,7 @@ void test_amount_crosses_32bit(void) {
     // 4294967296 * 100 / 10000 = 42949672
     assert_ok(4294967296ULL, 100, 42949672ULL);
 
-    // amount = 2^32 - 1 = 4294967295 (fits in lo32 only when hi=0... wait no, >> 32 = 0)
-    // Wait 2^32-1 >> 32 = 0, so hi32 = 0 and all value is in lo32
+    // amount = 2^32 - 1 = 4294967295: the high 32-bit half is 0, all the value is in the low half
     // 4294967295 * 100 / 10000 = 42949672
     assert_ok(4294967295ULL, 100, 42949672ULL);
 

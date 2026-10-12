@@ -123,7 +123,7 @@ static int parse_system_initialize_nonce_account_instruction(Parser *parser,
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
     // Skip recent blockhashes sysvar
     BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    // Skip rent blockhashes sysvar
+    // Skip rent sysvar
     BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
 
     BAIL_IF(parse_pubkey(parser, &info->authority));

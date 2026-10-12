@@ -152,7 +152,7 @@ def init_colors(enable_colors: bool) -> dict[str, str]:
     if enable_colors:
         try:
             import colorama
-            colorama.init()  # Initialize colorama
+            colorama.init()
             colors.update({
                 'fg_green': colorama.Fore.GREEN,
                 'fg_red': colorama.Fore.RED,
@@ -171,7 +171,6 @@ def init_colors(enable_colors: bool) -> dict[str, str]:
 #          Parameters
 # ===============================================================================
 class CustomFormatter(ArgumentDefaultsHelpFormatter, RawDescriptionHelpFormatter):
-    """Custom formatter that combines ArgumentDefaultsHelpFormatter and RawDescriptionHelpFormatter"""
     pass
 
 def init_parser() -> Namespace:
@@ -208,7 +207,7 @@ def main() -> None:
     for line in sys.stdin:
         line = line.rstrip()
 
-        # Only print lines that look like pytest test names
+        # Track the pytest test names to label each memory summary
         if line.startswith("collecting"):
             line = line.replace("collecting ... ", "")
         if line.startswith("collected"):
