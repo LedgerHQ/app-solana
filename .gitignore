@@ -16,6 +16,7 @@ __pycache__
 .egg
 .pyc
 *~
+.ragger-venv/
 
 # Claude stuff
 .bash_profile
