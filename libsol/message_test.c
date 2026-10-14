@@ -18,7 +18,7 @@ void test_process_message_body_ok() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0};
 
     transaction_summary_reset();
@@ -37,7 +37,7 @@ void test_process_message_body_xfer_w_nonce_ok() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 2}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 2}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 3, 0, 1, 0, 4, 4, 0, 0, 0, // Nonce
         2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0
@@ -52,7 +52,7 @@ void test_process_message_body_xfer_w_nonce_ok() {
 }
 
 void test_process_message_body_too_few_ix_fail() {
-    PrintConfig print_config = { .header = {false, 0, {0, 0, 0, 0}, NULL, NULL, 0}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 0}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 0}, .expert_mode = true };
     assert(process_message_body(NULL, 0, &print_config) == 1);
 }
 
@@ -75,12 +75,12 @@ void test_process_message_body_too_many_ix_fail() {
         uint8_t* start = msg_body + (i * XFER_IX_LEN);
         memcpy(start, xfer_ix, XFER_IX_LEN);
     }
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, TOO_MANY_IX}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = TOO_MANY_IX}, .expert_mode = true };
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
 void test_process_message_body_data_too_short_fail() {
-    PrintConfig print_config = { .header = {false, 0, {0, 0, 0, 0}, NULL, NULL, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 0}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1}, .expert_mode = true };
     assert(process_message_body(NULL, 0, &print_config) == -1);
 }
 
@@ -91,16 +91,16 @@ void test_process_message_body_data_too_long_fail() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0,
         0
     };
-    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == 1);
+    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
 void test_process_message_body_bad_ix_account_index_fail() {
-    PrintConfig print_config = { .header = {false, 0, {0, 0, 0, 1}, NULL, NULL, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {1, 0, 0};
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
@@ -112,7 +112,7 @@ void test_process_message_body_unknown_ix_enum_fail() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 2, 0, 1, 12, 255, 255, 255, 255, 42, 0, 0, 0, 0, 0, 0, 0,
     };
@@ -126,7 +126,7 @@ void test_process_message_body_ix_with_unknown_program_id_fail() {
         {{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0,
     };
@@ -3787,6 +3787,146 @@ void test_process_message_body_spl_associated_token_create_with_transfer_and_ass
 
 /* clang-format on */
 
+#define V1_TEST_PAYER          0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11
+#define V1_TEST_RECIPIENT      0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
+#define V1_TEST_SYSTEM_PROGRAM 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#define V1_TEST_COMPUTE_BUDGET 3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0
+#define V1_TEST_BLOCKHASH      0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE
+
+// V1 transfer of 6 lamports with a priority fee of 1000000 lamports in the message config
+void test_process_message_body_v1_transfer_with_priority_fee() {
+    uint8_t message[] = {
+        0x81,
+        1, 0, 1,
+        3, 0, 0, 0, // config mask: priority fee
+        V1_TEST_BLOCKHASH,
+        1, // instructions
+        3, // addresses
+        V1_TEST_PAYER,
+        V1_TEST_RECIPIENT,
+        V1_TEST_SYSTEM_PROGRAM,
+        0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // priority fee 1000000 lamports
+        2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
+        0, 1,
+        2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
+    };
+
+    process_message_body_and_sanity_check_with_title(message, sizeof(message), 5, "Fees");
+    transaction_summary_reset();
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = { message, sizeof(message) };
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    assert_summary_item_shows("Fees", "0.001005 SOL");
+}
+
+// V1 transfer without a priority fee shows no fee
+void test_process_message_body_v1_transfer_without_priority_fee() {
+    uint8_t message[] = {
+        0x81,
+        1, 0, 1,
+        0, 0, 0, 0, // config mask: none
+        V1_TEST_BLOCKHASH,
+        1, // instructions
+        3, // addresses
+        V1_TEST_PAYER,
+        V1_TEST_RECIPIENT,
+        V1_TEST_SYSTEM_PROGRAM,
+        2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
+        0, 1,
+        2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
+    };
+
+    process_message_body_and_sanity_check(message, sizeof(message), 4);
+}
+
+// V1 ComputeBudget unit price and limit instructions have no effect: they are not shown and give
+// no fee
+void test_process_message_body_v1_compute_budget_instructions_have_no_effect() {
+    uint8_t message[] = {
+        0x81,
+        1, 0, 2,
+        0, 0, 0, 0, // config mask: none
+        V1_TEST_BLOCKHASH,
+        3, // instructions
+        4, // addresses
+        V1_TEST_PAYER,
+        V1_TEST_RECIPIENT,
+        V1_TEST_SYSTEM_PROGRAM,
+        V1_TEST_COMPUTE_BUDGET,
+        3, 0, 5, 0, // ComputeBudget, 0 accounts, 5 data bytes
+        3, 0, 9, 0, // ComputeBudget, 0 accounts, 9 data bytes
+        2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
+        2, 0x40, 0x0D, 0x03, 0, // unit limit 200000
+        3, 0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // unit price 1000000 micro-lamports
+        0, 1,
+        2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
+    };
+
+    process_message_body_and_sanity_check(message, sizeof(message), 4);
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = { message, sizeof(message) };
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    assert(count_summary_items_with_title("Fees") == 0);
+}
+
+// V1 ComputeBudget instruction with invalid data is accepted, the fee comes from the config
+void test_process_message_body_v1_invalid_compute_budget_data_accepted() {
+    uint8_t message[] = {
+        0x81,
+        1, 0, 2,
+        3, 0, 0, 0, // config mask: priority fee
+        V1_TEST_BLOCKHASH,
+        2, // instructions
+        4, // addresses
+        V1_TEST_PAYER,
+        V1_TEST_RECIPIENT,
+        V1_TEST_SYSTEM_PROGRAM,
+        V1_TEST_COMPUTE_BUDGET,
+        0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // priority fee 1000000 lamports
+        3, 0, 1, 0, // ComputeBudget, 0 accounts, 1 data byte
+        2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
+        0xFF, // no ComputeBudget instruction has this kind
+        0, 1,
+        2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
+    };
+
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = { message, sizeof(message) };
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    assert_summary_item_shows("Fees", "0.001005 SOL");
+}
+
+// V1 instruction account index past the address list is refused
+void test_process_message_body_v1_account_index_out_of_range_fail() {
+    uint8_t message[] = {
+        0x81,
+        1, 0, 1,
+        0, 0, 0, 0, // config mask: none
+        V1_TEST_BLOCKHASH,
+        1, // instructions
+        3, // addresses
+        V1_TEST_PAYER,
+        V1_TEST_RECIPIENT,
+        V1_TEST_SYSTEM_PROGRAM,
+        2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
+        0, 3, // index 3 is past the 3 addresses
+        2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
+    };
+
+    process_message_body_and_expect_refusal(message, sizeof(message));
+}
+
 int main() {
     RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_and_assert_owner);
     RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer);
@@ -3911,6 +4051,11 @@ int main() {
     RUN_TEST(test_process_message_body_transfer_with_compute_budget_limit_and_unit_price);
     RUN_TEST(test_process_message_body_transfer_with_request_units);
     RUN_TEST(test_process_message_body_transfer_with_heap_frame);
+    RUN_TEST(test_process_message_body_v1_transfer_with_priority_fee);
+    RUN_TEST(test_process_message_body_v1_transfer_without_priority_fee);
+    RUN_TEST(test_process_message_body_v1_compute_budget_instructions_have_no_effect);
+    RUN_TEST(test_process_message_body_v1_invalid_compute_budget_data_accepted);
+    RUN_TEST(test_process_message_body_v1_account_index_out_of_range_fail);
 
     printf("passed\n");
     return 0;

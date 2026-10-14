@@ -7,6 +7,7 @@
 #include "sol/print_config.h"
 #include "sol/message.h"
 #include "sol/transaction_summary.h"
+#include "compute_budget_instruction.h"
 #include "trusted_info.h"
 #include "dynamic_token_info.h"
 #include "ed25519_helpers.h"
@@ -15,6 +16,12 @@
 #include "ui_api.h"
 #include "io.h"
 #include "reply.h"
+
+static bool summary_title_is_fee(const char *title) {
+    bool is_fee = (strcmp(title, FEE_TITLE_MAXIMUM) == 0) || (strcmp(title, FEE_TITLE_EXACT) == 0);
+    PRINTF("summary_title_is_fee: '%s' is_fee=%d\n", title, is_fee);
+    return is_fee;
+}
 
 // Accept amount + recipient (+ fees)
 static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
@@ -49,7 +56,7 @@ static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSAC
                G_transaction_summary_text);
         switch (kinds[i]) {
             case SummaryItemAmount:
-                if (strcmp(G_transaction_summary_title, "Max fees") == 0) {
+                if (summary_title_is_fee(G_transaction_summary_title)) {
                     if (!check_swap_fee(G_transaction_summary_text)) {
                         PRINTF("check_swap_fee failed\n");
                         send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
@@ -219,7 +226,7 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                 break;
 
             case SummaryItemAmount: {
-                if (strcmp(G_transaction_summary_title, "Max fees") != 0 &&
+                if (!summary_title_is_fee(G_transaction_summary_title) &&
                     strcmp(G_transaction_summary_title, "Funded with min") != 0) {
                     PRINTF("Refusing non fee amount in token swap context\n");
                     send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
@@ -228,7 +235,7 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                 "Non-fee amount in token swap: %s",
                                                 G_transaction_summary_title);
                 }
-                if (strcmp(G_transaction_summary_title, "Max fees") == 0) {
+                if (summary_title_is_fee(G_transaction_summary_title)) {
                     uint64_t lamports = 0;
                     if (transaction_summary_get_item_amount(i, &lamports) != 0) {
                         PRINTF("Failed to read the lamports of the SOL amount\n");
@@ -533,9 +540,28 @@ int handle_sign_message_parse_message(void) {
     MessageHeader *header = &print_config.header;
     size_t signer_index;
 
+    if (message_has_unsupported_version(G_command.message, G_command.message_length)) {
+        PRINTF("Unsupported message version\n");
+        if (G_called_from_swap) {
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_GENERIC,
+                                   SWAP_EC_APP_UNSUPPORTED_MESSAGE_VERSION);
+            // Unreachable
+        } else {
+            return reply_sw(ApduReplySolanaUnsupportedMessageVersion);
+        }
+    }
+
     if (parse_message_header(&parser, header) != 0) {
-        // This is not a valid Solana message
-        return reply_sw(ApduReplySolanaInvalidMessage);
+        PRINTF("Invalid Solana message header\n");
+        if (G_called_from_swap) {
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_GENERIC,
+                                   SWAP_EC_APP_INVALID_MESSAGE);
+            // Unreachable
+        } else {
+            return reply_sw(ApduReplySolanaInvalidMessage);
+        }
     }
 
     // Ensure the requested signer is present in the header

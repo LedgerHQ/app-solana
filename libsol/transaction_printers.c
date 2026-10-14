@@ -926,21 +926,27 @@ InstructionInfo *const *preprocess_compute_budget_instructions(
 }
 
 static int print_transaction_nonce_processed(const PrintConfig *print_config,
+                                             const uint8_t *instructions_section,
+                                             size_t instructions_section_length,
                                              InstructionInfo *const *infos,
                                              size_t infos_length) {
     int print_ret = -1;
-    uint64_t transaction_max_fee = 0;
+    uint64_t transaction_fee = 0;
 
     // Extract compute budget from infos but don't print yet
     ComputeBudgetFeeInfo compute_budget_fee_info;
     infos = preprocess_compute_budget_instructions(infos, &infos_length, &compute_budget_fee_info);
-    if (compute_budget_fee_info.change_unit_limit || compute_budget_fee_info.change_unit_price) {
-        PRINTF("Compute budget set, calculating max fees\n");
-        if (calculate_max_fee(&compute_budget_fee_info, &transaction_max_fee) != 0) {
-            PRINTF("Fee calculation overflow, rejecting transaction\n");
-            return -1;
-        }
+    bool fee_is_set = false;
+    if (transaction_fee_compute(&print_config->header,
+                                instructions_section,
+                                instructions_section_length,
+                                &compute_budget_fee_info,
+                                &fee_is_set,
+                                &transaction_fee) != 0) {
+        PRINTF("Fee calculation overflow, rejecting transaction\n");
+        return -1;
     }
+    PRINTF("fee_is_set=%d transaction_fee=%llu\n", fee_is_set, transaction_fee);
 
     PRINTF("infos_length = %d\n", (int) infos_length);
     for (size_t i = 0; i < infos_length; ++i) {
@@ -1087,15 +1093,17 @@ static int print_transaction_nonce_processed(const PrintConfig *print_config,
         return print_ret;
     }
 
-    if (transaction_max_fee != 0) {
-        PRINTF("Printing max fees\n");
-        print_compute_budget_max_fee(transaction_max_fee, print_config);
+    if (transaction_fee != 0) {
+        PRINTF("Printing fees\n");
+        print_transaction_fee(transaction_fee, print_config);
     }
 
     return 0;
 }
 
 int print_transaction(const PrintConfig *print_config,
+                      const uint8_t *instructions_section,
+                      size_t instructions_section_length,
                       InstructionInfo *const *infos,
                       size_t infos_length) {
     // Additional nonce info might be present at first position of in info list
@@ -1108,7 +1116,11 @@ int print_transaction(const PrintConfig *print_config,
         infos_length--;
     }
 
-    if (print_transaction_nonce_processed(print_config, infos, infos_length) != 0) {
+    if (print_transaction_nonce_processed(print_config,
+                                          instructions_section,
+                                          instructions_section_length,
+                                          infos,
+                                          infos_length) != 0) {
         PRINTF("Error !print_transaction_nonce_processed\n");
         return -1;
     }

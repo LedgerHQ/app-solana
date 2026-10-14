@@ -4320,6 +4320,32 @@ def test_compute_budget_fee_displayed(backend, sol, scenario_navigator, root_pyt
     _wipe_session(sol)
 
 
+def test_v1_fee_from_message_config(backend, sol, scenario_navigator, root_pytest_dir):
+    """A V1 message is walked like the other versions. Its ComputeBudget instructions have no
+    effect, so 'Fees' shows the signature fee plus the priority fee of the message config."""
+    sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    bridge = Instruction(
+        program_id=Pubkey.from_bytes(BRIDGE_PROGRAM_ID),
+        accounts=[AccountMeta(pubkey=sender, is_signer=True, is_writable=True)],
+        data=_bridge_instruction_data(1000, 5_000_000))
+    message = sol.craft_v1_tx(
+        [bridge, _compute_budget_unit_limit(1_000_000), _compute_budget_unit_price(1_000_000)],
+        sender,
+        priority_fee=20_000,
+        compute_unit_limit=200_000)
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    _provide_bridge_info(sol, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
 def test_compute_budget_only_transaction_refused(backend):
     """A transaction whose only instruction is a ComputeBudget instruction has no
     signable intent: the fee field is not appended on its own, so the review is

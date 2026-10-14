@@ -42,6 +42,7 @@ typedef enum ApduReply {
     ApduReplySolanaInvalidMessageFormat = 0x6a82,
     ApduReplySolanaInvalidMessageSize = 0x6a83,
     ApduReplySolanaInvalidDerivationPath = 0x6a84,
+    ApduReplySolanaUnsupportedMessageVersion = 0x6a85,
     ApduReplySolanaSummaryFinalizeFailed = 0x6f00,
     ApduReplySolanaSummaryUpdateFailed = 0x6f01,
 
@@ -87,6 +88,9 @@ typedef enum swap_error_application_specific_code_e {
     SWAP_EC_APP_BLIND_SIGNING_REFUSED = 0x13,
 
     SWAP_EC_APP_SOURCE_ATA_VALIDATION_FAILED = 0x17,
+
+    SWAP_EC_APP_UNSUPPORTED_MESSAGE_VERSION = 0x18,
+    SWAP_EC_APP_INVALID_MESSAGE = 0x19,
 } swap_error_application_specific_code_t;
 
 typedef struct ApduHeader {

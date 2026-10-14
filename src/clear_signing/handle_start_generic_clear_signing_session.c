@@ -24,6 +24,10 @@ int handle_start_generic_clear_signing_session(void) {
     // Validate the serialized message parses as a Solana message before buffering it.
     Parser parser = {G_command.message, G_command.message_length};
     MessageHeader header;
+    if (message_has_unsupported_version(G_command.message, G_command.message_length)) {
+        PRINTF("start cs session: unsupported message version\n");
+        return reply_sw(ApduReplySolanaUnsupportedMessageVersion);
+    }
     if (parse_message_header(&parser, &header) != 0) {
         PRINTF("start cs session: invalid Solana message\n");
         return reply_sw(ApduReplySolanaInvalidMessage);

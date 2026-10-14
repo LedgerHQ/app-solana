@@ -217,8 +217,9 @@ void test_calculate_max_fee_zero_compute() {
     assert(fee == 5000);
 }
 
-// Format path: unit price + explicit limit -> base 5000 + compute 200 = 5200 lamports.
-void test_format_max_fee_price_and_limit() {
+// Legacy and v0: the fee comes from the ComputeBudget unit price and limit.
+void test_transaction_fee_compute_legacy_price_and_limit() {
+    MessageHeader header = {.version = MessageVersionLegacy};
     ComputeBudgetChangeUnitPriceInfo price = {.units = 1000};
     ComputeBudgetChangeUnitLimitInfo limit = {.units = 200000};
     ComputeBudgetFeeInfo info = {
@@ -227,40 +228,27 @@ void test_format_max_fee_price_and_limit() {
         .instructions_count = 1,
         .signatures_count = 1,
     };
-    char text[32];
-    assert(format_compute_budget_max_fee(&info, text, sizeof(text)) == 0);
-    assert(strcmp(text, "0.0000052 SOL") == 0);
+    bool fee_is_set = false;
+    uint64_t fee = 0;
+    assert(transaction_fee_compute(&header, NULL, 0, &info, &fee_is_set, &fee) == 0);
+    assert(fee_is_set);
+    assert(fee == 5200);
 }
 
-// Format path: unit price without a limit -> default max compute is applied.
-void test_format_max_fee_price_default_limit() {
-    ComputeBudgetChangeUnitPriceInfo price = {.units = 2000000};
-    ComputeBudgetFeeInfo info = {
-        .change_unit_price = &price,
-        .change_unit_limit = NULL,
-        .instructions_count = 3,
-        .signatures_count = 1,
-    };
-    char text[32];
-    assert(format_compute_budget_max_fee(&info, text, sizeof(text)) == 0);
-    assert(strcmp(text, "0.001205 SOL") == 0);
+// Legacy and v0: without ComputeBudget fee instructions, no fee is set.
+void test_transaction_fee_compute_legacy_no_compute_budget() {
+    MessageHeader header = {.version = MessageVersion0};
+    ComputeBudgetFeeInfo info = {0};
+    bool fee_is_set = true;
+    uint64_t fee = 42;
+    assert(transaction_fee_compute(&header, NULL, 0, &info, &fee_is_set, &fee) == 0);
+    assert(!fee_is_set);
+    assert(fee == 42);
 }
 
-// Format path: no unit price -> base fee only (here 2 signatures -> 10000 lamports).
-void test_format_max_fee_base_only() {
-    ComputeBudgetFeeInfo info = {
-        .change_unit_price = NULL,
-        .change_unit_limit = NULL,
-        .instructions_count = 3,
-        .signatures_count = 2,
-    };
-    char text[32];
-    assert(format_compute_budget_max_fee(&info, text, sizeof(text)) == 0);
-    assert(strcmp(text, "0.00001 SOL") == 0);
-}
-
-// Format path: a fee overflow is refused rather than formatted.
-void test_format_max_fee_overflow_refused() {
+// Legacy and v0: a fee overflow is refused.
+void test_transaction_fee_compute_legacy_overflow_refused() {
+    MessageHeader header = {.version = MessageVersionLegacy};
     ComputeBudgetChangeUnitPriceInfo price = {.units = UINT64_MAX};
     ComputeBudgetChangeUnitLimitInfo limit = {.units = 2};
     ComputeBudgetFeeInfo info = {
@@ -269,8 +257,140 @@ void test_format_max_fee_overflow_refused() {
         .instructions_count = 1,
         .signatures_count = 1,
     };
-    char text[32];
-    assert(format_compute_budget_max_fee(&info, text, sizeof(text)) == -1);
+    bool fee_is_set = false;
+    uint64_t fee = 0;
+    assert(transaction_fee_compute(&header, NULL, 0, &info, &fee_is_set, &fee) == -1);
+}
+
+// V1: the fee is the signature fee plus the priority fee of the message config.
+void test_transaction_fee_compute_v1_priority_fee() {
+    MessageHeader header = {.version = MessageVersion1,
+                            .pubkeys_header = {.num_required_signatures = 2},
+                            .config = {.has_priority_fee = true,
+                                       .priority_fee_lamports = 1000000}};
+    ComputeBudgetFeeInfo info = {0};
+    bool fee_is_set = false;
+    uint64_t fee = 0;
+    assert(transaction_fee_compute(&header, NULL, 0, &info, &fee_is_set, &fee) == 0);
+    assert(fee_is_set);
+    assert(fee == 1010000);
+}
+
+// V1: ComputeBudget values have no effect, only the message config sets a fee.
+void test_transaction_fee_compute_v1_ignores_compute_budget() {
+    MessageHeader header = {.version = MessageVersion1,
+                            .pubkeys_header = {.num_required_signatures = 1}};
+    ComputeBudgetChangeUnitPriceInfo price = {.units = 1000000};
+    ComputeBudgetChangeUnitLimitInfo limit = {.units = 200000};
+    ComputeBudgetFeeInfo info = {
+        .change_unit_price = &price,
+        .change_unit_limit = &limit,
+        .instructions_count = 1,
+        .signatures_count = 1,
+    };
+    bool fee_is_set = true;
+    uint64_t fee = 42;
+    assert(transaction_fee_compute(&header, NULL, 0, &info, &fee_is_set, &fee) == 0);
+    assert(!fee_is_set);
+    assert(fee == 42);
+}
+
+// V1: a fee overflow is refused.
+void test_transaction_fee_compute_v1_overflow_refused() {
+    MessageHeader header = {.version = MessageVersion1,
+                            .pubkeys_header = {.num_required_signatures = 1},
+                            .config = {.has_priority_fee = true,
+                                       .priority_fee_lamports = UINT64_MAX}};
+    ComputeBudgetFeeInfo info = {0};
+    bool fee_is_set = false;
+    uint64_t fee = 0;
+    assert(transaction_fee_compute(&header, NULL, 0, &info, &fee_is_set, &fee) == -1);
+}
+
+// V1: each signature that a precompile instruction verifies is charged like a message signature.
+void test_transaction_fee_compute_v1_precompile_signatures() {
+    Pubkey pubkeys[] = {
+        {{BYTES32_BS58_2}},
+        {{PROGRAM_ID_ED25519}},
+        {{PROGRAM_ID_SECP256K1}},
+        {{PROGRAM_ID_SECP256R1}},
+    };
+    // program index, accounts count, data length (u16 LE)
+    const uint8_t instruction_headers[] = {1, 0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 0, 0, 1, 0};
+    const uint8_t instructions_section[] = {2, 1, 3, 9};
+    MessageHeader header = {.version = MessageVersion1,
+                            .pubkeys_header = {1, 0, 3, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .instructions_length = 4,
+                            .config = {.has_priority_fee = true, .priority_fee_lamports = 1000},
+                            .instruction_headers = instruction_headers};
+    ComputeBudgetFeeInfo info = {0};
+    bool fee_is_set = false;
+    uint64_t fee = 0;
+    assert(transaction_fee_compute(&header,
+                                   instructions_section,
+                                   sizeof(instructions_section),
+                                   &info,
+                                   &fee_is_set,
+                                   &fee) == 0);
+    assert(fee_is_set);
+    assert(fee == 5000 * (1 + 2 + 1 + 3) + 1000);
+}
+
+// V1: a precompile instruction without data verifies no signature.
+void test_transaction_fee_compute_v1_precompile_without_data() {
+    Pubkey pubkeys[] = {
+        {{BYTES32_BS58_2}},
+        {{PROGRAM_ID_ED25519}},
+    };
+    const uint8_t instruction_headers[] = {1, 0, 0, 0};
+    MessageHeader header = {.version = MessageVersion1,
+                            .pubkeys_header = {1, 0, 1, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .instructions_length = 1,
+                            .config = {.has_priority_fee = true, .priority_fee_lamports = 1000},
+                            .instruction_headers = instruction_headers};
+    ComputeBudgetFeeInfo info = {0};
+    bool fee_is_set = false;
+    uint64_t fee = 0;
+    assert(transaction_fee_compute(&header, NULL, 0, &info, &fee_is_set, &fee) == 0);
+    assert(fee_is_set);
+    assert(fee == 5000 + 1000);
+}
+
+// V1: an instruction that does not fit in the instructions section is refused.
+void test_transaction_fee_compute_v1_truncated_instruction_refused() {
+    Pubkey pubkeys[] = {
+        {{BYTES32_BS58_2}},
+        {{PROGRAM_ID_ED25519}},
+    };
+    const uint8_t instruction_headers[] = {1, 0, 2, 0};
+    const uint8_t instructions_section[] = {2};
+    MessageHeader header = {.version = MessageVersion1,
+                            .pubkeys_header = {1, 0, 1, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .instructions_length = 1,
+                            .config = {.has_priority_fee = true, .priority_fee_lamports = 1000},
+                            .instruction_headers = instruction_headers};
+    ComputeBudgetFeeInfo info = {0};
+    bool fee_is_set = false;
+    uint64_t fee = 0;
+    assert(transaction_fee_compute(&header,
+                                   instructions_section,
+                                   sizeof(instructions_section),
+                                   &info,
+                                   &fee_is_set,
+                                   &fee) == -1);
+}
+
+// The V1 fee is exact, the legacy and v0 fee is an upper bound.
+void test_transaction_fee_title() {
+    MessageHeader legacy_header = {.version = MessageVersionLegacy};
+    MessageHeader v0_header = {.version = MessageVersion0};
+    MessageHeader v1_header = {.version = MessageVersion1};
+    assert(strcmp(transaction_fee_title(&legacy_header), "Max fees") == 0);
+    assert(strcmp(transaction_fee_title(&v0_header), "Max fees") == 0);
+    assert(strcmp(transaction_fee_title(&v1_header), "Fees") == 0);
 }
 
 int main() {
@@ -287,10 +407,16 @@ int main() {
     test_calculate_max_fee_no_overflow_unit_compute();
     test_calculate_max_fee_rounds_up();
     test_calculate_max_fee_zero_compute();
-    test_format_max_fee_price_and_limit();
-    test_format_max_fee_price_default_limit();
-    test_format_max_fee_base_only();
-    test_format_max_fee_overflow_refused();
+    test_transaction_fee_compute_legacy_price_and_limit();
+    test_transaction_fee_compute_legacy_no_compute_budget();
+    test_transaction_fee_compute_legacy_overflow_refused();
+    test_transaction_fee_compute_v1_priority_fee();
+    test_transaction_fee_compute_v1_ignores_compute_budget();
+    test_transaction_fee_compute_v1_overflow_refused();
+    test_transaction_fee_compute_v1_precompile_signatures();
+    test_transaction_fee_compute_v1_precompile_without_data();
+    test_transaction_fee_compute_v1_truncated_instruction_refused();
+    test_transaction_fee_title();
 
     printf("passed\n");
     return 0;

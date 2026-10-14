@@ -20,6 +20,7 @@ from spl.token.constants import TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID
 from spl.token.instructions import transfer_checked, get_associated_token_address, create_associated_token_account
 from spl.token.models import TransferCheckedParams
 from solders.instruction import Instruction, AccountMeta
+from solders.system_program import transfer, TransferParams
 
 # A bit hacky but way less hassle than actually writing an actual address decoder
 SOLANA_ADDRESS_DECODER = {
@@ -44,6 +45,10 @@ COMPUTE_BUDGET_PROGRAM_ID = Pubkey.from_string(PROGRAM_ID_COMPUTE_BUDGET)
 TRANSFER_FEE_EXTENSION = 26
 TRANSFER_CHECKED_WITH_FEE = 1
 TRANSFER_CHECKED = 12
+
+UNSUPPORTED_MESSAGE_VERSION_BYTE = 0x82
+# Three signer and readonly counts, then a one-byte account count
+LEGACY_MESSAGE_HEADER_LENGTH = 4
 
 # ExchangeTestRunner implementation for Solana
 class GenericSolanaTests(ExchangeTestRunner):
@@ -112,6 +117,66 @@ class TestsSolanaPriorityFees:
     @pytest.mark.parametrize('test_to_run', ALL_TESTS_EXCEPT_MEMO_AND_THORSWAP)
     def test_solana_priority_fees(self, backend, exchange_navigation_helper, test_to_run):
         SolanaPriorityFeesTests(backend, exchange_navigation_helper).run_test(test_to_run)
+
+class SolanaV1PriorityFeesTests(GenericSolanaTests):
+    def perform_final_tx(self, destination, send_amount, fees, memo):
+        # A V1 message gives its priority fee in lamports: the fee is 5000 per signature + priority fee
+        decoded_destination = Pubkey.from_bytes(SOLANA_ADDRESS_DECODER[destination])
+        transfer_instruction = transfer(TransferParams(from_pubkey=self.sender_public_key,
+                                                       to_pubkey=decoded_destination,
+                                                       lamports=send_amount))
+        sol = SolanaClient(self.backend)
+        message = sol.craft_v1_tx([transfer_instruction],
+                                  self.sender_public_key,
+                                  priority_fee=fees - FEE_LAMPORTS_PER_SIGNATURE)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+            pass
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message, signature)
+
+
+# Use a class to reuse the same Speculos instance
+class TestsSolanaV1PriorityFees:
+    @pytest.mark.parametrize('test_to_run', ['swap_valid_1', 'swap_wrong_fees'])
+    def test_solana_v1_priority_fees(self, backend, exchange_navigation_helper, test_to_run):
+        SolanaV1PriorityFeesTests(backend, exchange_navigation_helper).run_test(test_to_run)
+
+class SolanaInvalidMessageTests(GenericSolanaTests):
+    def _send_transfer_message(self, destination, send_amount, transform_message):
+        decoded_destination = SOLANA_ADDRESS_DECODER[destination]
+        instruction: SystemInstructionTransfer = SystemInstructionTransfer(SOL.OWNED_PUBLIC_KEY, decoded_destination, send_amount)
+        message: bytes = transform_message(MessageCustom([instruction]).serialize())
+        sol = SolanaClient(self.backend)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+            pass
+
+    def perform_final_tx_unsupported_version(self, destination, send_amount, fees, memo):
+        self._send_transfer_message(destination, send_amount, lambda message: bytes([UNSUPPORTED_MESSAGE_VERSION_BYTE]) + message)
+
+    def perform_final_tx_truncated_header(self, destination, send_amount, fees, memo):
+        # The header announces accounts that the message does not contain
+        self._send_transfer_message(destination, send_amount, lambda message: message[:LEGACY_MESSAGE_HEADER_LENGTH])
+
+
+class TestsSolanaInvalidMessage:
+    @pytest.mark.parametrize('fault_test_to_run', [
+        "perform_final_tx_unsupported_version",
+        "perform_final_tx_truncated_header",
+    ])
+    def test_solana_invalid_message_returns_to_exchange(self, backend, exchange_navigation_helper, fault_test_to_run):
+        test_class = SolanaInvalidMessageTests(backend, exchange_navigation_helper)
+        test_class.perform_final_tx = getattr(test_class, fault_test_to_run)
+        test_class.perform_valid_swap_from_custom(test_class.valid_destination_1,
+                                                  test_class.valid_send_amount_1,
+                                                  test_class.valid_fees_1,
+                                                  test_class.valid_destination_memo_1)
+        with pytest.raises(ExceptionRAPDU) as e:
+            test_class.perform_coin_specific_final_tx(test_class.valid_destination_1,
+                                                      test_class.valid_send_amount_1,
+                                                      test_class.valid_fees_1,
+                                                      test_class.valid_destination_memo_1)
+        assert e.value.status == test_class.signature_refusal_error_code
+        test_class.assert_exchange_is_started()
 
 class SPLTokenTests(GenericSolanaTests):
     currency_configuration = cal.SOL_USDC_CURRENCY_CONFIGURATION

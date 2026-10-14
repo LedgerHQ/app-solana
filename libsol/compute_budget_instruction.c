@@ -1,6 +1,5 @@
 #include "compute_budget_instruction.h"
 #include "sol/transaction_summary.h"
-#include "sol/printer.h"
 #include <limits.h>
 
 const Pubkey compute_budget_program_id = {{PROGRAM_ID_COMPUTE_BUDGET}};
@@ -92,28 +91,119 @@ int calculate_max_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_fee) {
     return 0;
 }
 
-int print_compute_budget_max_fee(uint64_t max_fee, const PrintConfig *print_config) {
-    UNUSED(print_config);
+const char *transaction_fee_title(const MessageHeader *header) {
+    const char *title;
+    // The V1 fee is read from the message, the legacy and v0 fee can use an estimated compute limit
+    if (header->version == MessageVersion1) {
+        PRINTF("transaction_fee_title: V1 fee is exact\n");
+        title = FEE_TITLE_EXACT;
+    } else {
+        PRINTF("transaction_fee_title: legacy or v0 fee is an upper bound\n");
+        title = FEE_TITLE_MAXIMUM;
+    }
+    return title;
+}
 
-    SummaryItem *item;
+void print_transaction_fee(uint64_t fee, const PrintConfig *print_config) {
+    PRINTF("print_transaction_fee: fee=%llu\n", fee);
+    SummaryItem *item = transaction_summary_general_item();
+    summary_item_set_amount(item, transaction_fee_title(&print_config->header), fee);
+}
 
-    item = transaction_summary_general_item();
-    summary_item_set_amount(item, "Max fees", max_fee);
+static bool program_is_precompile(const Pubkey *program_id) {
+    static const Pubkey precompile_program_ids[] = {
+        {{PROGRAM_ID_ED25519}},
+        {{PROGRAM_ID_SECP256K1}},
+        {{PROGRAM_ID_SECP256R1}},
+    };
+    bool is_precompile = false;
+    for (size_t i = 0; i < ARRAY_LEN(precompile_program_ids); i++) {
+        if (memcmp(program_id, &precompile_program_ids[i], PUBKEY_SIZE) == 0) {
+            PRINTF("program_is_precompile: precompile %u\n", i);
+            is_precompile = true;
+        }
+    }
+    return is_precompile;
+}
 
+// Counts the signatures that the precompile instructions of a V1 message verify
+static int v1_precompile_signatures_count(const MessageHeader *header,
+                                          const uint8_t *instructions_section,
+                                          size_t instructions_section_length,
+                                          uint64_t *count) {
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, header, instructions_section, instructions_section_length);
+    *count = 0;
+    for (size_t i = 0; i < header->instructions_length; i++) {
+        Instruction instruction;
+        if (instruction_iterator_next(&iterator, &instruction) != 0) {
+            PRINTF("v1_precompile_signatures_count: malformed instruction %u\n", i);
+            return -1;
+        }
+        if (instruction.program_id_index >= header->pubkeys_header.pubkeys_length) {
+            PRINTF("v1_precompile_signatures_count: program index %d out of range\n",
+                   instruction.program_id_index);
+            return -1;
+        }
+        // The runtime reads the signature count in the first data byte, an empty data counts 0
+        if (program_is_precompile(&header->pubkeys[instruction.program_id_index]) &&
+            (instruction.data_length > 0)) {
+            PRINTF("v1_precompile_signatures_count: instruction %u verifies %d signatures\n",
+                   i,
+                   instruction.data[0]);
+            *count += instruction.data[0];
+        }
+    }
+    PRINTF("v1_precompile_signatures_count: count=%llu\n", *count);
     return 0;
 }
 
-int format_compute_budget_max_fee(const ComputeBudgetFeeInfo *info, char *out, size_t out_size) {
-    uint64_t max_fee = 0;
-    if (calculate_max_fee(info, &max_fee) != 0) {
-        PRINTF("format_compute_budget_max_fee: fee calculation failed\n");
+static int v1_transaction_fee(const MessageHeader *header,
+                              const uint8_t *instructions_section,
+                              size_t instructions_section_length,
+                              uint64_t *fee) {
+    uint64_t precompile_signatures_count;
+    BAIL_IF(v1_precompile_signatures_count(header,
+                                           instructions_section,
+                                           instructions_section_length,
+                                           &precompile_signatures_count));
+    uint64_t base_fee =
+        (uint64_t) FEE_LAMPORTS_PER_SIGNATURE *
+        (header->pubkeys_header.num_required_signatures + precompile_signatures_count);
+    PRINTF("v1_transaction_fee: base_fee=%llu priority_fee=%llu\n",
+           base_fee,
+           header->config.priority_fee_lamports);
+    if (header->config.priority_fee_lamports > UINT64_MAX - base_fee) {
+        PRINTF("v1_transaction_fee: overflow, rejecting\n");
         return -1;
     }
-    if (print_amount(max_fee, out, out_size) != 0) {
-        PRINTF("format_compute_budget_max_fee: amount does not fit\n");
-        return -1;
+    *fee = base_fee + header->config.priority_fee_lamports;
+    PRINTF("v1_transaction_fee: fee=%llu\n", *fee);
+    return 0;
+}
+
+int transaction_fee_compute(const MessageHeader *header,
+                            const uint8_t *instructions_section,
+                            size_t instructions_section_length,
+                            const ComputeBudgetFeeInfo *compute_budget,
+                            bool *fee_is_set,
+                            uint64_t *fee) {
+    if (header->version == MessageVersion1) {
+        PRINTF("transaction_fee_compute: fee from the V1 message config\n");
+        *fee_is_set = header->config.has_priority_fee;
+        if (*fee_is_set) {
+            BAIL_IF(
+                v1_transaction_fee(header, instructions_section, instructions_section_length, fee));
+        }
+    } else {
+        PRINTF("transaction_fee_compute: fee from the ComputeBudget instructions\n");
+        *fee_is_set = (compute_budget->change_unit_limit != NULL) ||
+                      (compute_budget->change_unit_price != NULL);
+        if (*fee_is_set) {
+            BAIL_IF(calculate_max_fee(compute_budget, fee));
+        }
     }
-    PRINTF("format_compute_budget_max_fee: %s\n", out);
+    PRINTF("transaction_fee_compute: fee_is_set=%d\n", *fee_is_set);
     return 0;
 }
 

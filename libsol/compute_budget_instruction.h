@@ -59,8 +59,20 @@ int parse_compute_budget_instructions(const Instruction *instruction,
                                       ComputeBudgetInfo *info);
 
 int calculate_max_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_fee);
-int print_compute_budget_max_fee(uint64_t max_fee, const PrintConfig *print_config);
 
-// Compute the aggregate max fee and format it as a SOL amount string into out.
-// Returns 0 on success, -1 on fee overflow or when the amount does not fit out.
-int format_compute_budget_max_fee(const ComputeBudgetFeeInfo *info, char *out, size_t out_size);
+#define FEE_TITLE_MAXIMUM "Max fees"
+#define FEE_TITLE_EXACT   "Fees"
+
+const char *transaction_fee_title(const MessageHeader *header);
+
+void print_transaction_fee(uint64_t fee, const PrintConfig *print_config);
+
+// Computes the fee of the transaction in lamports. `instructions_section` is the part of the
+// message that follows the header. `fee_is_set` is false when the message sets no fee parameter,
+// and then `fee` is not written. Returns -1 on overflow or on a malformed instruction.
+int transaction_fee_compute(const MessageHeader *header,
+                            const uint8_t *instructions_section,
+                            size_t instructions_section_length,
+                            const ComputeBudgetFeeInfo *compute_budget,
+                            bool *fee_is_set,
+                            uint64_t *fee);

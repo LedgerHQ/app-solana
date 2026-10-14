@@ -306,7 +306,7 @@ void test_parse_instruction() {
     Parser parser = {message, sizeof(message)};
     Instruction instruction;
     assert(parse_instruction(&parser, &instruction) == 0);
-    MessageHeader header = {false, 0, {0, 0, 0, 35}, NULL, NULL, 1};
+    MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 35}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
     assert(instruction_validate(&instruction, &header) == 0);
     assert(parser_is_empty(&parser));
     assert(instruction.accounts[0] == 33);
@@ -392,7 +392,9 @@ void test_parse_message_header_too_many_readonly_unsigned() {
 void test_skip_alt_zero_tables() {
     uint8_t buf[] = {0};  // num_tables = 0
     Parser parser = {buf, sizeof(buf)};
-    assert(skip_address_table_lookups(&parser) == 0);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 0);
+    assert(table_count == 0);
     assert(parser_is_empty(&parser));
 }
 
@@ -411,7 +413,9 @@ void test_skip_alt_single_table() {
     buf[37] = 2;
     // Total: 1 + 32 + 1 + 2 + 1 + 1 = 38
     Parser parser = {buf, 38};
-    assert(skip_address_table_lookups(&parser) == 0);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 0);
+    assert(table_count == 1);
     assert(parser_is_empty(&parser));
 }
 
@@ -436,7 +440,9 @@ void test_skip_alt_two_tables() {
     };
     /* clang-format on */
     Parser parser = {buf, sizeof(buf)};
-    assert(skip_address_table_lookups(&parser) == 0);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 0);
+    assert(table_count == 2);
     assert(parser_is_empty(&parser));
 }
 
@@ -454,7 +460,8 @@ void test_skip_alt_with_trailing_data() {
     };
     /* clang-format on */
     Parser parser = {buf, sizeof(buf)};
-    assert(skip_address_table_lookups(&parser) == 0);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 0);
     assert(parser.buffer_length == 2);
     assert(parser.buffer[0] == 0xAB);
     assert(parser.buffer[1] == 0xCD);
@@ -463,7 +470,8 @@ void test_skip_alt_with_trailing_data() {
 // skip_address_table_lookups: empty buffer fails
 void test_skip_alt_empty_buffer() {
     Parser parser = {NULL, 0};
-    assert(skip_address_table_lookups(&parser) == 1);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 1);
 }
 
 // skip_address_table_lookups: truncated account key fails
@@ -471,7 +479,8 @@ void test_skip_alt_truncated_key() {
     uint8_t buf[10] = {0};
     buf[0] = 1;  // num_tables = 1, but only 9 bytes remain (need 32 for key)
     Parser parser = {buf, sizeof(buf)};
-    assert(skip_address_table_lookups(&parser) == 1);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 1);
 }
 
 // skip_address_table_lookups: writable count exceeds remaining buffer
@@ -481,7 +490,8 @@ void test_skip_alt_truncated_writable() {
     buf[0] = 1;   // num_tables = 1
     buf[33] = 5;  // writable_count = 5, only 0 bytes remain
     Parser parser = {buf, sizeof(buf)};
-    assert(skip_address_table_lookups(&parser) == 1);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 1);
 }
 
 // skip_address_table_lookups: readonly count exceeds remaining buffer
@@ -492,7 +502,8 @@ void test_skip_alt_truncated_readonly() {
     buf[33] = 0;  // writable_count = 0
     buf[34] = 3;  // readonly_count = 3, only 0 bytes remain
     Parser parser = {buf, sizeof(buf)};
-    assert(skip_address_table_lookups(&parser) == 1);
+    size_t table_count = 0;
+    assert(skip_address_table_lookups(&parser, &table_count) == 1);
 }
 
 // Build a versioned (v0) transaction with `num_static` static keys, zero
@@ -682,6 +693,304 @@ void test_pubkey_index_is_writable_alt_loaded() {
     assert(pubkey_index_is_writable(&header, alt_writable_count, 9) == false);
 }
 
+#define V1_FIXTURE_ADDRESSES       4
+#define V1_FIXTURE_INSTRUCTIONS    3
+#define V1_FIXTURE_PRIORITY_FEE    1000000
+#define V1_FIXTURE_CU_LIMIT        200000
+#define V1_FIXTURE_LOADED_DATA     65536
+#define V1_FIXTURE_HEAP_SIZE       65536
+#define V1_FIXTURE_BLOCKHASH_INDEX 8
+#define V1_FIXTURE_ADDRESSES_INDEX 42
+
+static size_t put_u32_le(uint8_t *buf, uint32_t value) {
+    for (size_t i = 0; i < 4; i++) {
+        buf[i] = (value >> (8 * i)) & 0xFF;
+    }
+    return 4;
+}
+
+// Build a V1 message: 2 signers (1 readonly), 4 addresses (1 readonly unsigned), the config
+// values that `config_mask` selects, and 3 instructions on program index 3:
+//   0: accounts [0, 1],    data [0xD0]
+//   1: accounts [],        data [0xD1, 0xD2, 0xD3]
+//   2: accounts [1, 0, 2], data []
+// `payloads_offset` gets the offset of the first instruction payload. Returns the total length.
+static size_t build_v1_message(uint8_t *buf, uint32_t config_mask, size_t *payloads_offset) {
+    size_t cursor = 0;
+    buf[cursor++] = 0x81;
+    buf[cursor++] = 2;  // num_required_signatures
+    buf[cursor++] = 1;  // num_readonly_signed
+    buf[cursor++] = 1;  // num_readonly_unsigned
+    cursor += put_u32_le(buf + cursor, config_mask);
+    memset(buf + cursor, 0xEE, BLOCKHASH_SIZE);
+    cursor += BLOCKHASH_SIZE;
+    buf[cursor++] = V1_FIXTURE_INSTRUCTIONS;
+    buf[cursor++] = V1_FIXTURE_ADDRESSES;
+    for (uint8_t k = 0; k < V1_FIXTURE_ADDRESSES; k++) {
+        memset(buf + cursor, 0x10 + k, PUBKEY_SIZE);
+        cursor += PUBKEY_SIZE;
+    }
+    if ((config_mask & 0x03) == 0x03) {
+        cursor += put_u32_le(buf + cursor, V1_FIXTURE_PRIORITY_FEE);
+        cursor += put_u32_le(buf + cursor, 0);
+    }
+    if (config_mask & 0x04) {
+        cursor += put_u32_le(buf + cursor, V1_FIXTURE_CU_LIMIT);
+    }
+    if (config_mask & 0x08) {
+        cursor += put_u32_le(buf + cursor, V1_FIXTURE_LOADED_DATA);
+    }
+    if (config_mask & 0x10) {
+        cursor += put_u32_le(buf + cursor, V1_FIXTURE_HEAP_SIZE);
+    }
+    const uint8_t instruction_headers[] = {3, 2, 1, 0, 3, 0, 3, 0, 3, 3, 0, 0};
+    memcpy(buf + cursor, instruction_headers, sizeof(instruction_headers));
+    cursor += sizeof(instruction_headers);
+    *payloads_offset = cursor;
+    const uint8_t payloads[] = {0, 1, 0xD0, 0xD1, 0xD2, 0xD3, 1, 0, 2};
+    memcpy(buf + cursor, payloads, sizeof(payloads));
+    cursor += sizeof(payloads);
+    return cursor;
+}
+
+// V1 header: every valid config mask parses, with the values it selects and the blockhash at its
+// fixed offset. A mask with one of the two priority fee bits is refused.
+void test_parse_v1_header_every_mask() {
+    for (uint32_t config_mask = 0; config_mask < 0x20; config_mask++) {
+        uint8_t buf[512];
+        size_t payloads_offset = 0;
+        size_t len = build_v1_message(buf, config_mask, &payloads_offset);
+        Parser parser = {buf, len};
+        MessageHeader header;
+        uint32_t priority_fee_bits = config_mask & 0x03;
+        if (priority_fee_bits == 0x01 || priority_fee_bits == 0x02) {
+            assert(parse_message_header(&parser, &header) != 0);
+            continue;
+        }
+        assert(parse_message_header(&parser, &header) == 0);
+        assert(header.version == MessageVersion1);
+        assert(header.pubkeys_header.num_required_signatures == 2);
+        assert(header.pubkeys_header.num_readonly_signed_accounts == 1);
+        assert(header.pubkeys_header.num_readonly_unsigned_accounts == 1);
+        assert(header.pubkeys_header.pubkeys_length == V1_FIXTURE_ADDRESSES);
+        assert(header.instructions_length == V1_FIXTURE_INSTRUCTIONS);
+        assert((const uint8_t *) header.blockhash == buf + V1_FIXTURE_BLOCKHASH_INDEX);
+        assert((const uint8_t *) header.pubkeys == buf + V1_FIXTURE_ADDRESSES_INDEX);
+        assert(header.instruction_headers == buf + payloads_offset - 4 * V1_FIXTURE_INSTRUCTIONS);
+        assert(parser.buffer == buf + payloads_offset);
+
+        assert(header.config.has_priority_fee == (priority_fee_bits == 0x03));
+        assert(header.config.has_compute_unit_limit == ((config_mask & 0x04) != 0));
+        assert(header.config.has_loaded_accounts_data_size_limit == ((config_mask & 0x08) != 0));
+        assert(header.config.has_heap_size == ((config_mask & 0x10) != 0));
+        if (header.config.has_priority_fee) {
+            assert(header.config.priority_fee_lamports == V1_FIXTURE_PRIORITY_FEE);
+        }
+        if (header.config.has_compute_unit_limit) {
+            assert(header.config.compute_unit_limit == V1_FIXTURE_CU_LIMIT);
+        }
+        if (header.config.has_loaded_accounts_data_size_limit) {
+            assert(header.config.loaded_accounts_data_size_limit == V1_FIXTURE_LOADED_DATA);
+        }
+        if (header.config.has_heap_size) {
+            assert(header.config.heap_size == V1_FIXTURE_HEAP_SIZE);
+        }
+    }
+}
+
+// V1 header: a config mask with an unknown bit is refused.
+void test_parse_v1_header_unknown_mask_bit() {
+    uint32_t unknown_masks[] = {0x20, 0x1F | 0x40, 0x80000000};
+    for (size_t i = 0; i < ARRAY_LEN(unknown_masks); i++) {
+        uint8_t buf[512];
+        size_t payloads_offset = 0;
+        size_t len = build_v1_message(buf, unknown_masks[i], &payloads_offset);
+        Parser parser = {buf, len};
+        MessageHeader header;
+        assert(parse_message_header(&parser, &header) != 0);
+    }
+}
+
+// V1 header: a message cut anywhere before its instruction payloads is refused.
+void test_parse_v1_header_truncated() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    build_v1_message(buf, 0x1F, &payloads_offset);
+    for (size_t len = 0; len < payloads_offset; len++) {
+        Parser parser = {buf, len};
+        MessageHeader header;
+        assert(parse_message_header(&parser, &header) != 0);
+    }
+}
+
+// V1 header: the signer counts are checked against the address count.
+void test_parse_v1_header_too_many_signatures() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    size_t len = build_v1_message(buf, 0, &payloads_offset);
+    buf[1] = V1_FIXTURE_ADDRESSES + 1;
+    Parser parser = {buf, len};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) != 0);
+}
+
+// Only legacy, v0 (0x80) and V1 (0x81) messages are supported.
+void test_message_version_support() {
+    uint8_t unsupported[] = {0x82, 0xFF};
+    for (size_t i = 0; i < ARRAY_LEN(unsupported); i++) {
+        uint8_t buf[MSG_HEADER_BUF_SIZE(3) + 1];
+        buf[0] = unsupported[i];
+        build_message_header_buf(buf + 1, 1, 0, 0, 3);
+        Parser parser = {buf, sizeof(buf)};
+        MessageHeader header;
+        assert(parse_message_header(&parser, &header) != 0);
+        assert(message_has_unsupported_version(buf, sizeof(buf)));
+    }
+    uint8_t supported[] = {0x01, 0x80, 0x81};
+    for (size_t i = 0; i < ARRAY_LEN(supported); i++) {
+        assert(!message_has_unsupported_version(&supported[i], 1));
+    }
+    assert(!message_has_unsupported_version(NULL, 0));
+}
+
+// The iterator reads V1 instructions from the headers and the payloads that follow them.
+void test_instruction_iterator_v1() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    size_t len = build_v1_message(buf, 0x1F, &payloads_offset);
+    Parser parser = {buf, len};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, &header, parser.buffer, parser.buffer_length);
+    Instruction instruction;
+
+    assert(instruction_iterator_next(&iterator, &instruction) == 0);
+    assert(instruction.program_id_index == 3);
+    assert(instruction.accounts_length == 2);
+    assert(instruction.accounts[0] == 0 && instruction.accounts[1] == 1);
+    assert(instruction.data_length == 1);
+    assert(instruction.data[0] == 0xD0);
+
+    assert(instruction_iterator_next(&iterator, &instruction) == 0);
+    assert(instruction.program_id_index == 3);
+    assert(instruction.accounts_length == 0);
+    assert(instruction.data_length == 3);
+    assert(instruction.data[0] == 0xD1 && instruction.data[2] == 0xD3);
+
+    assert(instruction_iterator_next(&iterator, &instruction) == 0);
+    assert(instruction.program_id_index == 3);
+    assert(instruction.accounts_length == 3);
+    assert(instruction.accounts[0] == 1 && instruction.accounts[2] == 2);
+    assert(instruction.data_length == 0);
+
+    assert(instruction_iterator_next(&iterator, &instruction) != 0);
+    size_t alt_table_count = SIZE_MAX;
+    assert(instruction_iterator_finish(&iterator, &alt_table_count) == 0);
+    assert(alt_table_count == 0);
+}
+
+// The iterator refuses a V1 message with bytes after the last payload.
+void test_instruction_iterator_v1_trailing_byte() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    size_t len = build_v1_message(buf, 0, &payloads_offset);
+    buf[len++] = 0;
+    Parser parser = {buf, len};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, &header, parser.buffer, parser.buffer_length);
+    Instruction instruction;
+    for (size_t i = 0; i < V1_FIXTURE_INSTRUCTIONS; i++) {
+        assert(instruction_iterator_next(&iterator, &instruction) == 0);
+    }
+    size_t alt_table_count;
+    assert(instruction_iterator_finish(&iterator, &alt_table_count) != 0);
+}
+
+// The iterator refuses a V1 payload shorter than its header announces.
+void test_instruction_iterator_v1_truncated_payload() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    size_t len = build_v1_message(buf, 0, &payloads_offset);
+    Parser parser = {buf, len - 1};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, &header, parser.buffer, parser.buffer_length);
+    Instruction instruction;
+    assert(instruction_iterator_next(&iterator, &instruction) == 0);
+    assert(instruction_iterator_next(&iterator, &instruction) == 0);
+    assert(instruction_iterator_next(&iterator, &instruction) != 0);
+}
+
+// The iterator refuses to finish before every instruction is read.
+void test_instruction_iterator_finish_before_last_instruction() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    size_t len = build_v1_message(buf, 0, &payloads_offset);
+    Parser parser = {buf, len};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, &header, parser.buffer, parser.buffer_length);
+    Instruction instruction;
+    assert(instruction_iterator_next(&iterator, &instruction) == 0);
+    size_t alt_table_count;
+    assert(instruction_iterator_finish(&iterator, &alt_table_count) != 0);
+}
+
+// The iterator reads the address lookup tables at the end of a v0 message.
+void test_instruction_iterator_v0_alt_tables() {
+    uint8_t buf[256];
+    size_t len = build_v0_tx_with_alt(buf, 3);
+    Parser parser = {buf, len};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+    assert(header.version == MessageVersion0);
+
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, &header, parser.buffer, parser.buffer_length);
+    size_t alt_table_count = 0;
+    assert(instruction_iterator_finish(&iterator, &alt_table_count) == 0);
+    assert(alt_table_count == 2);
+}
+
+// A V1 message loads no account through an ALT.
+void test_alt_v1_message_has_no_alt() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    size_t len = build_v1_message(buf, 0x1F, &payloads_offset);
+    size_t count = SIZE_MAX;
+    assert(message_alt_writable_count(buf, len, &count) == 0);
+    assert(count == 0);
+    const uint8_t *alt = NULL;
+    uint8_t entry = 0;
+    assert(resolve_alt_loaded_index(buf, len, V1_FIXTURE_ADDRESSES, &alt, &entry) != 0);
+}
+
+// V1 accounts follow the same signer and writable order as the other versions.
+void test_pubkey_index_is_writable_v1() {
+    uint8_t buf[512];
+    size_t payloads_offset = 0;
+    size_t len = build_v1_message(buf, 0, &payloads_offset);
+    Parser parser = {buf, len};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+
+    assert(pubkey_index_is_writable(&header, 0, 0) == true);
+    assert(pubkey_index_is_writable(&header, 0, 1) == false);
+    assert(pubkey_index_is_writable(&header, 0, 2) == true);
+    assert(pubkey_index_is_writable(&header, 0, 3) == false);
+    assert(pubkey_index_is_signer(&header, 1) == true);
+    assert(pubkey_index_is_signer(&header, 2) == false);
+}
+
 int main() {
     RUN_TEST(test_parse_u8);
     RUN_TEST(test_parse_u8_too_short);
@@ -726,6 +1035,18 @@ int main() {
     RUN_TEST(test_pubkey_index_is_writable_static);
     RUN_TEST(test_pubkey_index_is_writable_all_signers_writable);
     RUN_TEST(test_pubkey_index_is_writable_alt_loaded);
+    RUN_TEST(test_parse_v1_header_every_mask);
+    RUN_TEST(test_parse_v1_header_unknown_mask_bit);
+    RUN_TEST(test_parse_v1_header_truncated);
+    RUN_TEST(test_parse_v1_header_too_many_signatures);
+    RUN_TEST(test_message_version_support);
+    RUN_TEST(test_instruction_iterator_v1);
+    RUN_TEST(test_instruction_iterator_v1_trailing_byte);
+    RUN_TEST(test_instruction_iterator_v1_truncated_payload);
+    RUN_TEST(test_instruction_iterator_finish_before_last_instruction);
+    RUN_TEST(test_instruction_iterator_v0_alt_tables);
+    RUN_TEST(test_alt_v1_message_has_no_alt);
+    RUN_TEST(test_pubkey_index_is_writable_v1);
 
     printf("passed\n");
     return 0;

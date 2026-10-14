@@ -15,11 +15,11 @@ void test_instruction_program_id_compute_budget() {
     memcpy(&program_id, &compute_budget_program_id, PUBKEY_SIZE);
     Instruction instruction = {0, NULL, 0, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdComputeBudget);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdComputeBudget);
     }
 }
@@ -29,11 +29,11 @@ void test_instruction_program_id_spl_memo() {
     memcpy(&program_id, &spl_memo_program_id, PUBKEY_SIZE);
     Instruction instruction = {0, NULL, 0, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdSplMemo);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdSplMemo);
     }
 }
@@ -43,11 +43,11 @@ void test_instruction_program_id_system() {
     memcpy(&program_id, &system_program_id, PUBKEY_SIZE);
     Instruction instruction = {0, NULL, 0, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdSystem);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdSystem);
     }
 }
@@ -57,11 +57,11 @@ void test_instruction_program_id_stake() {
     memcpy(&program_id, &stake_program_id, PUBKEY_SIZE);
     Instruction instruction = {0, NULL, 0, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdStake);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdStake);
     }
 }
@@ -70,11 +70,11 @@ void test_instruction_program_id_unknown() {
     Pubkey program_id = {{BYTES32_BS58_2}};
     Instruction instruction = {0, NULL, 0, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdUnknown);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 1}, &program_id, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = &program_id, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_program_id(&instruction, &header) == ProgramIdUnknown);
     }
 }
@@ -83,11 +83,11 @@ void test_instruction_validate_ok() {
     uint8_t accounts[] = {1, 2, 3};
     Instruction instruction = {0, accounts, 3, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 0);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 0);
     }
 }
@@ -96,11 +96,11 @@ void test_instruction_validate_bad_program_id_index_fail() {
     uint8_t accounts[] = {1, 2, 3};
     Instruction instruction = {4, accounts, 3, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 1);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 1);
     }
 }
@@ -109,11 +109,11 @@ void test_instruction_validate_bad_first_account_index_fail() {
     uint8_t accounts[] = {4, 2, 3};
     Instruction instruction = {0, accounts, 3, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 1);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 1);
     }
 }
@@ -122,11 +122,11 @@ void test_instruction_validate_bad_last_account_index_fail() {
     uint8_t accounts[] = {1, 2, 4};
     Instruction instruction = {0, accounts, 3, NULL, 0};
     {
-        MessageHeader header = {false, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 1);
     }
     {
-        MessageHeader header = {true, 0, {0, 0, 0, 4}, NULL, NULL, 1};
+        MessageHeader header = {.version = MessageVersion0, .pubkeys_header = {0, 0, 0, 4}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1};
         assert(instruction_validate(&instruction, &header) == 1);
     }
 }
@@ -242,14 +242,7 @@ void test_instruction_accounts_iterator_next() {
         {{BYTES32_BS58_4}},
         {{BYTES32_BS58_5}},
     };
-    MessageHeader header = {
-        false,
-        0,
-        {0, 0, 0, ARRAY_LEN(header_pubkeys)},
-        header_pubkeys,
-        NULL,
-        1,
-    };
+    MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, ARRAY_LEN(header_pubkeys)}, .pubkeys = header_pubkeys, .blockhash = NULL, .instructions_length = 1};
     InstructionAccountsIterator it;
     instruction_accounts_iterator_init(&it, &header, &instruction);
     size_t expected_remaining = ARRAY_LEN(instruction_accounts);
@@ -286,14 +279,7 @@ void test_instruction_accounts_iterator_long_account_list() {
         {{BYTES32_BS58_4}},
         {{BYTES32_BS58_5}},
     };
-    MessageHeader header = {
-        false,
-        0,
-        {0, 0, 0, ARRAY_LEN(header_pubkeys)},
-        header_pubkeys,
-        NULL,
-        1,
-    };
+    MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, ARRAY_LEN(header_pubkeys)}, .pubkeys = header_pubkeys, .blockhash = NULL, .instructions_length = 1};
 
     size_t lengths[] = {255, 256, 260};
     for (size_t i = 0; i < ARRAY_LEN(lengths); i++) {

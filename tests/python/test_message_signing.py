@@ -4,6 +4,7 @@ from ragger.error import ExceptionRAPDU
 
 from solders.pubkey import Pubkey
 from solders.instruction import Instruction, AccountMeta
+from solders.system_program import transfer, TransferParams
 
 from application_client.solana import ErrorType
 from application_client.solana_cmd_builder import SystemInstructionTransfer, Message, verify_signature, PROGRAM_ID_SYSTEM
@@ -36,6 +37,33 @@ class TestMessageSigning:
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
 
+
+    def test_solana_v1_transfer_with_priority_fee(self, sol, scenario_navigator, root_pytest_dir):
+        from_pubkey = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        to_pubkey = Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR)
+        transfer_instruction = transfer(TransferParams(from_pubkey=from_pubkey, to_pubkey=to_pubkey, lamports=SOL.AMOUNT))
+        message: bytes = sol.craft_v1_tx([transfer_instruction],
+                                         from_pubkey,
+                                         priority_fee=1000000,
+                                         compute_unit_limit=450)
+        assert message[0] == 0x81
+
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+            scenario_navigator.review_approve(path=root_pytest_dir)
+
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message, signature)
+
+    def test_solana_unsupported_message_version(self, sol):
+        from_pubkey = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        to_pubkey = Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR)
+        transfer_instruction = transfer(TransferParams(from_pubkey=from_pubkey, to_pubkey=to_pubkey, lamports=SOL.AMOUNT))
+        message: bytes = bytes([0x82]) + sol.craft_tx([transfer_instruction], from_pubkey)
+
+        with pytest.raises(ExceptionRAPDU) as e:
+            with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+                pass
+        assert e.value.status == ErrorType.SOLANA_UNSUPPORTED_MESSAGE_VERSION
 
     def test_solana_simple_transfer_refused(self, sol, scenario_navigator, root_pytest_dir):
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
