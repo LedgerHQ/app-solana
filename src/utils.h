@@ -83,5 +83,3 @@ int copy_and_decode_pubkey(const buffer_t in_encoded_address,
 bool is_expired(uint8_t major, uint8_t minor, uint16_t patch);
 
 void debug_print_u64(const char *prefix, uint64_t u64);
-
-#define HAS_MASK(value, mask) (((value) & (mask)) == (mask))

@@ -13,7 +13,6 @@
 #include "compute_budget_instruction.h"
 #include <string.h>
 
-#include "handle_provide_instruction_descriptor.h"
 #include "app_mem_utils.h"
 
 static void debug_print_header(const MessageHeader *header) {
@@ -33,35 +32,22 @@ static void debug_print_header(const MessageHeader *header) {
 
 static int parse_validate_and_debug_instruction_accounts(Parser *parser,
                                                          Instruction *instruction,
-                                                         const MessageHeader *header,
-                                                         bool allow_alt) {
+                                                         const MessageHeader *header) {
     if (parse_instruction(parser, instruction) != 0) {
         PRINTF("Error in parse_instruction\n");
         return -1;
     }
-    if (allow_alt) {
-        if (instruction_validate_allow_ALT(instruction, header) != 0) {
-            PRINTF("Error in instruction_validate_allow_ALT\n");
-            return -1;
-        }
-    } else {
-        if (instruction_validate(instruction, header) != 0) {
-            PRINTF("Error in instruction_validate\n");
-            return -1;
-        }
+    if (instruction_validate(instruction, header) != 0) {
+        PRINTF("Error in instruction_validate\n");
+        return -1;
     }
     // accounts_length is a compact-u16 and can exceed 255, a uint8_t index would wrap
     for (size_t i = 0; i < instruction->accounts_length; ++i) {
-        if (instruction->accounts[i] >= header->pubkeys_header.pubkeys_length) {
-            // ALT-loaded account: not present in the wire format, cannot be resolved on device
-            PRINTF("accounts[%u] = pubkeys[%d] = <ALT loaded>\n", i, instruction->accounts[i]);
-        } else {
-            PRINTF("accounts[%u] = pubkeys[%d] = %.*H\n",
-                   i,
-                   instruction->accounts[i],
-                   PUBKEY_SIZE,
-                   header->pubkeys[instruction->accounts[i]].data);
-        }
+        PRINTF("accounts[%u] = pubkeys[%d] = %.*H\n",
+               i,
+               instruction->accounts[i],
+               PUBKEY_SIZE,
+               header->pubkeys[instruction->accounts[i]].data);
     }
     return 0;
 }
@@ -97,8 +83,7 @@ static int process_message_body_inner(const uint8_t *message_body,
     for (size_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
         Instruction instruction;
         // Refuse ALT-loaded accounts because the screen must show each account pubkey
-        if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header, false) !=
-            0) {
+        if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header) != 0) {
             PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n",
                    (int) ins_idx);
             return -1;
@@ -265,71 +250,4 @@ int process_message_body(const uint8_t *message_body,
         APP_MEM_FREE_AND_NULL((void **) &instruction_info);
     }
     return status;
-}
-
-int process_message_body_with_descriptor(const uint8_t *message_body,
-                                         size_t message_body_length,
-                                         const PrintConfig *print_config) {
-    const MessageHeader *header = &print_config->header;
-    debug_print_header(header);
-
-    // Clear before the first refusal path, the blind signing screen reads it back
-    G_generate_extension_warning = false;
-
-    if (message_body == NULL && message_body_length != 0) {
-        PRINTF("Error: NULL message body with length %u\n", message_body_length);
-        return -1;
-    }
-
-    BAIL_IF(header->instructions_length == 0);
-    BAIL_IF(!instruction_descriptor_received());
-
-    // We need to have recievied exactly 1 descriptor for each instruction
-    size_t received_descriptors = get_descriptor_count();
-    if (received_descriptors != header->instructions_length) {
-        PRINTF("Error: received %u descriptors but message has %u instructions\n",
-               received_descriptors,
-               header->instructions_length);
-        return -1;
-    }
-
-    // Iterate over all instructions of this message. ins_idx is size_t:
-    // instructions_length is a size_t (compact-u16) and a uint8_t would wrap.
-    Parser parser = {message_body, message_body_length};
-    for (size_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
-        Instruction instruction;
-        // Swap + descriptor path: ALT-loaded account indices are tolerated here, their integrity is
-        // sealed by the swap tx_hash check. Concrete account inspection is gated by
-        // get_account_from_ins() which returns NULL for an ALT index.
-        if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header, true) !=
-            0) {
-            PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n",
-                   (int) ins_idx);
-            return -1;
-        }
-        PRINTF("Checking instruction length %u data '%.*H'\n",
-               instruction.data_length,
-               instruction.data_length,
-               instruction.data);
-
-        if (validate_instruction_using_descriptor(header, &instruction) != 0) {
-            PRINTF("Error in validate_instruction_using_descriptor for ins %d\n", (int) ins_idx);
-            return -1;
-        }
-    }
-
-    if (header->versioned) {
-        if (skip_address_table_lookups(&parser) != 0) {
-            PRINTF("Error skip_address_table_lookups\n");
-            return -1;
-        }
-    }
-
-    // Ensure we've consumed the entire message body
-    if (!parser_is_empty(&parser)) {
-        PRINTF("Error !parser_is_empty\n");
-        return -1;
-    }
-
-    return 0;
 }

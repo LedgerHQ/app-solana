@@ -87,9 +87,6 @@ JUP_PACKED_DERIVATION_PATH = SOL_PACKED_DERIVATION_PATH
 SOL_USDC_CONF = create_currency_config("USDC", "Solana", ("USDC", 6))
 SOL_USDC_PACKED_DERIVATION_PATH = SOL_PACKED_DERIVATION_PATH
 
-GORK_CONF = create_currency_config("GORK", "Solana", ("GORK", 6))
-GORK_PACKED_DERIVATION_PATH = SOL_PACKED_DERIVATION_PATH
-
 # Wrapped SOL is a token that shares the ticker of the native coin
 SOL_WSOL_CONF = create_currency_config("SOL", "Solana", ("SOL", 9))
 SOL_WSOL_PACKED_DERIVATION_PATH = SOL_PACKED_DERIVATION_PATH

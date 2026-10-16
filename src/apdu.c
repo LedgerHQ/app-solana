@@ -44,7 +44,6 @@ static int parse_apdu_header(const uint8_t *apdu_message,
         case InsStartGenericClearSigningSession:
         case InsPromptUiDisplay:
         case InsFinalizeGenericClearSigning:
-        case InsTrustedInfoProvideInstructionDescriptor:
         case InsTrustedInfoGetChallenge:
         case InsTrustedInfoProvideInfo:
         case InsTrustedInfoProvideDynamicDescriptor:
@@ -130,7 +129,6 @@ static bool instruction_with_derivation_path_in_first_apdu(uint8_t instruction) 
     // All but these ones
     return (instruction != InsTrustedInfoProvideInfo &&
             instruction != InsTrustedInfoProvideDynamicDescriptor &&
-            instruction != InsTrustedInfoProvideInstructionDescriptor &&
             instruction != InsPromptUiDisplay &&
             instruction != InsFinalizeGenericClearSigning &&
             instruction != InsProvideInstructionSubstructure &&

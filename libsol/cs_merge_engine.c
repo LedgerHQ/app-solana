@@ -1052,13 +1052,19 @@ static bool reset_is_applicable(const merge_scratch_t *scratch,
         // The instruction may silently succeed on an account that already holds tokens, so
         // the account has to hold none when it runs. The streaming contract requires an
         // attested state for every such reset.
-        applicable = reset_domain_starts_empty(scratch, walked_instructions, declarer_index, resolved);
+        applicable = reset_domain_starts_empty(scratch,
+                                               walked_instructions,
+                                               declarer_index,
+                                               resolved);
         PRINTF("reset_is_applicable: pre-balance-zero reset applies=%d\n", applicable);
     } else if (reset->require_native_pre_balance_zero) {
         // The native-domain counterpart, and the figure must be attested rather than merely
         // absent: an address pre-funded with SOL carries no token state at all, and that is
         // the case this check exists to catch.
-        applicable = reset_domain_starts_empty(scratch, walked_instructions, declarer_index, resolved);
+        applicable = reset_domain_starts_empty(scratch,
+                                               walked_instructions,
+                                               declarer_index,
+                                               resolved);
         PRINTF("reset_is_applicable: native-pre-balance-zero reset applies=%d\n", applicable);
     } else {
         // Without either flag the instruction cannot silently succeed on an existing
@@ -1088,6 +1094,8 @@ static void judge_instruction_resets(cs_instruction_result_t *walked_instruction
 static void record_instruction_resets(const cs_instruction_result_t *item,
                                       size_t instruction_index,
                                       merge_scratch_t *scratch) {
+    UNUSED(instruction_index);
+    PRINTF("record_instruction_resets: instruction %d\n", (int) instruction_index);
     // Every reset account was written, so all are forgotten before any is set: two resets on
     // one account in two domains must both survive.
     for (size_t r = 0; r < item->resolved_reset_count; r++) {

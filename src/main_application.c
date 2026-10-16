@@ -20,7 +20,6 @@
 #include "handle_sign_message.h"
 #include "handle_sign_offchain_message.h"
 #include "handle_sign_message_preview.h"
-#include "handle_provide_instruction_descriptor.h"
 #include "handle_get_challenge.h"
 #include "handle_provide_trusted_info.h"
 #include "handle_provide_dynamic_descriptor.h"
@@ -136,7 +135,8 @@ static int handle_apdu(int rx) {
             if (G_called_from_swap) {
                 PRINTF("Preview mode not supported in swap context\n");
                 // Temp workaround of DMK sending a MessagePreview signature in swap mode
-                // TODO: remove the workaround (keeping the descriptors in memory) when DMK stops
+                // TODO: remove the workaround (keeping the signing session data in memory) when
+                // DMK stops
                 // return reply_sw(ApduReplySdkNotSupported);
                 apdu_free_message(&G_command);
                 return io_send_sw(ApduReplySdkNotSupported);
@@ -154,9 +154,6 @@ static int handle_apdu(int rx) {
 
         case InsSignOffchainMessage:
             return handle_sign_offchain_message();
-
-        case InsTrustedInfoProvideInstructionDescriptor:
-            return handle_provide_instruction_descriptor();
 
         case InsTrustedInfoGetChallenge:
             return handle_get_challenge();

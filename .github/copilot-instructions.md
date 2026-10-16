@@ -71,7 +71,7 @@ The full ragger test suite takes a really long time, apply the following recomme
 3. `src/handle_*.c` handlers process payload
 4. Multi-APDU uses `P2_EXTEND` flag
 
-**Instructions:** `0x04` config, `0x05` pubkey, `0x06` sign, `0x07` offchain, `0x08` preview, `0x09` delayed sign, `0x16-0x22` trusted name
+**Instructions:** `0x04` config, `0x05` pubkey, `0x06` sign, `0x07` offchain, `0x08` preview, `0x09` delayed sign, `0x20-0x22` trusted name
 
 ### Pure Solana code (libsol)
 The Libsol is independent of the SDK features (PKI, NBGL, etc) and contains code purely related to the Solana blockchain. (except `libsol/mock/` for tests).
@@ -121,7 +121,7 @@ Preview (INS 0x08) stores SHA-512 fingerprint of message with zeroed blockhash, 
 ## Generic Clear Signing
 
 Generic clear signing is an ADDITION, not a replacement. InsSignMessage and its parser and metadata (libsol/message.c, process_message_body, trusted_info, etc) are a current, fully-supported, first-class sign flow — as first-class as generic clear signing, and serves a completely different purpose.
-There is absolutely NO LEGACY MECHANISM in the application and you are FORBIDDEN from describing anything as such. Including but not limited to: InsSignMessage, message.c, signing flows, trusted_info, dynamic_token_info, saved_descriptors.
+There is absolutely NO LEGACY MECHANISM in the application and you are FORBIDDEN from describing anything as such. Including but not limited to: InsSignMessage, message.c, signing flows, trusted_info, dynamic_token_info
 
 ## Clean architecture and contract
 

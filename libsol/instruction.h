@@ -35,11 +35,6 @@ typedef struct InstructionInfo {
 
 enum ProgramId instruction_program_id(const Instruction *instruction, const MessageHeader *header);
 int instruction_validate(const Instruction *instruction, const MessageHeader *header);
-// Variant for the swap + descriptor context. Tolerates instruction account indices that reference
-// Address Lookup Table (ALT) loaded accounts (index >= pubkeys_length); their integrity is sealed
-// by the swap tx_hash check, not by structural validation. The program_id_index must still resolve
-// in the statically listed keys.
-int instruction_validate_allow_ALT(const Instruction *instruction, const MessageHeader *header);
 
 typedef struct InstructionBrief {
     enum ProgramId program_id;
@@ -86,7 +81,3 @@ int instruction_accounts_iterator_next(InstructionAccountsIterator *it,
 int instruction_accounts_iterator_get_current_account_index(InstructionAccountsIterator *it);
 
 size_t instruction_accounts_iterator_remaining(const InstructionAccountsIterator *it);
-
-const uint8_t *get_account_from_ins(const Instruction *instruction,
-                                    const MessageHeader *header,
-                                    uint8_t account_index);

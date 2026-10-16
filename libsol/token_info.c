@@ -830,22 +830,3 @@ const char *get_hardcoded_token_symbol(const uint8_t *mint_address) {
            mint_address);
     return "???";
 }
-
-const uint8_t *get_hardcoded_token_mint_address(const char *ticker, bool *is_token_2022_kind) {
-    if (ticker == NULL || is_token_2022_kind == NULL) {
-        PRINTF("get_hardcoded_token_mint_address received NULL parameter\n");
-        return NULL;
-    }
-
-    // No Token-2022 token is hardcoded in the application, and none ever will be
-    *is_token_2022_kind = false;
-
-    for (size_t i = 0; i < ARRAY_LENGTH(TOKEN_REGISTRY); i++) {
-        if (strcmp(ticker, TOKEN_REGISTRY[i].symbol) == 0) {
-            return TOKEN_REGISTRY[i].mint_address.data;
-        }
-    }
-
-    PRINTF("get_hardcoded_token_mint_address could not find ticker: %s\n", ticker);
-    return NULL;
-}

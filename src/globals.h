@@ -24,10 +24,8 @@
 #define P2_MORE                    (0x01 << 1)
 #define P2_IS_ATA_OR_TOKEN_ACCOUNT (0x01 << 3)
 
-// Solana chain IDs as used by the swap backend (LiFi / Transaction Check)
+// Solana chain ID as used by Transaction Check
 #define SOLANA_CHAIN_ID_MAINNET 900
-#define SOLANA_CHAIN_ID_DEVNET  901
-#define SOLANA_CHAIN_ID_TESTNET 902
 
 // Off-chain message reception buffer size. v1 (sRFC 38) messages have no length prefix and no
 // format-imposed bound, so this is the size preallocated for a chunked off-chain message.
@@ -56,7 +54,6 @@ typedef enum InstructionCode {
     InsStartGenericClearSigningSession = 0x0A,
     InsPromptUiDisplay = 0x0B,
     InsFinalizeGenericClearSigning = 0x0C,
-    InsTrustedInfoProvideInstructionDescriptor = 0x16,
     InsTrustedInfoGetChallenge = 0x20,
     InsTrustedInfoProvideInfo = 0x21,
     InsTrustedInfoProvideDynamicDescriptor = 0x22,
