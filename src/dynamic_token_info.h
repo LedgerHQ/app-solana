@@ -37,6 +37,3 @@ const char *get_token_symbol_by_mint(const uint8_t *mint_address);
 
 // Returns the magnitude (decimals) for a given mint, or -1 if not found.
 int get_token_magnitude_by_mint(const uint8_t *mint_address);
-
-const uint8_t *get_dynamic_token_mint_address(const char *symbol, bool *is_token_2022_kind);
-const uint8_t *get_token_mint_address(const char *symbol, bool *is_token_2022_kind);

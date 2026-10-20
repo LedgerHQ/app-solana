@@ -130,31 +130,3 @@ int get_token_magnitude_by_mint(const uint8_t *mint_address) {
     }
     return (int) found->magnitude;
 }
-
-const uint8_t *get_dynamic_token_mint_address(const char *symbol, bool *is_token_2022_kind) {
-    if (g_dynamic_token_info == NULL || symbol == NULL) {
-        PRINTF("get_dynamic_token_mint_address: pool empty or NULL symbol\n");
-        return NULL;
-    }
-    for (size_t i = 0; i < g_dynamic_token_info->count; i++) {
-        if (!g_dynamic_token_info->entries[i].received) {
-            continue;
-        }
-        if (strcmp(symbol, g_dynamic_token_info->entries[i].ticker) != 0) {
-            continue;
-        }
-        *is_token_2022_kind = g_dynamic_token_info->entries[i].is_token_2022_kind;
-        return g_dynamic_token_info->entries[i].mint_address;
-    }
-    PRINTF("get_dynamic_token_mint_address: no match for symbol '%s'\n", symbol);
-    return NULL;
-}
-
-const uint8_t *get_token_mint_address(const char *symbol, bool *is_token_2022_kind) {
-    const uint8_t *mint_address = get_dynamic_token_mint_address(symbol, is_token_2022_kind);
-    if (mint_address == NULL) {
-        PRINTF("get_token_mint_address: no dynamic match, fallback on hardcoded data\n");
-        mint_address = get_hardcoded_token_mint_address(symbol, is_token_2022_kind);
-    }
-    return mint_address;
-}

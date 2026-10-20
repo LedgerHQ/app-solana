@@ -1,8 +1,6 @@
 #include "utils.h"
 #include "handle_swap_sign_transaction.h"
-#include "swap_common.h"
 #include "swap_error_code_helpers.h"
-#include "handle_provide_instruction_descriptor.h"
 
 #include "sol/parser.h"
 #include "sol/printer.h"
@@ -14,7 +12,6 @@
 #include "ed25519_helpers.h"
 
 #include "handle_sign_message.h"
-#include "handle_provide_instruction_descriptor.h"
 #include "ui_api.h"
 #include "io.h"
 #include "reply.h"
@@ -165,10 +162,10 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
 
     if (g_trusted_info == NULL || !g_trusted_info->received) {
         // This case should never happen because this is already checked at TX parsing
-        PRINTF("Descriptor info is required for a SPL transfer\n");
+        PRINTF("Trusted info is required for a SPL transfer\n");
         send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                SWAP_EC_ERROR_GENERIC,
-                               SWAP_EC_APP_DESCRIPTOR_INFO_MISSING);
+                               SWAP_EC_APP_TRUSTED_INFO_MISSING);
     }
     if (!validate_associated_token_address(g_trusted_info->owner_address,
                                            g_trusted_info->mint_address,
@@ -410,18 +407,11 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
 
 static bool check_swap_validity(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
                                 size_t num_summary_steps) {
-    // Check if we're in error mode due to invalid swap protocol
-    swap_mode_t swap_mode = get_swap_mode();
-    if (swap_mode == SWAP_MODE_ERROR) {
-        PRINTF("Swap mode error - invalid or unknown swap protocol\n");
+    if (!is_swap_extra_id_supported()) {
+        PRINTF("Invalid or unknown swap protocol\n");
         send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                SWAP_EC_ERROR_CROSSCHAIN_WRONG_MODE,
                                SWAP_EC_APP_INVALID_SWAP_PROTOCOL);
-    } else if (swap_mode == SWAP_MODE_CROSSCHAIN) {
-        PRINTF("Error, this function is for standard swap checking\n");
-        send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
-                               SWAP_EC_ERROR_WRONG_METHOD,
-                               SWAP_EC_APP_CROSSCHAIN_IN_STANDARD_CHECK);
     }
 
     if (is_token_transaction()) {
@@ -452,7 +442,7 @@ static bool check_swap_validity(const SummaryItemKind_t kinds[MAX_TRANSACTION_SU
 }
 
 // Safe wrapper around signing
-void __attribute__((noreturn)) swap_finalize(void) {
+static void __attribute__((noreturn)) swap_finalize(void) {
     if (G_swap_response_ready) {
         // Safety against trying to make the app sign multiple TX
         // This code should never be triggered as the app is supposed to exit after
@@ -567,110 +557,66 @@ int handle_sign_message_parse_message(void) {
     // Set the transaction summary
     transaction_summary_reset();
 
-    if (instruction_descriptor_received()) {
-        PRINTF("Using descriptors to validate transaction\n");
-        if (!G_called_from_swap) {
-            // Parser should have refused at parsing handler step but let's double check
-            PRINTF("instruction_descriptor_received outside of swap context\n");
-            reset_saved_descriptors();
-            return reply_sw(ApduReplySdkNotSupported);
+    if (process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0) {
+        // Clear signing UI OR Swap bypass
+        int ret = handle_sign_message_ui();
+        if (ret != 0) {
+            return reply_sw(ret);
         }
-
-        if (G_command.is_preview_mode) {
-            PRINTF("Preview mode not supported with instruction descriptors\n");
-            reset_saved_descriptors();
-            return reply_sw(ApduReplySdkNotSupported);
-        }
-
-        PRINTF("Using instruction descriptor\n");
-        if (process_message_body_with_descriptor(parser.buffer,
-                                                 parser.buffer_length,
-                                                 &print_config) != 0) {
-            PRINTF("Error in process_message_body_with_descriptor\n");
+        // If handle_sign_message_ui returned 0, it means it has started the UI and will send
+        // the response async later, we just return here.
+        return 0;
+    } else {
+        // Message not processed, throw if blind signing is not enabled or in swap context
+        if (G_called_from_swap) {
+            PRINTF("Refuse to process blind transaction in swap context\n");
             send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
-                                   SWAP_EC_ERROR_GENERIC,
-                                   SWAP_EC_APP_DESCRIPTOR_PROCESSING_FAILED);
+                                   SWAP_EC_ERROR_WRONG_METHOD,
+                                   SWAP_EC_APP_BLIND_SIGNING_REFUSED);
             // Unreachable
+        } else if (N_storage.settings.allow_blind_sign != BlindSignEnabled) {
+            PRINTF("Blind signing is not enabled\n");
+            // Prompt the BS error + suggest settings change. We delegate this to UI module
+            start_blind_sign_error_ui();
+            return reply_sw(ApduReplySdkNotSupported);
         } else {
-            // Successfully processed the message with descriptor (LiFi swap)
-            // Verify the transaction hash matches what Exchange stored
-            uint8_t computed_tx_hash[CX_SHA256_SIZE];
+            // Blind sign allowed. Prepare UI items content.
+            // A refused message may have left items behind, start from a clean state
+            transaction_summary_reset();
+            transaction_summary_set_blind_signing(true);
+
+            // Re-add the extension warning the reset above cleared
+            if (message_print_extension_warning() != 0) {
+                PRINTF("Failed to re-add the extension warning\n");
+                return reply_sw(ApduReplySolanaSummaryFinalizeFailed);
+            }
+
+            SummaryItem *item = transaction_summary_primary_item();
+            summary_item_set_string(item, "Unrecognized", "format");
+
             cx_hash_sha256(G_command.message,
                            G_command.message_length,
-                           computed_tx_hash,
-                           CX_SHA256_SIZE);
-            if (!check_swap_tx_hash(computed_tx_hash)) {
-                PRINTF("Transaction hash mismatch\n");
-                send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
-                                       SWAP_EC_ERROR_CROSSCHAIN_WRONG_METHOD,
-                                       SWAP_EC_APP_TX_HASH_MISMATCH);
-                // Unreachable
+                           (uint8_t *) &G_command.message_hash,
+                           HASH_LENGTH);
+
+            item = transaction_summary_general_item();
+            summary_item_set_hash(item, "Message Hash", &G_command.message_hash);
+
+            // Add fee payer to summary if needed
+            const Pubkey *fee_payer = &header->pubkeys[0];
+            if (print_config_show_authority(&print_config, fee_payer)) {
+                PRINTF("Adding fee payer to displayable info\n");
+                transaction_summary_set_fee_payer_pubkey(fee_payer);
             }
-            swap_finalize();
-            // Unreachable
-        }
-    } else {
-        if (process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0) {
-            // Clear signing UI OR Swap bypass
+
+            // Call the blind sign UI we prepared above
             int ret = handle_sign_message_ui();
             if (ret != 0) {
                 return reply_sw(ret);
             }
-            // If handle_sign_message_ui returned 0, it means it has started the UI and will send
-            // the response async later, we just return here.
+            // If handle_sign_message_ui returned 0, it means it has started the UI and will
+            // send the response async later, we just return here.
             return 0;
-        } else {
-            // Message not processed, throw if blind signing is not enabled or in swap context
-            if (G_called_from_swap) {
-                PRINTF("Refuse to process blind transaction in swap context\n");
-                send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
-                                       SWAP_EC_ERROR_WRONG_METHOD,
-                                       SWAP_EC_APP_BLIND_SIGNING_REFUSED);
-                // Unreachable
-            } else if (N_storage.settings.allow_blind_sign != BlindSignEnabled) {
-                PRINTF("Blind signing is not enabled\n");
-                // Prompt the BS error + suggest settings change. We delegate this to UI module
-                start_blind_sign_error_ui();
-                return reply_sw(ApduReplySdkNotSupported);
-            } else {
-                // Blind sign allowed. Prepare UI items content.
-                // A refused message may have left items behind, start from a clean state
-                transaction_summary_reset();
-                transaction_summary_set_blind_signing(true);
-
-                // Re-add the extension warning the reset above cleared
-                if (message_print_extension_warning() != 0) {
-                    PRINTF("Failed to re-add the extension warning\n");
-                    return reply_sw(ApduReplySolanaSummaryFinalizeFailed);
-                }
-
-                SummaryItem *item = transaction_summary_primary_item();
-                summary_item_set_string(item, "Unrecognized", "format");
-
-                cx_hash_sha256(G_command.message,
-                               G_command.message_length,
-                               (uint8_t *) &G_command.message_hash,
-                               HASH_LENGTH);
-
-                item = transaction_summary_general_item();
-                summary_item_set_hash(item, "Message Hash", &G_command.message_hash);
-
-                // Add fee payer to summary if needed
-                const Pubkey *fee_payer = &header->pubkeys[0];
-                if (print_config_show_authority(&print_config, fee_payer)) {
-                    PRINTF("Adding fee payer to displayable info\n");
-                    transaction_summary_set_fee_payer_pubkey(fee_payer);
-                }
-
-                // Call the blind sign UI we prepared above
-                int ret = handle_sign_message_ui();
-                if (ret != 0) {
-                    return reply_sw(ret);
-                }
-                // If handle_sign_message_ui returned 0, it means it has started the UI and will
-                // send the response async later, we just return here.
-                return 0;
-            }
         }
     }
 }

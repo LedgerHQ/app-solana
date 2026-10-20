@@ -2941,6 +2941,219 @@ static void test_close_to_the_device_signer_still_hides(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// The attested zero describes the account before the transaction. A deposit earlier in the
+// transaction makes it stale, so the idempotent create's reset establishes no balance.
+static void test_pre_balance_zero_reset_after_a_deposit_establishes_nothing(void) {
+    printf("  test_pre_balance_zero_reset_after_a_deposit_establishes_nothing\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0, 0) == 0);
+
+    test_item_t deposit;
+    test_item_t create;
+    test_item_t close;
+    item_init(&deposit);
+    item_add_port(&deposit, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&deposit, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_value_kind(&deposit, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&deposit, 0, MINT_X);
+    item_set_port_value_kind(&deposit, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&deposit, 1, MINT_X);
+    item_add_writable(&deposit, ACCT_JUNCTION);
+    build_create_then_close(&create, &close, ACCT_DEST);
+    item_set_last_reset_token_domain(&create, MINT_X);
+    item_set_last_reset_requires_zero_pre_balance(&create);
+    item_set_port_value_kind(&close, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&close, 0, MINT_X);
+    item_set_port_value_kind(&close, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&close, 1, MINT_X);
+
+    cs_instruction_result_t items[3] = {deposit.result, create.result, close.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(items[2].resolved_ports[0].is_symbolic == true);
+    assert(survivors[2] == true);
+
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The native-domain twin: a lamport deposit before the create makes the attested zero excess
+// stale.
+static void test_native_pre_balance_zero_reset_after_a_deposit_establishes_nothing(void) {
+    printf("  test_native_pre_balance_zero_reset_after_a_deposit_establishes_nothing\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0, 0) == 0);
+
+    test_item_t deposit;
+    test_item_t create;
+    test_item_t close;
+    item_init(&deposit);
+    item_add_port(&deposit, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&deposit, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_add_writable(&deposit, ACCT_JUNCTION);
+    build_create_then_close(&create, &close, ACCT_DEST);
+    item_set_last_reset_requires_zero_native_pre_balance(&create);
+
+    cs_instruction_result_t items[3] = {deposit.result, create.result, close.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(items[2].resolved_ports[0].is_symbolic == true);
+    assert(survivors[2] == true);
+
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A second idempotent create of the same account finds the zero the first one established,
+// so its own reset still holds.
+static void test_repeated_idempotent_create_keeps_a_known_zero(void) {
+    printf("  test_repeated_idempotent_create_keeps_a_known_zero\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, MINT_X, ACCT_SOURCE, 0, 0) == 0);
+
+    test_item_t first_create;
+    test_item_t create;
+    test_item_t close;
+    item_init(&first_create);
+    item_add_creation_port(&first_create, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION);
+    item_add_reset(&first_create, ACCT_JUNCTION, NULL);
+    item_set_last_reset_token_domain(&first_create, MINT_X);
+    item_set_last_reset_requires_zero_pre_balance(&first_create);
+    item_add_writable(&first_create, ACCT_JUNCTION);
+    build_create_then_close(&create, &close, ACCT_DEST);
+    item_set_last_reset_token_domain(&create, MINT_X);
+    item_set_last_reset_requires_zero_pre_balance(&create);
+    item_set_port_value_kind(&close, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&close, 0, MINT_X);
+    item_set_port_value_kind(&close, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&close, 1, MINT_X);
+
+    cs_instruction_result_t items[3] = {first_create.result, create.result, close.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(items[2].resolved_ports[0].is_symbolic == false);
+
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// An attestation naming no mint seeds no token balance, so only the absence of an earlier
+// deposit lets the idempotent create's reset hold.
+static void test_mintless_attestation_after_a_deposit_establishes_nothing(void) {
+    printf("  test_mintless_attestation_after_a_deposit_establishes_nothing\n");
+    mock_mem_reset();
+    cs_token_account_cache_reset();
+    assert(cs_token_account_cache_add(ACCT_JUNCTION, NULL, NULL, 0, 0) == 0);
+
+    test_item_t deposit;
+    test_item_t create;
+    test_item_t close;
+    item_init(&deposit);
+    item_add_port(&deposit, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&deposit, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, AMT_100);
+    item_set_port_value_kind(&deposit, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&deposit, 0, MINT_X);
+    item_set_port_value_kind(&deposit, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&deposit, 1, MINT_X);
+    item_add_writable(&deposit, ACCT_JUNCTION);
+    build_create_then_close(&create, &close, ACCT_DEST);
+    item_set_last_reset_token_domain(&create, MINT_X);
+    item_set_last_reset_requires_zero_pre_balance(&create);
+    item_set_port_value_kind(&close, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&close, 0, MINT_X);
+    item_set_port_value_kind(&close, 1, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&close, 1, MINT_X);
+
+    cs_instruction_result_t items[3] = {deposit.result, create.result, close.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(items[2].resolved_ports[0].is_symbolic == true);
+
+    cs_token_account_cache_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// One instruction resetting two domains of the account it writes establishes both.
+static void test_both_resets_of_one_instruction_hold(void) {
+    printf("  test_both_resets_of_one_instruction_hold\n");
+    mock_mem_reset();
+
+    test_item_t declaration;
+    test_item_t drain;
+    item_init(&declaration);
+    item_init(&drain);
+    item_add_reset(&declaration, ACCT_JUNCTION, AMT_100);
+    item_add_reset(&declaration, ACCT_JUNCTION, AMT_50);
+    item_set_last_reset_token_domain(&declaration, MINT_X);
+    item_add_writable(&declaration, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST);
+    item_set_port_value_kind(&drain, 0, CS_VALUE_KIND_SPL_TOKEN);
+    item_set_port_mint(&drain, 0, MINT_X);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_set_identity(&drain, PROGRAM_OTHER, DRAIN_DATA, sizeof(DRAIN_DATA));
+
+    cs_instruction_result_t items[2] = {declaration.result, drain.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(items[1].resolved_ports[0].is_symbolic == false);
+    assert(items[1].resolved_ports[2].is_symbolic == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A reset whose corroboration fails still comes from an instruction that ran on the account,
+// so the balance an earlier reset established ends there.
+static void test_inapplicable_reset_drops_a_known_balance(void) {
+    printf("  test_inapplicable_reset_drops_a_known_balance\n");
+    mock_mem_reset();
+
+    test_item_t first_reset;
+    test_item_t failed_reset;
+    test_item_t drain;
+    item_init(&first_reset);
+    item_init(&failed_reset);
+    item_init(&drain);
+    item_add_reset(&first_reset, ACCT_JUNCTION, AMT_100);
+    item_add_reset(&failed_reset, ACCT_JUNCTION, NULL);
+    item_set_last_reset_requires_zero_native_pre_balance(&failed_reset);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[3] = {first_reset.result, failed_reset.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(items[2].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A reset the device cannot place in a domain still comes from an instruction that ran on the
+// account, so the balance an earlier reset established ends there.
+static void test_reset_without_domain_drops_a_known_balance(void) {
+    printf("  test_reset_without_domain_drops_a_known_balance\n");
+    mock_mem_reset();
+
+    test_item_t first_reset;
+    test_item_t unplaced_reset;
+    test_item_t drain;
+    item_init(&first_reset);
+    item_init(&unplaced_reset);
+    item_init(&drain);
+    item_add_reset(&first_reset, ACCT_JUNCTION, AMT_0);
+    item_add_reset(&unplaced_reset, ACCT_JUNCTION, NULL);
+    item_set_last_reset_token_domain(&unplaced_reset, NULL);
+    item_add_balance_port(&drain, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION);
+    item_add_port(&drain, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+
+    cs_instruction_result_t items[3] = {first_reset.result, unplaced_reset.result, drain.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(items[2].resolved_ports[0].is_symbolic == true);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // An output port filling an account cannot be predicted from a reset: what lands
 // there is decided by the instruction, not by the balance before it.
 static void test_output_balance_port_stays_symbolic(void) {
@@ -5026,6 +5239,13 @@ int main(void) {
     test_creation_marker_does_not_survive_a_symbolic_junction();
     test_close_to_a_third_party_keeps_its_screen();
     test_close_to_the_device_signer_still_hides();
+    test_repeated_idempotent_create_keeps_a_known_zero();
+    test_mintless_attestation_after_a_deposit_establishes_nothing();
+    test_both_resets_of_one_instruction_hold();
+    test_inapplicable_reset_drops_a_known_balance();
+    test_reset_without_domain_drops_a_known_balance();
+    test_pre_balance_zero_reset_after_a_deposit_establishes_nothing();
+    test_native_pre_balance_zero_reset_after_a_deposit_establishes_nothing();
     test_output_balance_port_stays_symbolic();
 
     test_active_when_mint_predicate_match();

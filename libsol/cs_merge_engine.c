@@ -853,36 +853,57 @@ static bool attested_state_declares_empty_native_balance(const cs_token_account_
     return true;
 }
 
-// Whether a reset's preconditions hold, and so whether the engine may believe the
-// balance it declares.
-static bool reset_is_applicable(const cs_account_reset_t *reset,
-                                const cs_resolved_reset_t *resolved) {
-    if (resolved->account == NULL) {
-        PRINTF("reset_is_applicable: unresolved reset account\n");
-        return false;
+// Whether an instruction could have put value into an account. Answers conservatively:
+// only a definite no counts as no deposit.
+static bool instruction_may_deposit(const cs_instruction_result_t *item, const uint8_t *account) {
+    // The ports and the raw writable list are two independent signals. A port account is
+    // normally writable too, so the zero-amount exemption below matters only when the writable
+    // list does not contain the account.
+    for (size_t p = 0; p < item->resolved_port_count; p++) {
+        if (item->template->ports[p].direction != CS_PORT_DIRECTION_OUTPUT ||
+            !cs_port_is_active(&item->resolved_ports[p]) ||
+            item->resolved_ports[p].account == NULL) {
+            continue;
+        }
+        if (memcmp(item->resolved_ports[p].account, account, PUBKEY_SIZE) == 0 &&
+            !port_moves_no_value(&item->resolved_ports[p])) {
+            PRINTF("instruction_may_deposit: an output port feeds the account\n");
+            return true;
+        }
     }
-    bool applicable = false;
-    if (reset->require_pre_balance_zero) {
-        // The instruction may silently succeed on an account that already holds tokens, so
-        // the attested token balance has to say it held none. The streaming contract
-        // requires an attested state for every such reset.
-        applicable = attested_state_declares_empty_token_balance(
-            cs_token_account_cache_find(resolved->account));
-        PRINTF("reset_is_applicable: pre-balance-zero reset applies=%d\n", applicable);
-    } else if (reset->require_native_pre_balance_zero) {
-        // The native-domain counterpart, and the figure must be attested rather than merely
-        // absent: an address pre-funded with SOL carries no token state at all, and that is
-        // the case this check exists to catch.
-        applicable = attested_state_declares_empty_native_balance(
-            cs_token_account_cache_find(resolved->account));
-        PRINTF("reset_is_applicable: native-pre-balance-zero reset applies=%d\n", applicable);
-    } else {
-        // Without either flag the instruction cannot silently succeed on an existing
-        // account, so its reset needs nothing corroborated.
-        PRINTF("reset_is_applicable: reset corroborates nothing, it applies\n");
-        applicable = true;
+    // An unresolved writable account could be this one, and nothing here can prove
+    // otherwise.
+    if (!item->writable_complete) {
+        PRINTF("instruction_may_deposit: writable list incomplete, cannot rule it out\n");
+        return true;
     }
-    return applicable;
+    // The raw list catches what no descriptor declared, whether a misdeclared overlay or
+    // a legitimate write to an account the descriptor had no reason to mention.
+    for (size_t w = 0; w < item->writable_account_count; w++) {
+        if (memcmp(item->writable_accounts[w], account, PUBKEY_SIZE) == 0) {
+            PRINTF("instruction_may_deposit: the account is writable here\n");
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool deposit_precedes_instruction(const cs_instruction_result_t *walked_instructions,
+                                         size_t instruction_index,
+                                         const uint8_t *account) {
+    PRINTF("deposit_precedes_instruction: scanning %d earlier instructions\n",
+           (int) instruction_index);
+    bool deposited = false;
+    for (size_t i = 0; i < instruction_index && !deposited; i++) {
+        if (instruction_may_deposit(&walked_instructions[i], account)) {
+            PRINTF("deposit_precedes_instruction: instruction %d may deposit\n", (int) i);
+            deposited = true;
+        }
+    }
+    if (!deposited) {
+        PRINTF("deposit_precedes_instruction: no earlier deposit\n");
+    }
+    return deposited;
 }
 
 static void reset_established_balance(const cs_resolved_reset_t *resolved,
@@ -917,9 +938,7 @@ static const known_balance_t *known_balance_find(const merge_scratch_t *scratch,
     return NULL;
 }
 
-// Forget everything an account holds, called when an instruction writes it. A write is seen
-// only as an account appearing in a raw writable list, which names no domain, so it ends
-// what was known about every domain of that account.
+// Forget what the device knows about every domain of an account.
 static void known_balance_forget(merge_scratch_t *scratch, const uint8_t *account) {
     size_t b = 0;
     while (b < scratch->known_balance_count) {
@@ -959,6 +978,176 @@ static void known_balance_set(merge_scratch_t *scratch,
     scratch->known_balances[scratch->known_balance_count].amount_size = amount_size;
     scratch->known_balances[scratch->known_balance_count].amount_leaf_kind = amount_leaf_kind;
     scratch->known_balance_count++;
+}
+
+static bool known_balance_is_zero(const known_balance_t *known) {
+    uint64_t balance = 0;
+    if (decode_le_amount(known->amount_le, known->amount_size, known->amount_leaf_kind, &balance) !=
+        0) {
+        PRINTF("known_balance_is_zero: balance undecodable\n");
+        return false;
+    }
+    PRINTF("known_balance_is_zero: zero=%d\n", balance == 0);
+    return balance == 0;
+}
+
+// Whether an attested state naming no mint still says the account holds no token where the
+// declarer runs.
+static bool mintless_attestation_holds(const cs_instruction_result_t *walked_instructions,
+                                       size_t declarer_index,
+                                       const value_domain_t *domain) {
+    const cs_token_account_t *state = cs_token_account_cache_find(domain->account);
+    bool holds = false;
+    if (domain->value_kind != CS_VALUE_KIND_SPL_TOKEN) {
+        PRINTF("mintless_attestation_holds: not a token domain\n");
+    } else if (state == NULL || state->has_mint) {
+        PRINTF("mintless_attestation_holds: no mintless attested state\n");
+    } else if (!attested_state_declares_empty_token_balance(state)) {
+        PRINTF("mintless_attestation_holds: attested token balance is not zero\n");
+    } else {
+        // Such a state seeds no known balance, so a write before the declarer is found by
+        // scanning the earlier instructions instead.
+        holds = !deposit_precedes_instruction(walked_instructions, declarer_index, domain->account);
+        PRINTF("mintless_attestation_holds: holds=%d\n", holds);
+    }
+    return holds;
+}
+
+// Whether the domain of a reset holds nothing just before its declarer runs.
+static bool reset_domain_starts_empty(const merge_scratch_t *scratch,
+                                      const cs_instruction_result_t *walked_instructions,
+                                      size_t declarer_index,
+                                      const cs_resolved_reset_t *resolved) {
+    bool empty = false;
+    value_domain_t domain;
+    if (!reset_domain(resolved, &domain)) {
+        PRINTF("reset_domain_starts_empty: reset has no domain\n");
+    } else {
+        // The table starts from the attested zero, loses it at each write, and gets it back
+        // from each applied reset, so it gives the balance at this point of the transaction.
+        const known_balance_t *known = known_balance_find(scratch, &domain);
+        if (known != NULL) {
+            empty = known_balance_is_zero(known);
+        } else {
+            empty = mintless_attestation_holds(walked_instructions, declarer_index, &domain);
+        }
+    }
+    PRINTF("reset_domain_starts_empty: empty=%d\n", empty);
+    return empty;
+}
+
+// Whether a reset's preconditions hold, and so whether the engine may believe the
+// balance it declares. Reads the known balances before the declarer's own writes.
+static bool reset_is_applicable(const merge_scratch_t *scratch,
+                                const cs_instruction_result_t *walked_instructions,
+                                size_t declarer_index,
+                                const cs_account_reset_t *reset,
+                                const cs_resolved_reset_t *resolved) {
+    if (resolved->account == NULL) {
+        PRINTF("reset_is_applicable: unresolved reset account\n");
+        return false;
+    }
+    bool applicable = false;
+    if (reset->require_pre_balance_zero) {
+        // The instruction may silently succeed on an account that already holds tokens, so
+        // the account has to hold none when it runs. The streaming contract requires an
+        // attested state for every such reset.
+        applicable = reset_domain_starts_empty(scratch,
+                                               walked_instructions,
+                                               declarer_index,
+                                               resolved);
+        PRINTF("reset_is_applicable: pre-balance-zero reset applies=%d\n", applicable);
+    } else if (reset->require_native_pre_balance_zero) {
+        // The native-domain counterpart, and the figure must be attested rather than merely
+        // absent: an address pre-funded with SOL carries no token state at all, and that is
+        // the case this check exists to catch.
+        applicable = reset_domain_starts_empty(scratch,
+                                               walked_instructions,
+                                               declarer_index,
+                                               resolved);
+        PRINTF("reset_is_applicable: native-pre-balance-zero reset applies=%d\n", applicable);
+    } else {
+        // Without either flag the instruction cannot silently succeed on an existing
+        // account, so its reset needs nothing corroborated.
+        PRINTF("reset_is_applicable: reset corroborates nothing, it applies\n");
+        applicable = true;
+    }
+    return applicable;
+}
+
+// Decide, before an instruction's writes, which of its resets hold.
+static void judge_instruction_resets(cs_instruction_result_t *walked_instructions,
+                                     size_t instruction_index,
+                                     const merge_scratch_t *scratch) {
+    PRINTF("judge_instruction_resets: instruction %d\n", (int) instruction_index);
+    for (size_t r = 0; r < walked_instructions[instruction_index].resolved_reset_count; r++) {
+        walked_instructions[instruction_index].resolved_resets[r].applicable = reset_is_applicable(
+            scratch,
+            walked_instructions,
+            instruction_index,
+            &walked_instructions[instruction_index].template->account_resets[r],
+            &walked_instructions[instruction_index].resolved_resets[r]);
+    }
+}
+
+// Record what one instruction's resets establish, after its writes.
+static void record_instruction_resets(const cs_instruction_result_t *item,
+                                      size_t instruction_index,
+                                      merge_scratch_t *scratch) {
+    UNUSED(instruction_index);
+    PRINTF("record_instruction_resets: instruction %d\n", (int) instruction_index);
+    // Every reset account was written, so all are forgotten before any is set: two resets on
+    // one account in two domains must both survive.
+    for (size_t r = 0; r < item->resolved_reset_count; r++) {
+        if (item->resolved_resets[r].account != NULL) {
+            known_balance_forget(scratch, item->resolved_resets[r].account);
+        }
+    }
+
+    for (size_t r = 0; r < item->resolved_reset_count; r++) {
+        value_domain_t domain;
+        if (item->resolved_resets[r].account == NULL) {
+            // An account the device cannot name is one it can neither record nor forget.
+            PRINTF("record_instruction_resets: instruction %d reset %d account unresolved\n",
+                   (int) instruction_index,
+                   (int) r);
+        } else if (item->template->account_resets[r].has_scope) {
+            // A scoped reset gives what one program records in its own accounting, not the
+            // account balance, so no leg reads it. It is skipped here and not at the use: a
+            // leg that reads a figure is not symbolic, so the guard never examines the scope.
+            PRINTF("record_instruction_resets: instruction %d reset %d is scoped\n",
+                   (int) instruction_index,
+                   (int) r);
+        } else if (!item->resolved_resets[r].applicable) {
+            PRINTF("record_instruction_resets: instruction %d reset %d not applicable\n",
+                   (int) instruction_index,
+                   (int) r);
+        } else if (item->resolved_resets[r].value_unread) {
+            // The one input the device failed to obtain must not be replaced by the
+            // implicit zero, which is the strongest claim the substructure can make.
+            PRINTF("record_instruction_resets: instruction %d reset %d value went unread\n",
+                   (int) instruction_index,
+                   (int) r);
+        } else if (!reset_domain(&item->resolved_resets[r], &domain)) {
+            // A reset the device cannot place establishes nothing: there is no domain for a
+            // leg to read it from.
+            PRINTF("record_instruction_resets: instruction %d reset %d has no domain\n",
+                   (int) instruction_index,
+                   (int) r);
+        } else {
+            const uint8_t *amount_le;
+            size_t amount_size;
+            uint8_t amount_leaf_kind;
+            reset_established_balance(&item->resolved_resets[r],
+                                      &amount_le,
+                                      &amount_size,
+                                      &amount_leaf_kind);
+            PRINTF("record_instruction_resets: instruction %d reset %d establishes a balance\n",
+                   (int) instruction_index,
+                   (int) r);
+            known_balance_set(scratch, &domain, amount_le, amount_size, amount_leaf_kind);
+        }
+    }
 }
 
 // Writes to `out` the domains that the state attests empty and returns their count.
@@ -1091,60 +1280,17 @@ static void resolve_balance_amounts(cs_instruction_result_t *walked_instructions
             walked_instructions[i].resolved_ports[p].is_symbolic = true;
         }
 
+        // A reset's preconditions describe the account as the instruction finds it, before
+        // its own writes change what is known.
+        judge_instruction_resets(walked_instructions, i, scratch);
+
         // Every leg of this instruction has now read what it needed, so what it writes can
         // stop being known.
         forget_written_balances(&walked_instructions[i], scratch);
 
         // The instruction's own resets land last, so a create-then-reset step leaves the
         // balance known even though its write just cleared it.
-        for (size_t r = 0; r < walked_instructions[i].resolved_reset_count; r++) {
-            if (walked_instructions[i].resolved_resets[r].account == NULL) {
-                // An account the device cannot name is one it can neither record nor forget.
-                PRINTF("resolve_balance_amounts: instruction %d reset %d account unresolved\n",
-                       (int) i,
-                       (int) r);
-            } else if (walked_instructions[i].template->account_resets[r].has_scope) {
-                // A scoped reset gives what one program records in its own accounting, not the
-                // account balance, so no leg reads it. It is skipped here and not at the use: a
-                // leg that reads a figure is not symbolic, so the guard never examines the scope.
-                // The instruction still wrote the account, so the known balance ends.
-                PRINTF("resolve_balance_amounts: instruction %d reset %d is scoped\n",
-                       (int) i,
-                       (int) r);
-                known_balance_forget(scratch, walked_instructions[i].resolved_resets[r].account);
-            } else if (!reset_is_applicable(&walked_instructions[i].template->account_resets[r],
-                                            &walked_instructions[i].resolved_resets[r])) {
-                PRINTF("resolve_balance_amounts: instruction %d reset %d not applicable\n",
-                       (int) i,
-                       (int) r);
-            } else if (walked_instructions[i].resolved_resets[r].value_unread) {
-                // The one input the device failed to obtain must not be replaced by the
-                // implicit zero, which is the strongest claim the substructure can make.
-                // The instruction still ran and wrote the account, so what was known ends.
-                PRINTF("resolve_balance_amounts: instruction %d reset %d value went unread\n",
-                       (int) i,
-                       (int) r);
-                known_balance_forget(scratch, walked_instructions[i].resolved_resets[r].account);
-            } else {
-                value_domain_t domain;
-                if (!reset_domain(&walked_instructions[i].resolved_resets[r], &domain)) {
-                    // A reset the device cannot place establishes nothing: there is no
-                    // domain for a leg to read it from.
-                    PRINTF("resolve_balance_amounts: instruction %d reset %d has no domain\n",
-                           (int) i,
-                           (int) r);
-                } else {
-                    const uint8_t *amount_le;
-                    size_t amount_size;
-                    uint8_t amount_leaf_kind;
-                    reset_established_balance(&walked_instructions[i].resolved_resets[r],
-                                              &amount_le,
-                                              &amount_size,
-                                              &amount_leaf_kind);
-                    known_balance_set(scratch, &domain, amount_le, amount_size, amount_leaf_kind);
-                }
-            }
-        }
+        record_instruction_resets(&walked_instructions[i], i, scratch);
     }
 }
 
@@ -1222,8 +1368,7 @@ static void build_safe_accounts(const cs_instruction_result_t *walked_instructio
     // own: the guard accepts a junction when any single one of them covers it.
     for (size_t i = 0; i < count; i++) {
         for (size_t r = 0; r < walked_instructions[i].resolved_reset_count; r++) {
-            if (!reset_is_applicable(&walked_instructions[i].template->account_resets[r],
-                                     &walked_instructions[i].resolved_resets[r])) {
+            if (!walked_instructions[i].resolved_resets[r].applicable) {
                 PRINTF("build_safe_accounts: instruction %d reset %d vouches for nothing\n",
                        (int) i,
                        (int) r);
@@ -1447,41 +1592,6 @@ static bool declares_admitting_reset(const merge_scratch_t *scratch,
                                      junction_index)) {
             PRINTF("declares_admitting_reset: instruction %d is the reset declarer\n",
                    (int) instruction_index);
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether an instruction could have put value into an account. Answers conservatively:
-// only a definite no lets a collapse through.
-static bool instruction_may_deposit(const cs_instruction_result_t *item, const uint8_t *account) {
-    // The ports and the raw writable list are two independent signals. A port account is
-    // normally writable too, so the zero-amount exemption below matters only when the writable
-    // list does not contain the account.
-    for (size_t p = 0; p < item->resolved_port_count; p++) {
-        if (item->template->ports[p].direction != CS_PORT_DIRECTION_OUTPUT ||
-            !cs_port_is_active(&item->resolved_ports[p]) ||
-            item->resolved_ports[p].account == NULL) {
-            continue;
-        }
-        if (memcmp(item->resolved_ports[p].account, account, PUBKEY_SIZE) == 0 &&
-            !port_moves_no_value(&item->resolved_ports[p])) {
-            PRINTF("instruction_may_deposit: an output port feeds the account\n");
-            return true;
-        }
-    }
-    // An unresolved writable account could be this one, and nothing here can prove
-    // otherwise.
-    if (!item->writable_complete) {
-        PRINTF("instruction_may_deposit: writable list incomplete, cannot rule it out\n");
-        return true;
-    }
-    // The raw list catches what no descriptor declared, whether a misdeclared overlay or
-    // a legitimate write to an account the descriptor had no reason to mention.
-    for (size_t w = 0; w < item->writable_account_count; w++) {
-        if (memcmp(item->writable_accounts[w], account, PUBKEY_SIZE) == 0) {
-            PRINTF("instruction_may_deposit: the account is writable here\n");
             return true;
         }
     }

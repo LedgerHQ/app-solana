@@ -54,18 +54,6 @@ int instruction_validate(const Instruction *instruction, const MessageHeader *he
     return 0;
 }
 
-int instruction_validate_allow_ALT(const Instruction *instruction, const MessageHeader *header) {
-    // Swap + descriptor context only.
-    // The program_id must always resolve in the statically listed keys: it is dereferenced to
-    // match the descriptor's program_id, and a program loaded from an ALT could not be matched.
-    BAIL_IF(instruction->program_id_index >= header->pubkeys_header.pubkeys_length);
-    // Account indices MAY reference ALT-loaded accounts (index >= pubkeys_length), which are not
-    // in the wire format and cannot be resolved on the device. The swap tx_hash check guarantees
-    // their integrity, not a structural check here. A descriptor that inspects an account goes
-    // through get_account_from_ins(), which returns NULL for them.
-    return 0;
-}
-
 bool instruction_info_matches_brief(const InstructionInfo *info, const InstructionBrief *brief) {
     if (brief->program_id == info->kind) {
         switch (brief->program_id) {
@@ -138,32 +126,4 @@ size_t instruction_accounts_iterator_remaining(const InstructionAccountsIterator
         return it->instruction_accounts_length - it->current_instruction_account;
     }
     return 0;
-}
-
-// Instructions do not store the accounts they use, they only store the index of the accounts in
-// the header account array. This function resolves the indirection
-const uint8_t *get_account_from_ins(const Instruction *instruction,
-                                    const MessageHeader *header,
-                                    uint8_t account_index) {
-    if (account_index >= instruction->accounts_length) {
-        PRINTF("Error account_index %d while instruction accounts_length %u\n",
-               account_index,
-               instruction->accounts_length);
-        return NULL;
-    }
-    // Resolved pubkey index must be in the statically listed keys, reject ALTs.
-    uint8_t pubkey_index = instruction->accounts[account_index];
-    if (pubkey_index >= header->pubkeys_header.pubkeys_length) {
-        PRINTF("Error account_index %d resolves to pubkey %d outside static keys (length %d)\n",
-               account_index,
-               pubkey_index,
-               header->pubkeys_header.pubkeys_length);
-        return NULL;
-    }
-    PRINTF("account_index %d = pubkey %d = %.*H\n",
-           account_index,
-           pubkey_index,
-           PUBKEY_SIZE,
-           header->pubkeys[pubkey_index].data);
-    return header->pubkeys[pubkey_index].data;
 }

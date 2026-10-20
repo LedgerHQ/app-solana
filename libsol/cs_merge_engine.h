@@ -98,6 +98,8 @@ typedef struct cs_resolved_reset_s {
     // The substructure carried a RESET_VALUE and the device could not read it. Such a reset
     // establishes nothing, which is not the implicit zero of one that carries no value.
     bool value_unread;
+    // Written by the merge engine: whether the reset's preconditions hold where it runs.
+    bool applicable;
 } cs_resolved_reset_t;
 
 // Per-instruction walk result: the template that matched and the resolved

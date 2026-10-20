@@ -12,7 +12,6 @@ from .solana_keychain import Key, sign_data
 from .solana_signing_partners import (
     TRUSTED_NAME_PARTNER,
     DYNAMIC_TOKEN_PARTNER,
-    INSTRUCTION_DESCRIPTOR_PARTNER,
     GENERIC_CLEAR_SIGNING_PARTNER,
     TRANSACTION_CHECK_PARTNER,
 )
@@ -36,7 +35,6 @@ class INS(IntEnum):
     INS_START_GENERIC_CLEAR_SIGNING_SESSION = 0x0A
     INS_PROMPT_UI_DISPLAY = 0x0B
     INS_FINALIZE_GENERIC_CLEAR_SIGNING = 0x0C
-    INS_INSTRUCTION_DESCRIPTOR = 0x16
     INS_GET_CHALLENGE = 0x20
     INS_TRUSTED_INFO = 0x21
     INS_DYNAMIC_TOKEN = 0x22
@@ -70,7 +68,6 @@ class STRUCTURE_TYPE(IntEnum):
     TRUSTED_NAME = 0x03
     TRANSACTION_CHECK = 0x09
     DYNAMIC_TOKEN = 0x90
-    SOLANA_SWAP_TEMPLATE = 0x0a
 
 class ErrorType:
     NO_APP_RESPONSE = 0x6700
@@ -98,7 +95,6 @@ class ErrorType:
     SOLANA_INVALID_MESSAGE = 0x6a80
     SOLANA_INVALID_MESSAGE_HEADER = 0x6a81
     SOLANA_INVALID_MESSAGE_FORMAT = 0x6a82
-    INVALID_INSTRUCTION_DESCRIPTOR = 0x6b00
     INVALID_TRUSTED_INFO = 0x6c00
     INVALID_DYNAMIC_TOKEN = 0x6ca0
     INVALID_TRANSACTION_CHECK = 0x6cb0
@@ -179,29 +175,6 @@ class DynamicTokenTag(IntEnum):
     MAGNITUDE = 0x06
     TUID = 0x07
     SIGNATURE = 0x08
-
-# https://ledgerhq.atlassian.net/wiki/spaces/TA/pages/5764022544/ARCH+Solana+LiFi+swap+support
-
-AMOUNT_RULES_ENDIANESS_MASK = (1 << 0)
-AMOUNT_RULES_OFFSET_TYPE_MASK = (1 << 1)
-
-class InstructionDescriptorTag(IntEnum):
-    STRUCTURE_TYPE = 0x01
-    VERSION = 0x02
-    CHAIN_ID = 0x23
-    TEMPLATE_ID = 0x90
-    PROGRAM_ID = 0x91
-    DISCRIMINATOR = 0x92
-    AMOUNT_SIZE = 0x93
-    AMOUNT_OFFSET = 0x94
-    AMOUNT_RULES = 0x95
-    ASSET_ACCOUNT_INDEX = 0x96
-    ASSET_ATA_INDEX = 0x97
-    RECIPIENT_ACCOUNT_INDEX = 0x98
-    RECIPIENT_ATA_INDEX = 0x99
-    CAPPED_AMOUNT_BPS = 0x9a
-    CAPPED_AMOUNT_TOKEN_INDEX = 0x9b
-    DER_SIGNATURE = 0x15
 
 class TransactionCheckTag(IntEnum):
     STRUCTURE_TYPE = 0x01
@@ -343,57 +316,6 @@ class SolanaClient:
             rapdu = self._client.exchange(CLA, ins=ins, p1=p1, p2=p2, data=p)
 
         return rapdu
-
-    def provide_instruction_descriptor(self,
-                                       structure_type=STRUCTURE_TYPE.SOLANA_SWAP_TEMPLATE,
-                                       version=0x01,
-                                       chain_id=900,
-                                       template_id=0x01,
-                                       program_id=bytes.fromhex("00" * 32),
-                                       discriminator=b"",
-                                       amount_size = 0,
-                                       amount_offset = 0,
-                                       amount_rules_big_endian = False,
-                                       amount_rules_negative_offset = False,
-                                       asset_account_index = None,
-                                       asset_ata_index = None,
-                                       recipient_account_index = None,
-                                       recipient_ata_index = None,
-                                       capped_amount_bps = None,
-                                       capped_amount_token_index = None):
-        amount_rules = 0
-        if amount_rules_big_endian:
-            amount_rules |= AMOUNT_RULES_ENDIANESS_MASK
-        if amount_rules_negative_offset:
-            amount_rules |= AMOUNT_RULES_OFFSET_TYPE_MASK
-
-        payload = b""
-        payload += format_tlv(InstructionDescriptorTag.STRUCTURE_TYPE, structure_type)
-        payload += format_tlv(InstructionDescriptorTag.VERSION, version)
-        payload += format_tlv(InstructionDescriptorTag.CHAIN_ID, chain_id)
-        payload += format_tlv(InstructionDescriptorTag.TEMPLATE_ID, template_id)
-        payload += format_tlv(InstructionDescriptorTag.PROGRAM_ID, program_id)
-        payload += format_tlv(InstructionDescriptorTag.DISCRIMINATOR, discriminator)
-        payload += format_tlv(InstructionDescriptorTag.AMOUNT_SIZE, amount_size)
-        payload += format_tlv(InstructionDescriptorTag.AMOUNT_OFFSET, amount_offset)
-        payload += format_tlv(InstructionDescriptorTag.AMOUNT_RULES, amount_rules)
-        if asset_account_index is not None:
-            payload += format_tlv(InstructionDescriptorTag.ASSET_ACCOUNT_INDEX, asset_account_index)
-        if asset_ata_index is not None:
-            payload += format_tlv(InstructionDescriptorTag.ASSET_ATA_INDEX, asset_ata_index)
-        if recipient_account_index is not None:
-            payload += format_tlv(InstructionDescriptorTag.RECIPIENT_ACCOUNT_INDEX, recipient_account_index)
-        if recipient_ata_index is not None:
-            payload += format_tlv(InstructionDescriptorTag.RECIPIENT_ATA_INDEX, recipient_ata_index)
-        if capped_amount_bps is not None:
-            payload += format_tlv(InstructionDescriptorTag.CAPPED_AMOUNT_BPS, capped_amount_bps)
-        if capped_amount_token_index is not None:
-            payload += format_tlv(InstructionDescriptorTag.CAPPED_AMOUNT_TOKEN_INDEX, capped_amount_token_index)
-        payload += format_tlv(InstructionDescriptorTag.DER_SIGNATURE,
-                              INSTRUCTION_DESCRIPTOR_PARTNER.sign(payload))
-
-        self.send_pki_certificate(INSTRUCTION_DESCRIPTOR_PARTNER)
-        self._exchange_split(CLA, INS.INS_INSTRUCTION_DESCRIPTOR, P1_NON_CONFIRM, payload)
 
     def enroll_ata(self, mint_address, destination_ata, destination_address):
         challenge = self.get_challenge()
@@ -780,20 +702,3 @@ class SolanaClient:
         tx = Transaction.new_unsigned(message)
         print(tx)
         return tx.message_data()
-
-    def craft_v0_tx(self, instructions, sender_public_key, address_table_lookups, blockhash=Hash(bytes(32))):
-        """Build a v0 versioned message from instructions + address table lookups.
-
-        address_table_lookups is a list of tuples: (account_key_bytes_32, writable_indexes_bytes, readonly_indexes_bytes)
-        """
-        legacy_data = self.craft_tx(instructions, sender_public_key, blockhash)
-        # Convert to v0: prepend version prefix, append address_table_lookups section
-        version_prefix = bytes([0x80])
-        alt_section = len(address_table_lookups).to_bytes(1, 'little')
-        for (account_key, writable_indexes, readonly_indexes) in address_table_lookups:
-            alt_section += account_key
-            alt_section += len(writable_indexes).to_bytes(1, 'little')
-            alt_section += bytes(writable_indexes)
-            alt_section += len(readonly_indexes).to_bytes(1, 'little')
-            alt_section += bytes(readonly_indexes)
-        return version_prefix + legacy_data + alt_section
