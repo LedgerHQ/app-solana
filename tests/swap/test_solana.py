@@ -34,10 +34,10 @@ FEES_BYTES = lamports_to_bytes(FEES)
 FEES_2 = sol_to_lamports(0.005543)
 FEES_2_BYTES = lamports_to_bytes(FEES_2)
 
-# Mirror of FEE_LAMPORTS_PER_SIGNATURE in libsol/compute_budget_instruction.h
+# Network fee of one signature
 FEE_LAMPORTS_PER_SIGNATURE = 5000
 
-# unit_price is in micro lamports, so this budget costs COMPUTE_UNIT_PRICE lamports of fees
+# unit_price is in micro lamports, so this budget costs COMPUTE_UNIT_PRICE lamports of priority fee
 COMPUTE_UNIT_LIMIT = 1_000_000
 COMPUTE_UNIT_PRICE = 1_000
 COMPUTE_BUDGET_PROGRAM_ID = Pubkey.from_string(PROGRAM_ID_COMPUTE_BUDGET)
@@ -96,11 +96,10 @@ class TestsSolana:
 class SolanaPriorityFeesTests(GenericSolanaTests):
     def perform_final_tx(self, destination, send_amount, fees, memo):
         decoded_destination = SOLANA_ADDRESS_DECODER[destination]
-        # max_fee = FEE_LAMPORTS_PER_SIGNATURE * signatures + ceil(unit_price * unit_limit / MICRO_LAMPORT_MULTIPLIER)
-        # Message header hardcodes num_required_signatures = 2, so base fee = 10000
-        # With unit_limit = MICRO_LAMPORT_MULTIPLIER, max_fee = 10000 + unit_price
+        # max_priority_fee = ceil(unit_price * unit_limit / MICRO_LAMPORT_MULTIPLIER)
+        # With unit_limit = MICRO_LAMPORT_MULTIPLIER, max_priority_fee = unit_price
         unit_limit = 1_000_000
-        unit_price = fees - 10000
+        unit_price = fees
         computeUnitLimit: ComputeBudgetInstructionSetComputeUnitLimit = ComputeBudgetInstructionSetComputeUnitLimit(unit_limit)
         computeUnitPrice: ComputeBudgetInstructionSetComputeUnitPrice = ComputeBudgetInstructionSetComputeUnitPrice(unit_price)
         instruction: SystemInstructionTransfer = SystemInstructionTransfer(SOL.OWNED_PUBLIC_KEY, decoded_destination, send_amount)
@@ -120,7 +119,7 @@ class TestsSolanaPriorityFees:
 
 class SolanaV1PriorityFeesTests(GenericSolanaTests):
     def perform_final_tx(self, destination, send_amount, fees, memo):
-        # A V1 message gives its priority fee in lamports: the fee is 5000 per signature + priority fee
+        # A V1 message gives its priority fee in lamports
         decoded_destination = Pubkey.from_bytes(SOLANA_ADDRESS_DECODER[destination])
         transfer_instruction = transfer(TransferParams(from_pubkey=self.sender_public_key,
                                                        to_pubkey=decoded_destination,
@@ -128,7 +127,7 @@ class SolanaV1PriorityFeesTests(GenericSolanaTests):
         sol = SolanaClient(self.backend)
         message = sol.craft_v1_tx([transfer_instruction],
                                   self.sender_public_key,
-                                  priority_fee=fees - FEE_LAMPORTS_PER_SIGNATURE)
+                                  priority_fee=fees)
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
             pass
         signature: bytes = sol.get_async_response().data
@@ -253,9 +252,9 @@ class SPLTokenCreateNetworkFeeOnlyTests(SPLTokenTests):
     valid_fees_1 = FEE_LAMPORTS_PER_SIGNATURE
 
 
-# Same message plus a ComputeBudget whose total fee is above the fee validated by Exchange.
+# Same message plus a ComputeBudget whose priority fee is above the fee validated by Exchange.
 class SPLTokenCreateFeeBelowComputeBudgetTests(SPLTokenTests):
-    valid_fees_1 = FEE_LAMPORTS_PER_SIGNATURE
+    valid_fees_1 = COMPUTE_UNIT_PRICE - 1
 
     def perform_final_tx(self, destination, send_amount, fees, memo):
         unit_limit = Instruction(

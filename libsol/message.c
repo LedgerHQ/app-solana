@@ -156,9 +156,8 @@ static int process_message_body_inner(const uint8_t *message_body,
                     PRINTF("ComputeBudget instruction has no effect in a V1 message\n");
                     info->kind = program_id;
                     ignore_instruction_info = true;
-                } else if (parse_compute_budget_instructions(&instruction,
-                                                             header,
-                                                             &info->compute_budget) == 0) {
+                } else if (parse_compute_budget_instructions(&instruction, &info->compute_budget) ==
+                           0) {
                     info->kind = program_id;
                 } else {
                     PRINTF("Malformed ComputeBudget instruction\n");
@@ -206,11 +205,7 @@ static int process_message_body_inner(const uint8_t *message_body,
     }
 
     BAIL_IF(message_print_extension_warning());
-    if (print_transaction(print_config,
-                          message_body,
-                          message_body_length,
-                          display_instruction_info,
-                          display_instruction_count) != 0) {
+    if (print_transaction(print_config, display_instruction_info, display_instruction_count) != 0) {
         PRINTF("print_transaction failed\n");
         return -1;
     }

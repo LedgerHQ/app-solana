@@ -284,7 +284,8 @@ void test_process_message_body_transfer_with_compute_budget_limit(){
     0, 0, 0, 0, 0, 0, 0
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 5);
+    // A unit limit without a unit price sets no priority fee, so no fee item is shown
+    process_message_body_and_sanity_check(message, sizeof(message), 4);
 }
 
 /**
@@ -1545,7 +1546,7 @@ void test_process_message_body_create_stake_with_seed_account_and_delegate() {
 }
 
 /**
- * The composite fills every general summary item on its own, so the max fee item the
+ * The composite fills every general summary item on its own, so the priority fee item the
  * dispatcher appends afterwards needs a slot of its own.
  */
 void test_process_message_body_create_stake_with_seed_account_and_delegate_and_compute_budget() {
@@ -1565,12 +1566,12 @@ void test_process_message_body_create_stake_with_seed_account_and_delegate_and_c
             3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         4,
-            // compute budget - unit limit
+            // compute budget - unit price
             10,
             0,
-            5,
-                2,
-                205, 171, 0, 0,
+            9,
+                3,
+                16, 0, 0, 0, 0, 0, 0, 0,
             // system create account with seed
             8,
             3,
@@ -3678,7 +3679,7 @@ void test_process_message_body_spl_associated_token_create_with_transfer() {
 
     // The rent of the created account is named as such, and it is not counted as a fee
     assert_summary_item_shows("Funded with min", "0.00203928 SOL");
-    assert(count_summary_items_with_title("Max fees") == 0);
+    assert(count_summary_items_with_title("Max priority fees") == 0);
 }
 
 // A message may create the account it sends from rather than the one it sends to
@@ -3787,11 +3788,12 @@ void test_process_message_body_spl_associated_token_create_with_transfer_and_ass
 
 /* clang-format on */
 
-#define V1_TEST_PAYER          0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11
-#define V1_TEST_RECIPIENT      0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
-#define V1_TEST_SYSTEM_PROGRAM 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-#define V1_TEST_COMPUTE_BUDGET 3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0
-#define V1_TEST_BLOCKHASH      0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE
+#define TEST_PAYER          0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11
+#define TEST_RECIPIENT      0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
+#define TEST_SYSTEM_PROGRAM 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#define TEST_COMPUTE_BUDGET 3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0
+#define TEST_BLOCKHASH      0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE
+#define TEST_SPL_MEMO          0x05, 0x4a, 0x53, 0x5a, 0x99, 0x29, 0x21, 0x06, 0x4d, 0x24, 0xe8, 0x71, 0x60, 0xda, 0x38, 0x7c, 0x7c, 0x35, 0xb5, 0xdd, 0xbc, 0x92, 0xbb, 0x81, 0xe4, 0x1f, 0xa8, 0x40, 0x41, 0x05, 0x44, 0x8d
 
 // V1 transfer of 6 lamports with a priority fee of 1000000 lamports in the message config
 void test_process_message_body_v1_transfer_with_priority_fee() {
@@ -3799,19 +3801,19 @@ void test_process_message_body_v1_transfer_with_priority_fee() {
         0x81,
         1, 0, 1,
         3, 0, 0, 0, // config mask: priority fee
-        V1_TEST_BLOCKHASH,
+        TEST_BLOCKHASH,
         1, // instructions
         3, // addresses
-        V1_TEST_PAYER,
-        V1_TEST_RECIPIENT,
-        V1_TEST_SYSTEM_PROGRAM,
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
         0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // priority fee 1000000 lamports
         2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
         0, 1,
         2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
     };
 
-    process_message_body_and_sanity_check_with_title(message, sizeof(message), 5, "Fees");
+    process_message_body_and_sanity_check_with_title(message, sizeof(message), 5, "Priority fees");
     transaction_summary_reset();
     PrintConfig print_config = {0};
     print_config.expert_mode = true;
@@ -3819,21 +3821,21 @@ void test_process_message_body_v1_transfer_with_priority_fee() {
     assert(parse_message_header(&parser, &print_config.header) == 0);
     print_config.signer_pubkey = &print_config.header.pubkeys[0];
     assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
-    assert_summary_item_shows("Fees", "0.001005 SOL");
+    assert_summary_item_shows("Priority fees", "0.001 SOL");
 }
 
-// V1 transfer without a priority fee shows no fee
+// V1 transfer without a priority fee shows no priority fee
 void test_process_message_body_v1_transfer_without_priority_fee() {
     uint8_t message[] = {
         0x81,
         1, 0, 1,
         0, 0, 0, 0, // config mask: none
-        V1_TEST_BLOCKHASH,
+        TEST_BLOCKHASH,
         1, // instructions
         3, // addresses
-        V1_TEST_PAYER,
-        V1_TEST_RECIPIENT,
-        V1_TEST_SYSTEM_PROGRAM,
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
         2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
         0, 1,
         2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
@@ -3843,19 +3845,19 @@ void test_process_message_body_v1_transfer_without_priority_fee() {
 }
 
 // V1 ComputeBudget unit price and limit instructions have no effect: they are not shown and give
-// no fee
+// no priority fee
 void test_process_message_body_v1_compute_budget_instructions_have_no_effect() {
     uint8_t message[] = {
         0x81,
         1, 0, 2,
         0, 0, 0, 0, // config mask: none
-        V1_TEST_BLOCKHASH,
+        TEST_BLOCKHASH,
         3, // instructions
         4, // addresses
-        V1_TEST_PAYER,
-        V1_TEST_RECIPIENT,
-        V1_TEST_SYSTEM_PROGRAM,
-        V1_TEST_COMPUTE_BUDGET,
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        TEST_COMPUTE_BUDGET,
         3, 0, 5, 0, // ComputeBudget, 0 accounts, 5 data bytes
         3, 0, 9, 0, // ComputeBudget, 0 accounts, 9 data bytes
         2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
@@ -3873,22 +3875,22 @@ void test_process_message_body_v1_compute_budget_instructions_have_no_effect() {
     print_config.signer_pubkey = &print_config.header.pubkeys[0];
     transaction_summary_reset();
     assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
-    assert(count_summary_items_with_title("Fees") == 0);
+    assert(count_summary_items_with_title("Priority fees") == 0);
 }
 
-// V1 ComputeBudget instruction with invalid data is accepted, the fee comes from the config
+// V1 ComputeBudget instruction with invalid data is accepted, the priority fee comes from the config
 void test_process_message_body_v1_invalid_compute_budget_data_accepted() {
     uint8_t message[] = {
         0x81,
         1, 0, 2,
         3, 0, 0, 0, // config mask: priority fee
-        V1_TEST_BLOCKHASH,
+        TEST_BLOCKHASH,
         2, // instructions
         4, // addresses
-        V1_TEST_PAYER,
-        V1_TEST_RECIPIENT,
-        V1_TEST_SYSTEM_PROGRAM,
-        V1_TEST_COMPUTE_BUDGET,
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        TEST_COMPUTE_BUDGET,
         0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // priority fee 1000000 lamports
         3, 0, 1, 0, // ComputeBudget, 0 accounts, 1 data byte
         2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
@@ -3904,7 +3906,7 @@ void test_process_message_body_v1_invalid_compute_budget_data_accepted() {
     print_config.signer_pubkey = &print_config.header.pubkeys[0];
     transaction_summary_reset();
     assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
-    assert_summary_item_shows("Fees", "0.001005 SOL");
+    assert_summary_item_shows("Priority fees", "0.001 SOL");
 }
 
 // V1 instruction account index past the address list is refused
@@ -3913,18 +3915,52 @@ void test_process_message_body_v1_account_index_out_of_range_fail() {
         0x81,
         1, 0, 1,
         0, 0, 0, 0, // config mask: none
-        V1_TEST_BLOCKHASH,
+        TEST_BLOCKHASH,
         1, // instructions
         3, // addresses
-        V1_TEST_PAYER,
-        V1_TEST_RECIPIENT,
-        V1_TEST_SYSTEM_PROGRAM,
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
         2, 2, 12, 0, // system program, 2 accounts, 12 data bytes
         0, 3, // index 3 is past the 3 addresses
         2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 // transfer 6 lamports
     };
 
     process_message_body_and_expect_refusal(message, sizeof(message));
+}
+
+// Legacy transfer with a unit price and 4 memos: without a unit limit, the estimated limit counts
+// every instruction of the message, also the memos that are not shown
+void test_process_message_body_priority_fee_counts_every_instruction() {
+    uint8_t message[] = {
+        1, 0, 3,
+        5, // addresses
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        TEST_COMPUTE_BUDGET,
+        TEST_SPL_MEMO,
+        TEST_BLOCKHASH,
+        6, // instructions
+        3, 0, 9, // ComputeBudget, 0 accounts, 9 data bytes
+            3, 0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // unit price 1000000 micro-lamports
+        2, 2, 0, 1, 12, // system program, 2 accounts, 12 data bytes
+            2, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, // transfer 6 lamports
+        4, 0, 1, 'a', // memo
+        4, 0, 1, 'b', // memo
+        4, 0, 1, 'c', // memo
+        4, 0, 1, 'd', // memo
+    };
+
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = { message, sizeof(message) };
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    // 6 instructions x 200000 compute units x 1000000 micro-lamports
+    assert_summary_item_shows("Max priority fees", "0.0012 SOL");
 }
 
 int main() {
@@ -4056,6 +4092,7 @@ int main() {
     RUN_TEST(test_process_message_body_v1_compute_budget_instructions_have_no_effect);
     RUN_TEST(test_process_message_body_v1_invalid_compute_budget_data_accepted);
     RUN_TEST(test_process_message_body_v1_account_index_out_of_range_fail);
+    RUN_TEST(test_process_message_body_priority_fee_counts_every_instruction);
 
     printf("passed\n");
     return 0;

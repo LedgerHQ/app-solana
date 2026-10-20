@@ -14,7 +14,7 @@
 // lockup authority) + delegate (vote account, authorized by).
 // print_spl_token_create_multisig: Token_MAX_SIGNERS + 3 = one identity per signer + required
 // signers, funded by, funded with.
-// Callers: max fee (1), extension warning and verify prompt (2).
+// Callers: priority fee (1), extension warning and verify prompt (2).
 #define NUM_GENERAL_ITEMS          (Token_MAX_SIGNERS + 3 + 1 + 2)
 #define DEFAULT_COMPUTE_UNIT_LIMIT 200000
 #define COMPUTE_UNIT_PRICE_DIVIDER 1000000

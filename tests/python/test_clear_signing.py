@@ -4250,7 +4250,7 @@ def test_bridge_amount_param_with_account_path(backend, sol):
     assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
 
 
-# ── ComputeBudget fee: excluded from the walk, shown as a trailing "Max fees" ─
+# ── ComputeBudget fee: excluded from the walk, shown as a trailing "Max priority fees" ─
 
 COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111"
 COMPUTE_BUDGET_SET_UNIT_LIMIT = 0x02
@@ -4274,12 +4274,12 @@ def _compute_budget_unit_price(micro_lamports: int) -> Instruction:
 
 
 def _craft_bridge_with_compute_budget(sol: SolanaClient, cb_instructions: list, *,
-                                      include_bridge: bool = True) -> bytes:
-    """Build a message optionally carrying one BRIDGE instruction followed by the
+                                      bridge_count: int = 1) -> bytes:
+    """Build a message carrying `bridge_count` BRIDGE instructions followed by the
     given ComputeBudget instructions."""
     sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
     instructions = []
-    if include_bridge:
+    for _ in range(bridge_count):
         instructions.append(Instruction(
             program_id=Pubkey.from_bytes(BRIDGE_PROGRAM_ID),
             accounts=[AccountMeta(pubkey=sender, is_signer=True, is_writable=True)],
@@ -4301,12 +4301,13 @@ def _provide_bridge_info(sol: SolanaClient, display_field: bytes) -> None:
 
 
 def test_compute_budget_fee_displayed(backend, sol, scenario_navigator, root_pytest_dir):
-    """A ComputeBudget unit limit + price alongside a described instruction is
-    excluded from the walk (no template needed) and surfaces as a trailing
-    'Max fees' field rather than refusing the transaction."""
+    """A ComputeBudget unit limit + price alongside two described instructions is
+    excluded from the walk (no template needed) and surfaces after a 'Review priority fees'
+    separator as a trailing 'Max priority fees' field rather than refusing the transaction."""
     message = _craft_bridge_with_compute_budget(
         sol,
-        [_compute_budget_unit_limit(1_000_000), _compute_budget_unit_price(1_000)])
+        [_compute_budget_unit_limit(1_000_000), _compute_budget_unit_price(1_000)],
+        bridge_count=2)
     _begin_session(sol, message)
 
     display_field = _build_display_field(BRIDGE_PATH_U32)
@@ -4322,7 +4323,7 @@ def test_compute_budget_fee_displayed(backend, sol, scenario_navigator, root_pyt
 
 def test_v1_fee_from_message_config(backend, sol, scenario_navigator, root_pytest_dir):
     """A V1 message is walked like the other versions. Its ComputeBudget instructions have no
-    effect, so 'Fees' shows the signature fee plus the priority fee of the message config."""
+    effect, so 'Priority fees' shows the priority fee of the message config."""
     sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
     bridge = Instruction(
         program_id=Pubkey.from_bytes(BRIDGE_PROGRAM_ID),
@@ -4352,7 +4353,7 @@ def test_compute_budget_only_transaction_refused(backend):
     empty and PROMPT UI DISPLAY refuses."""
     sol = SolanaClient(backend)
     message = _craft_bridge_with_compute_budget(
-        sol, [_compute_budget_unit_price(1_000)], include_bridge=False)
+        sol, [_compute_budget_unit_price(1_000)], bridge_count=0)
     _begin_session(sol, message)
 
     # A committed template exists but matches nothing in this ComputeBudget-only tx.

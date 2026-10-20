@@ -8,7 +8,6 @@
 // https://solana.com/docs/core/fees#compute-unit-limit
 #define MAX_CU_PER_INSTRUCTION     200000
 #define MAX_CU_PER_TRANSACTION     1400000
-#define FEE_LAMPORTS_PER_SIGNATURE 5000
 #define MICRO_LAMPORT_MULTIPLIER   1000000
 
 extern const Pubkey compute_budget_program_id;
@@ -38,7 +37,6 @@ typedef struct ComputeBudgetSetLoadedAccountsDataSizeLimitInfo {
 
 typedef struct ComputeBudgetInfo {
     enum ComputeBudgetInstructionKind kind;
-    size_t signatures_count;
     union {
         ComputeBudgetRequestHeapFrameInfo request_heap_frame;
         ComputeBudgetChangeUnitLimitInfo change_unit_limit;
@@ -51,28 +49,23 @@ typedef struct ComputeBudgetFeeInfo {
     ComputeBudgetChangeUnitLimitInfo *change_unit_limit;
     ComputeBudgetChangeUnitPriceInfo *change_unit_price;
     size_t instructions_count;
-    size_t signatures_count;
 } ComputeBudgetFeeInfo;
 
-int parse_compute_budget_instructions(const Instruction *instruction,
-                                      const MessageHeader *header,
-                                      ComputeBudgetInfo *info);
+int parse_compute_budget_instructions(const Instruction *instruction, ComputeBudgetInfo *info);
 
-int calculate_max_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_fee);
+// Returns -1 when the unit price is absent or on overflow
+int calculate_max_priority_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_priority_fee);
 
-#define FEE_TITLE_MAXIMUM "Max fees"
-#define FEE_TITLE_EXACT   "Fees"
+#define PRIORITY_FEE_TITLE_MAXIMUM "Max priority fees"
+#define PRIORITY_FEE_TITLE_EXACT   "Priority fees"
 
-const char *transaction_fee_title(const MessageHeader *header);
+const char *priority_fee_title(const MessageHeader *header);
 
-void print_transaction_fee(uint64_t fee, const PrintConfig *print_config);
+void print_priority_fee(uint64_t priority_fee, const PrintConfig *print_config);
 
-// Computes the fee of the transaction in lamports. `instructions_section` is the part of the
-// message that follows the header. `fee_is_set` is false when the message sets no fee parameter,
-// and then `fee` is not written. Returns -1 on overflow or on a malformed instruction.
-int transaction_fee_compute(const MessageHeader *header,
-                            const uint8_t *instructions_section,
-                            size_t instructions_section_length,
-                            const ComputeBudgetFeeInfo *compute_budget,
-                            bool *fee_is_set,
-                            uint64_t *fee);
+// Computes the priority fee of the transaction in lamports. `fee_is_set` is false when the message
+// sets no priority fee, and then `fee` is not written. Returns -1 on overflow.
+int priority_fee_compute(const MessageHeader *header,
+                         const ComputeBudgetFeeInfo *compute_budget,
+                         bool *fee_is_set,
+                         uint64_t *fee);

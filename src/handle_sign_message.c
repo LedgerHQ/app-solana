@@ -18,7 +18,8 @@
 #include "reply.h"
 
 static bool summary_title_is_fee(const char *title) {
-    bool is_fee = (strcmp(title, FEE_TITLE_MAXIMUM) == 0) || (strcmp(title, FEE_TITLE_EXACT) == 0);
+    bool is_fee = (strcmp(title, PRIORITY_FEE_TITLE_MAXIMUM) == 0) ||
+                  (strcmp(title, PRIORITY_FEE_TITLE_EXACT) == 0);
     PRINTF("summary_title_is_fee: '%s' is_fee=%d\n", title, is_fee);
     return is_fee;
 }
