@@ -16,7 +16,7 @@ enum TransactionConfigMaskBits {
     TransactionConfigMaskHeapSize = 0x10,
 };
 
-#define TRANSACTION_CONFIG_MASK_KNOWN_BITS                                       \
+#define TRANSACTION_CONFIG_MASK_KNOWN_BITS                                      \
     (TransactionConfigMaskPriorityFee | TransactionConfigMaskComputeUnitLimit | \
      TransactionConfigMaskLoadedAccountsDataSizeLimit | TransactionConfigMaskHeapSize)
 
@@ -663,10 +663,11 @@ int instruction_iterator_next(InstructionIterator *iterator, Instruction *instru
     }
     PRINTF("instruction_iterator_next: instruction %u\n", iterator->next_instruction_index);
     if (iterator->header->version == MessageVersion1) {
-        if (parse_v1_instruction(&iterator->parser,
-                                 iterator->header->instruction_headers +
-                                     (iterator->next_instruction_index * V1_INSTRUCTION_HEADER_SIZE),
-                                 instruction) != 0) {
+        if (parse_v1_instruction(
+                &iterator->parser,
+                iterator->header->instruction_headers +
+                    (iterator->next_instruction_index * V1_INSTRUCTION_HEADER_SIZE),
+                instruction) != 0) {
             PRINTF("instruction_iterator_next: malformed V1 instruction\n");
             return -1;
         }
@@ -699,8 +700,7 @@ int instruction_iterator_finish(InstructionIterator *iterator, size_t *alt_table
                iterator->header->version);
     }
     if (!parser_is_empty(&iterator->parser)) {
-        PRINTF("instruction_iterator_finish: %u trailing bytes\n",
-               iterator->parser.buffer_length);
+        PRINTF("instruction_iterator_finish: %u trailing bytes\n", iterator->parser.buffer_length);
         return -1;
     }
     return 0;

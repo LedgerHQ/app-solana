@@ -63,8 +63,8 @@ int calculate_max_priority_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_p
         max_compute = info->change_unit_limit->units;
     } else {
         PRINTF("calculate_max_priority_fee: estimated unit limit\n");
-        max_compute =
-            MIN(info->instructions_count * MAX_CU_PER_INSTRUCTION, MAX_CU_PER_TRANSACTION);
+        max_compute = MIN(info->instructions_count * MAX_CU_PER_INSTRUCTION,
+                          MAX_CU_PER_TRANSACTION);
     }
     PRINTF("max_compute=%llu unit_price=%llu\n", max_compute, info->change_unit_price->units);
     if (max_compute != 0 && info->change_unit_price->units > UINT64_MAX / max_compute) {

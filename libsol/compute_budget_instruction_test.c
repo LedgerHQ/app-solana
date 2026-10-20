@@ -285,8 +285,7 @@ void test_priority_fee_compute_legacy_overflow_refused() {
 void test_priority_fee_compute_v1_priority_fee() {
     MessageHeader header = {.version = MessageVersion1,
                             .pubkeys_header = {.num_required_signatures = 2},
-                            .config = {.has_priority_fee = true,
-                                       .priority_fee_lamports = 1000000}};
+                            .config = {.has_priority_fee = true, .priority_fee_lamports = 1000000}};
     ComputeBudgetFeeInfo info = {0};
     bool fee_is_set = false;
     uint64_t fee = 0;

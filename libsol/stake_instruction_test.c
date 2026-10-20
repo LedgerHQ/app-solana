@@ -47,7 +47,11 @@ void test_parse_stake_initialize_instruction() {
     };
     memcpy(&pubkeys[2], &stake_program_id, PUBKEY_SIZE);
     Blockhash blockhash = {{BYTES32_BS58_6}};
-    MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, ARRAY_LEN(pubkeys)}, .pubkeys = pubkeys, .blockhash = &blockhash, .instructions_length = 1};
+    MessageHeader header = {.version = MessageVersionLegacy,
+                            .pubkeys_header = {1, 0, 1, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .blockhash = &blockhash,
+                            .instructions_length = 1};
     uint8_t accounts[] = {0, 1};
     uint8_t ix_data[] = {/* kind */
                          0x00,
@@ -396,7 +400,11 @@ void test_parse_stake_authorize_instruction_without_custodian() {
     };
     memcpy(&pubkeys[3], &stake_program_id, PUBKEY_SIZE);
     Blockhash blockhash = {{BYTES32_BS58_6}};
-    MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 2, ARRAY_LEN(pubkeys)}, .pubkeys = pubkeys, .blockhash = &blockhash, .instructions_length = 1};
+    MessageHeader header = {.version = MessageVersionLegacy,
+                            .pubkeys_header = {1, 0, 2, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .blockhash = &blockhash,
+                            .instructions_length = 1};
     uint8_t accounts[] = {0, 1, 2};
     uint8_t ix_data[] = {/* kind */
                          0x01,
@@ -428,7 +436,11 @@ void test_parse_stake_authorize_checked_instruction_without_custodian() {
     };
     memcpy(&pubkeys[4], &stake_program_id, PUBKEY_SIZE);
     Blockhash blockhash = {{BYTES32_BS58_6}};
-    MessageHeader header = {.version = MessageVersionLegacy, .pubkeys_header = {2, 0, 2, ARRAY_LEN(pubkeys)}, .pubkeys = pubkeys, .blockhash = &blockhash, .instructions_length = 1};
+    MessageHeader header = {.version = MessageVersionLegacy,
+                            .pubkeys_header = {2, 0, 2, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .blockhash = &blockhash,
+                            .instructions_length = 1};
     uint8_t accounts[] = {0, 1, 2, 3};
     uint8_t ix_data[] = {/* kind */
                          0x0a,
