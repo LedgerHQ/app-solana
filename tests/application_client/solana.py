@@ -117,6 +117,7 @@ class ErrorType:
     INVALID_CLA = 0x6e00
     SOLANA_INVALID_MESSAGE_SIZE = 0x6a83
     SOLANA_INVALID_DERIVATION_PATH = 0x6a84
+    SOLANA_UNSUPPORTED_MESSAGE_VERSION = 0x6a85
 
 # https://ledgerhq.atlassian.net/wiki/spaces/TrustServices/pages/3736863735/LNS+Arch+Nano+Trusted+Names+Descriptor+Format+APIs#TLV-description
 class TrustedNameTag(IntEnum):
@@ -702,3 +703,48 @@ class SolanaClient:
         tx = Transaction.new_unsigned(message)
         print(tx)
         return tx.message_data()
+
+    def craft_v1_tx(self,
+                    instructions,
+                    sender_public_key,
+                    priority_fee: Optional[int] = None,
+                    compute_unit_limit: Optional[int] = None,
+                    loaded_accounts_data_size_limit: Optional[int] = None,
+                    heap_size: Optional[int] = None,
+                    blockhash=Hash(bytes(32))) -> bytes:
+        """Build a V1 message (SIMD-0385). V1 keeps the account order of a legacy message.
+
+        Each config value that is not None is written in the message config.
+        """
+        message = Message.new_with_blockhash(instructions, sender_public_key, blockhash)
+        config_mask = 0
+        config_values = b""
+        if priority_fee is not None:
+            config_mask |= 0x03
+            config_values += struct.pack("<Q", priority_fee)
+        if compute_unit_limit is not None:
+            config_mask |= 0x04
+            config_values += struct.pack("<I", compute_unit_limit)
+        if loaded_accounts_data_size_limit is not None:
+            config_mask |= 0x08
+            config_values += struct.pack("<I", loaded_accounts_data_size_limit)
+        if heap_size is not None:
+            config_mask |= 0x10
+            config_values += struct.pack("<I", heap_size)
+
+        header = message.header
+        data = bytes([0x81,
+                      header.num_required_signatures,
+                      header.num_readonly_signed_accounts,
+                      header.num_readonly_unsigned_accounts])
+        data += struct.pack("<I", config_mask)
+        data += bytes(message.recent_blockhash)
+        data += bytes([len(message.instructions), len(message.account_keys)])
+        for account_key in message.account_keys:
+            data += bytes(account_key)
+        data += config_values
+        for instruction in message.instructions:
+            data += struct.pack("<BBH", instruction.program_id_index, len(instruction.accounts), len(instruction.data))
+        for instruction in message.instructions:
+            data += bytes(instruction.accounts) + bytes(instruction.data)
+        return data

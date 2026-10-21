@@ -1,5 +1,10 @@
 # Solana application : Common Technical Specifications
 
+## 1.6.0
+
+- Add support for V1 transaction messages (SIMD-0385)
+- Add status word 6A85, returned for an unsupported message version
+
 ## 1.5.0
 
 - Add delayed signing (SIGN SOLANA MESSAGE PREVIEW / DELAYED)
@@ -116,6 +121,10 @@ _This command signs a Solana Transaction after having the user validate the tran
 | ...                                                 |    4     |
 | Last derivation index (big endian)                  |    4     |
 | Serialized transaction                              | variable |
+
+The serialized transaction is the message without its signatures: a legacy message, a v0 message
+(version byte `0x80`) or a V1 message (version byte `0x81`). The application returns `6A85` for any
+other version byte.
 
 ##### Output data
 
@@ -736,6 +745,7 @@ The following standard Status Words are returned for all APDUs - some specific S
 | 6A80 |                   Invalid data                    |
 | 6A81 |         Invalid off-chain message header          |
 | 6A82 |         Invalid off-chain message format          |
+| 6A85 |            Unsupported message version            |
 | 6B00 |           Incorrect parameter P1 or P2            |
 | 6Fxx | Technical problem (Internal error, please report) |
 | 9000 |           Normal ending of the command            |

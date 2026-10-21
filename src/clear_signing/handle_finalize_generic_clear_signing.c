@@ -26,12 +26,10 @@
 
 // Fee-relevant ComputeBudget values, held by value so the append site can point at them.
 typedef struct cs_compute_budget_summary_s {
-    bool present;
     bool has_unit_limit;
     ComputeBudgetChangeUnitLimitInfo unit_limit;
     bool has_unit_price;
     ComputeBudgetChangeUnitPriceInfo unit_price;
-    size_t signatures_count;
 } cs_compute_budget_summary_t;
 
 // One MINT_ASSOC binding: a token account and the mint of its token. Both pubkeys borrow
@@ -1340,15 +1338,12 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
 // Parse one ComputeBudget instruction into the running fee summary. Returns 0, -1 on a
 // malformed instruction.
 static int accumulate_compute_budget(const Instruction *instruction,
-                                     const MessageHeader *header,
                                      cs_compute_budget_summary_t *summary) {
     ComputeBudgetInfo info;
-    if (parse_compute_budget_instructions(instruction, header, &info) != 0) {
+    if (parse_compute_budget_instructions(instruction, &info) != 0) {
         PRINTF("finalize cs: malformed ComputeBudget instruction\n");
         return -1;
     }
-    summary->present = true;
-    summary->signatures_count = info.signatures_count;
     // Last writer wins on duplicates; the chain rejects duplicates anyway.
     if (info.kind == ComputeBudgetChangeUnitLimit) {
         summary->has_unit_limit = true;
@@ -1449,9 +1444,11 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
     *walked_instructions_count = 0;
     memset(cb_summary, 0, sizeof(*cb_summary));
 
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, &header, parser.buffer, parser.buffer_length);
     for (size_t i = 0; i < header.instructions_length; i++) {
         Instruction instruction;
-        if (parse_instruction(&parser, &instruction) != 0) {
+        if (instruction_iterator_next(&iterator, &instruction) != 0) {
             PRINTF("finalize cs: failed to parse instruction %d\n", (int) i);
             return -1;
         }
@@ -1464,7 +1461,11 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
         // ComputeBudget carries no template. Its fee effect is collected and the slot is
         // skipped, so every walked slot keeps a template.
         if (memcmp(program_id, &compute_budget_program_id, PUBKEY_SIZE) == 0) {
-            if (accumulate_compute_budget(&instruction, &header, cb_summary) != 0) {
+            // A V1 message takes its priority fee from the message config and the runtime runs
+            // this instruction as a no-op, whatever its data
+            if (header.version == MessageVersion1) {
+                PRINTF("finalize cs: ComputeBudget instruction %d has no effect in V1\n", (int) i);
+            } else if (accumulate_compute_budget(&instruction, cb_summary) != 0) {
                 return -1;
             }
             continue;
@@ -1484,6 +1485,12 @@ static int walk_transaction(const cs_transaction_t *cs_tx,
             return -1;
         }
         (*walked_instructions_count)++;
+    }
+
+    size_t alt_table_count;
+    if (instruction_iterator_finish(&iterator, &alt_table_count) != 0) {
+        PRINTF("finalize cs: transaction does not end after its instructions\n");
+        return -1;
     }
 
     if (append_attested_owner_bindings(owner_map) != 0) {
@@ -1525,12 +1532,29 @@ static void free_walked_instructions(cs_instruction_result_t *walked_instruction
     }
 }
 
-// Append the aggregate "Max fees" field. Returns the APDU status word to send.
-static uint16_t append_compute_budget_fee(cs_compute_budget_summary_t *summary,
-                                          size_t instruction_count) {
+// Append the priority fee field. Returns the APDU status word to send.
+static uint16_t append_priority_fee_field(const MessageHeader *header, uint64_t priority_fee) {
+    // Same amount-string buffer sizing the transaction summary uses for print_amount.
+    char priority_fee_text[BASE58_PUBKEY_LENGTH];
+    if (print_amount(priority_fee, priority_fee_text, sizeof(priority_fee_text)) != 0) {
+        PRINTF("finalize cs: priority fee amount does not fit\n");
+        return ApduReplySolanaInvalidGenericPreview;
+    }
+    PRINTF("finalize cs: priority_fee=%s\n", priority_fee_text);
+    if (cs_display_renderer_append_transaction_field(priority_fee_title(header),
+                                                     priority_fee_text) != 0) {
+        PRINTF("finalize cs: priority fee field append failed\n");
+        return ApduReplySolanaInvalidGenericPreview;
+    }
+    return ApduReplySuccess;
+}
+
+// Append the priority fee field when the transaction sets a priority fee. Returns the APDU status
+// word to send.
+static uint16_t append_priority_fee(const MessageHeader *header,
+                                    cs_compute_budget_summary_t *summary) {
     ComputeBudgetFeeInfo fee_info = {0};
-    fee_info.instructions_count = instruction_count;
-    fee_info.signatures_count = summary->signatures_count;
+    fee_info.instructions_count = header->instructions_length;
     // The fee info borrows the summary's own storage, which outlives this call.
     if (summary->has_unit_limit) {
         fee_info.change_unit_limit = &summary->unit_limit;
@@ -1539,17 +1563,20 @@ static uint16_t append_compute_budget_fee(cs_compute_budget_summary_t *summary,
         fee_info.change_unit_price = &summary->unit_price;
     }
 
-    // Same amount-string buffer sizing the transaction summary uses for print_amount.
-    char fee_text[BASE58_PUBKEY_LENGTH];
-    if (format_compute_budget_max_fee(&fee_info, fee_text, sizeof(fee_text)) != 0) {
-        PRINTF("finalize cs: ComputeBudget fee format failed\n");
+    bool fee_is_set = false;
+    uint64_t priority_fee = 0;
+    if (priority_fee_compute(header, &fee_info, &fee_is_set, &priority_fee) != 0) {
+        PRINTF("finalize cs: priority fee calculation failed\n");
         return ApduReplySolanaInvalidGenericPreview;
     }
-    if (cs_display_renderer_append_transaction_field("Max fees", fee_text) != 0) {
-        PRINTF("finalize cs: ComputeBudget fee field append failed\n");
-        return ApduReplySolanaInvalidGenericPreview;
+    uint16_t sw;
+    if (fee_is_set) {
+        sw = append_priority_fee_field(header, priority_fee);
+    } else {
+        PRINTF("finalize cs: the transaction sets no priority fee\n");
+        sw = ApduReplySuccess;
     }
-    return ApduReplySuccess;
+    return sw;
 }
 
 // Walk, merge and render the transaction into the display buffer. Returns the APDU status
@@ -1605,11 +1632,10 @@ static uint16_t finalize_cs_run(const cs_transaction_t *cs_tx,
         return ApduReplySolanaInvalidGenericPreview;
     }
 
-    // A fee-only transaction has no signable intent, so the fee field needs a rendered
+    // A fee-only transaction has no signable intent, so the priority fee field needs a rendered
     // instruction beside it.
-    if ((cb_summary.has_unit_limit || cb_summary.has_unit_price) &&
-        cs_display_renderer_instruction_count() > 0) {
-        uint16_t fee_sw = append_compute_budget_fee(&cb_summary, header.instructions_length);
+    if (cs_display_renderer_instruction_count() > 0) {
+        uint16_t fee_sw = append_priority_fee(&header, &cb_summary);
         if (fee_sw != ApduReplySuccess) {
             return fee_sw;
         }

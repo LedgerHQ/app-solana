@@ -16,6 +16,7 @@
 #include "app_mem_utils.h"
 
 static void debug_print_header(const MessageHeader *header) {
+    PRINTF("version = %d\n", header->version);
     PRINTF("instructions_length = %u\n", header->instructions_length);
     PRINTF("num_required_signatures = %d\n", header->pubkeys_header.num_required_signatures);
     PRINTF("num_readonly_signed_accounts = %d\n",
@@ -30,11 +31,11 @@ static void debug_print_header(const MessageHeader *header) {
     }
 }
 
-static int parse_validate_and_debug_instruction_accounts(Parser *parser,
+static int parse_validate_and_debug_instruction_accounts(InstructionIterator *iterator,
                                                          Instruction *instruction,
                                                          const MessageHeader *header) {
-    if (parse_instruction(parser, instruction) != 0) {
-        PRINTF("Error in parse_instruction\n");
+    if (instruction_iterator_next(iterator, instruction) != 0) {
+        PRINTF("Error in instruction_iterator_next\n");
         return -1;
     }
     if (instruction_validate(instruction, header) != 0) {
@@ -79,11 +80,12 @@ static int process_message_body_inner(const uint8_t *message_body,
 
     size_t display_instruction_count = 0;
 
-    Parser parser = {message_body, message_body_length};
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, header, message_body, message_body_length);
     for (size_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
         Instruction instruction;
         // Refuse ALT-loaded accounts because the screen must show each account pubkey
-        if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header) != 0) {
+        if (parse_validate_and_debug_instruction_accounts(&iterator, &instruction, header) != 0) {
             PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n",
                    (int) ins_idx);
             return -1;
@@ -148,10 +150,17 @@ static int process_message_body_inner(const uint8_t *message_body,
             }
             case ProgramIdComputeBudget: {
                 PRINTF("Instruction uses program ProgramIdComputeBudget\n");
-                if (parse_compute_budget_instructions(&instruction,
-                                                      header,
-                                                      &info->compute_budget) == 0) {
+                if (header->version == MessageVersion1) {
+                    // The runtime reads the V1 settings from the message config and runs this
+                    // instruction as a no-op, whatever its data
+                    PRINTF("ComputeBudget instruction has no effect in a V1 message\n");
                     info->kind = program_id;
+                    ignore_instruction_info = true;
+                } else if (parse_compute_budget_instructions(&instruction, &info->compute_budget) ==
+                           0) {
+                    info->kind = program_id;
+                } else {
+                    PRINTF("Malformed ComputeBudget instruction\n");
                 }
                 break;
             }
@@ -183,14 +192,9 @@ static int process_message_body_inner(const uint8_t *message_body,
         }
     }
 
-    if (header->versioned) {
-        size_t account_tables_length;
-        BAIL_IF(parse_length(&parser, &account_tables_length));
-        BAIL_IF(account_tables_length > 0);
-    }
-
-    // Ensure we've consumed the entire message body
-    BAIL_IF(!parser_is_empty(&parser));
+    size_t alt_table_count;
+    BAIL_IF(instruction_iterator_finish(&iterator, &alt_table_count));
+    BAIL_IF(alt_table_count > 0);
 
     // If we don't know about all the instructions, bail
     for (size_t i = 0; i < header->instructions_length; i++) {

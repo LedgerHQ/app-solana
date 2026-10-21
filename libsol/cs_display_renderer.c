@@ -2257,7 +2257,7 @@ int cs_display_renderer_flat_element(size_t index, cs_display_flat_element_t *ou
         // Fee separator in multi-instruction layout
         if (multi) {
             if (remaining == 0) {
-                out->title = "Review fees";
+                out->title = "Review priority fees";
                 out->value = "";
                 out->centered_info = true;
                 out->force_page_start = true;

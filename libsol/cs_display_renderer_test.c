@@ -1467,9 +1467,9 @@ static void test_display_renderer_append(void) {
     size_t before = cs_display_renderer_flat_count();
     assert(before >= 1);
 
-    assert(cs_display_renderer_append_transaction_field("Max fees", "0.001 SOL") == 0);
+    assert(cs_display_renderer_append_transaction_field("Max priority fees", "0.001 SOL") == 0);
     assert(cs_display_renderer_flat_count() == before + 1);
-    assert(strcmp(get_flat(before)->title, "Max fees") == 0);
+    assert(strcmp(get_flat(before)->title, "Max priority fees") == 0);
     assert(strcmp(get_flat(before)->value, "0.001 SOL") == 0);
 
     cs_display_renderer_reset();
@@ -3379,8 +3379,8 @@ static void test_multi_instruction_flat_layout(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// Two instructions with a transaction-level fee field: the flat layout includes
-// a "Review fees" separator screen before the fee section.
+// Two instructions with a transaction-level priority fee field: the flat layout includes
+// a "Review priority fees" separator screen before the priority fee section.
 static void test_multi_instruction_flat_layout_with_fees(void) {
     printf("  test_multi_instruction_flat_layout_with_fees\n");
     mock_mem_reset();
@@ -3413,7 +3413,7 @@ static void test_multi_instruction_flat_layout_with_fees(void) {
     cs_instruction_result_t instructions[2] = {instr_a, instr_b};
     bool survivors[2] = {true, true};
     assert(cs_display_renderer_run(instructions, 2, survivors) == 0);
-    assert(cs_display_renderer_append_transaction_field("Max fees", "0.001 SOL") == 0);
+    assert(cs_display_renderer_append_transaction_field("Max priority fees", "0.001 SOL") == 0);
 
     // Multi-instruction with fees:
     //  0: separator "1 of 2"
@@ -3422,19 +3422,19 @@ static void test_multi_instruction_flat_layout_with_fees(void) {
     //  3: separator "2 of 2"
     //  4: intent "Stake"
     //  5: field "Validator"
-    //  6: separator "Review fees" (centered, force_page_start)
-    //  7: field "Max fees"
+    //  6: separator "Review priority fees" (centered, force_page_start)
+    //  7: field "Max priority fees"
     assert(cs_display_renderer_flat_count() == 8);
 
     // Verify the fee separator
     const cs_display_flat_element_t *fee_sep = get_flat(6);
-    assert(strcmp(fee_sep->title, "Review fees") == 0);
+    assert(strcmp(fee_sep->title, "Review priority fees") == 0);
     assert(strcmp(fee_sep->value, "") == 0);
     assert(fee_sep->centered_info == true);
     assert(fee_sep->force_page_start == true);
 
     // Verify the fee field
-    assert(strcmp(get_flat(7)->title, "Max fees") == 0);
+    assert(strcmp(get_flat(7)->title, "Max priority fees") == 0);
     assert(strcmp(get_flat(7)->value, "0.001 SOL") == 0);
     assert(get_flat(7)->centered_info == false);
     assert(get_flat(7)->force_page_start == false);
@@ -3463,7 +3463,7 @@ static void test_single_instruction_with_fees_no_separators(void) {
 
     bool survivor = true;
     assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
-    assert(cs_display_renderer_append_transaction_field("Max fees", "0.001 SOL") == 0);
+    assert(cs_display_renderer_append_transaction_field("Max priority fees", "0.001 SOL") == 0);
 
     // Single instruction: intent + field + fee field, no separators.
     assert(cs_display_renderer_flat_count() == 3);
@@ -3473,7 +3473,7 @@ static void test_single_instruction_with_fees_no_separators(void) {
     assert(get_flat(0)->force_page_start == false);
 
     assert(strcmp(get_flat(1)->title, "Amount") == 0);
-    assert(strcmp(get_flat(2)->title, "Max fees") == 0);
+    assert(strcmp(get_flat(2)->title, "Max priority fees") == 0);
     assert(strcmp(get_flat(2)->value, "0.001 SOL") == 0);
 
     cs_display_renderer_reset();
