@@ -1,0 +1,147 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Support for V1 transactions
+
+### Changed
+
+- Clearer display of the transaction fees
+
+### Removed
+
+- Cross-chain swap support
+
+## [1.17.1] - 2026-09-30
+
+### Fixed
+
+- In swap context, a refused message preview no longer erases the received descriptors
+
+## [1.17.0] - 2026-09-29
+
+### Added
+
+- Generic clear signing of transactions with descriptors
+- Full transaction display mode
+- Link Time Optimization and stack protection
+
+### Fixed
+
+- Multiple security fixes from security reviews
+
+## [1.16.0] - 2026-07-09
+
+### Added
+
+- Solana Transaction Checks
+- LiFi swap: message hash and Address Lookup Table signing, capped amount
+
+### Changed
+
+- Dynamic allocation for all optional data that the host sends
+- Update of the offchain message format v1 to the latest specification
+- Expert display mode is disabled in swap context
+
+### Fixed
+
+- Multiple security fixes from security reviews
+
+## [1.15.2] - 2026-08-26
+
+### Changed
+
+- Expert display mode is disabled in swap context
+- More warnings on sensitive operations
+
+### Fixed
+
+- Multiple security fixes from security reviews
+
+## [1.15.0] - 2026-04-27
+
+### Added
+
+- Display of space and owner in the create account flow
+- Derivation path check in the application, in addition to the OS check
+
+### Changed
+
+- Better fee calculation
+
+### Fixed
+
+- Multiple security fixes from security reviews
+
+## [1.14.0] - 2026-03-12
+
+### Added
+
+- Offchain message signing v1
+- Delayed signing: transaction preview, then signature without a second review
+- Rich error codes in swap context
+
+### Changed
+
+- Signers must be ordered
+- Removal of `THROW` usage
+
+### Removed
+
+- Offchain message format v0, format 2
+
+## [1.13.1] - 2026-01-23
+
+### Changed
+
+- Use of the TLV library from the SDK
+
+### Fixed
+
+- LiFi template identifier
+
+## [1.12.1] - 2025-11-06
+
+### Changed
+
+- The application proposes blind signing instead of a refusal when possible
+
+## [1.12.0] - 2025-10-03
+
+### Added
+
+- Apex P support
+
+### Changed
+
+- Rework of the blind signing flow
+- Rework of the staking UI, with display of the intent
+- Maximum number of parsed instructions increased from 4 to 6
+- Unknown Token-2022 extensions are accepted
+
+## [1.11.1] - 2025-09-16
+
+### Changed
+
+- UI fixes after product review
+
+## [1.11.0] - 2025-08-20
+
+This version is the base of this changelog. Earlier versions are not listed.
+
+### Added
+
+- LiFi swap support
+
+### Changed
+
+- Rework of the UI
+- NBGL library on Nano devices
+- Standard application main and IO stack from the SDK
