@@ -54,16 +54,33 @@ enum idl_encoding {
     IDL_ENCODING_BASE16 = 0x01,
 };
 
-// --- Amount kinds ------------------------------------------------------------
-//
-// An amount is read as an unsigned little-endian integer of at most 64 bits. These two
-// lookups are the single place that decides which kinds qualify and how wide each one
-// is, so a decoder, a descriptor validator and a width inference cannot disagree.
+// --- Integer kinds -----------------------------------------------------------
 
 #include <stddef.h>
 
-// Byte width of an unsigned-integer IDL kind. Returns 0, -1 when the kind is not one.
+// Byte width of an unsigned-integer IDL kind of at most 64 bits, the kinds an amount is read
+// from. Returns 0, -1 when the kind is not one.
 int idl_unsigned_kind_width(uint8_t kind, size_t *out_width);
+
+// Read a little-endian unsigned integer of `kind` from the first bytes of `bytes`. Returns 0, -1
+// when the kind is not an unsigned integer of at most 64 bits or `size` is too small for it.
+int idl_decode_unsigned_le(const uint8_t *bytes, size_t size, uint8_t kind, uint64_t *out);
+
+// Read a Solana ShortU16 varint from the start of `bytes`. Returns 0 with the value and the
+// number of bytes it took, -1 when `size` ends before the varint does.
+int idl_decode_short_u16(const uint8_t *bytes,
+                         size_t size,
+                         uint64_t *out_value,
+                         size_t *out_consumed);
+
+// Read an integer of any integer `kind`, a ShortU16 varint included, whose value is 0 to
+// UINT8_MAX, such as a token scale. Returns 0, -1 when the kind is not an integer, `size` is too
+// small for it, or the value is out of range.
+int idl_decode_integer_le_u8(const uint8_t *bytes, size_t size, uint8_t kind, uint8_t *out);
+
+// Read a descriptor CONSTANT, an unsigned little-endian integer whose byte count is its width,
+// whose value is 0 to UINT8_MAX. Returns 0, -1 otherwise.
+int idl_decode_constant_le_u8(const uint8_t *payload, size_t size, uint8_t *out);
 
 // --- Argument-path step properties -------------------------------------------
 //

@@ -480,11 +480,10 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
         case IDL_KIND_SHORT_U16: {
             // The leaf carries the raw compact-u16 varint bytes; re-decode them.
             uint64_t decoded = 0;
-            for (size_t i = 0; i < leaf->value_size && i < 3; i++) {
-                decoded |= (uint64_t) (leaf->value[i] & 0x7F) << (7 * i);
-                if ((leaf->value[i] & 0x80) == 0) {
-                    break;
-                }
+            size_t consumed = 0;
+            if (idl_decode_short_u16(leaf->value, leaf->value_size, &decoded, &consumed) != 0) {
+                PRINTF("format_leaf: short_u16 varint refused\n");
+                return -1;
             }
             if (print_u64(decoded, value_out, value_out_size) != 0) {
                 PRINTF("format_leaf: short_u16 print_u64 failed\n");
@@ -588,29 +587,6 @@ static int format_leaf(const idl_resolved_leaf_t *leaf, char *value_out, size_t 
     }
 }
 
-// Read a little-endian unsigned integer from leaf bytes into a u64.
-// Returns 0 on success, -1 on unsupported kind or truncation.
-static int read_leaf_u64(const idl_resolved_leaf_t *leaf, uint64_t *out) {
-    size_t width = 0;
-    if (idl_unsigned_kind_width(leaf->kind, &width) != 0) {
-        PRINTF("read_leaf_u64: unsupported kind=%d\n", leaf->kind);
-        return -1;
-    }
-
-    if (leaf->value_size < width) {
-        PRINTF("read_leaf_u64: value truncated (size=%u < width=%u)\n",
-               (unsigned) leaf->value_size,
-               (unsigned) width);
-        return -1;
-    }
-
-    *out = 0;
-    for (size_t i = 0; i < width; i++) {
-        *out |= (uint64_t) leaf->value[i] << (8 * i);
-    }
-    return 0;
-}
-
 // True when `value` equals the maximum of the leaf's unsigned IDL number type.
 static bool leaf_at_unsigned_max(uint8_t kind, uint64_t value) {
     switch (kind) {
@@ -643,7 +619,7 @@ static int format_amount(const idl_resolved_leaf_t *leaf,
                          char *value_out,
                          size_t value_out_size) {
     uint64_t amount;
-    if (read_leaf_u64(leaf, &amount) != 0) {
+    if (idl_decode_unsigned_le(leaf->value, leaf->value_size, leaf->kind, &amount) != 0) {
         PRINTF("format_amount: unsupported leaf kind %d\n", leaf->kind);
         return -1;
     }
@@ -663,12 +639,17 @@ static int format_amount(const idl_resolved_leaf_t *leaf,
 
 // Resolve the ticker and decimal scaling of a PARAM_TOKEN_AMOUNT, per spec "Token amount
 // metadata resolution": the mint's TOKEN_INFO supplies both, an explicit DECIMALS overrides the
-// magnitude. Returns -1 on an unknown mint_source, or when the descriptor names a mint the walk
-// never resolved.
+// magnitude. Returns -1 on an unknown mint_source, when the descriptor names a mint the walk
+// never resolved, or when it declares DECIMALS the instruction does not hold.
 static int resolve_token_display(const cs_format_token_amount_t *fmt,
                                  const uint8_t *mint_pubkey,
+                                 const cs_field_decimals_t *decimals,
                                  const char **symbol_out,
                                  uint8_t *magnitude_out) {
+    if (fmt->has_decimals && !decimals->is_known) {
+        PRINTF("resolve_token_display: declared decimals are unknown\n");
+        return -1;
+    }
     switch (fmt->mint_source) {
         case CS_TOKEN_MINT_NATIVE:
             PRINTF("resolve_token_display: native SOL\n");
@@ -680,7 +661,7 @@ static int resolve_token_display(const cs_format_token_amount_t *fmt,
             *symbol_out = NULL;
             *magnitude_out = 0;
             if (fmt->has_decimals) {
-                *magnitude_out = fmt->decimals;
+                *magnitude_out = decimals->value;
             }
             PRINTF("resolve_token_display: no mint, bare render decimals=%d\n", *magnitude_out);
             return 0;
@@ -701,7 +682,7 @@ static int resolve_token_display(const cs_format_token_amount_t *fmt,
                    symbol == NULL ? "(none)" : symbol,
                    magnitude);
             if (fmt->has_decimals) {
-                magnitude = fmt->decimals;
+                magnitude = decimals->value;
                 PRINTF("resolve_token_display: decimals overridden to %d\n", magnitude);
             }
             if (magnitude < 0) {
@@ -727,11 +708,19 @@ static int resolve_token_display(const cs_format_token_amount_t *fmt,
 static int format_token_amount(const idl_resolved_leaf_t *leaf,
                                const cs_format_token_amount_t *fmt,
                                const uint8_t *mint_pubkey,
+                               const cs_field_decimals_t *decimals,
                                char *value_out,
                                size_t value_out_size) {
     uint64_t amount;
-    if (read_leaf_u64(leaf, &amount) != 0) {
+    if (idl_decode_unsigned_le(leaf->value, leaf->value_size, leaf->kind, &amount) != 0) {
         PRINTF("format_token_amount: unsupported leaf kind %d\n", leaf->kind);
+        return -1;
+    }
+    // Resolved before the MAX_LABEL branch, so a label never stands in for a refused token.
+    const char *symbol;
+    uint8_t magnitude;
+    if (resolve_token_display(fmt, mint_pubkey, decimals, &symbol, &magnitude) != 0) {
+        PRINTF("format_token_amount: token display refused\n");
         return -1;
     }
 
@@ -739,11 +728,6 @@ static int format_token_amount(const idl_resolved_leaf_t *leaf,
     if (fmt->max_label != NULL && leaf_at_unsigned_max(leaf->kind, amount)) {
         status = render_max_label(fmt->max_label, value_out, value_out_size);
     } else {
-        const char *symbol;
-        uint8_t magnitude;
-        if (resolve_token_display(fmt, mint_pubkey, &symbol, &magnitude) != 0) {
-            return -1;
-        }
         status = print_token_amount(amount, symbol, magnitude, value_out, value_out_size);
         if (status != 0) {
             PRINTF("format_token_amount: print_token_amount failed\n");
@@ -864,7 +848,8 @@ static int format_duration(const idl_resolved_leaf_t *leaf,
         }
         total_seconds = (uint64_t) signed_seconds;
     } else {
-        if (read_leaf_u64(leaf, &total_seconds) != 0) {
+        if (idl_decode_unsigned_le(leaf->value, leaf->value_size, leaf->kind, &total_seconds) !=
+            0) {
             PRINTF("format_duration: unsupported leaf kind %d\n", leaf->kind);
             return -1;
         }
@@ -917,7 +902,8 @@ static int format_datetime(const idl_resolved_leaf_t *leaf,
         }
     } else {
         uint64_t unsigned_ticks;
-        if (read_leaf_u64(leaf, &unsigned_ticks) != 0) {
+        if (idl_decode_unsigned_le(leaf->value, leaf->value_size, leaf->kind, &unsigned_ticks) !=
+            0) {
             PRINTF("format_datetime: unsupported leaf kind %d\n", leaf->kind);
             return -1;
         }
@@ -970,7 +956,7 @@ static int format_unit(const idl_resolved_leaf_t *leaf,
                                            value_out_size);
     } else {
         uint64_t amount;
-        if (read_leaf_u64(leaf, &amount) != 0) {
+        if (idl_decode_unsigned_le(leaf->value, leaf->value_size, leaf->kind, &amount) != 0) {
             PRINTF("format_unit: unsupported leaf kind %d\n", leaf->kind);
             return -1;
         }
@@ -1241,6 +1227,7 @@ static int format_string(const idl_resolved_leaf_t *leaf,
 static int format_argument_field(const cs_display_field_t *field,
                                  const idl_resolved_leaf_t *leaf,
                                  const uint8_t *mint_pubkey,
+                                 const cs_field_decimals_t *decimals,
                                  char *value_out,
                                  size_t value_out_size) {
     switch (field->argument.param_type) {
@@ -1254,6 +1241,7 @@ static int format_argument_field(const cs_display_field_t *field,
             return format_token_amount(leaf,
                                        &field->argument.format.token_amount,
                                        mint_pubkey,
+                                       decimals,
                                        value_out,
                                        value_out_size);
 
@@ -1298,6 +1286,7 @@ static int format_argument_field(const cs_display_field_t *field,
 static int format_field(const cs_display_field_t *field,
                         const idl_resolved_leaf_t *leaf,
                         const uint8_t *mint_pubkey,
+                        const cs_field_decimals_t *decimals,
                         char *value_out,
                         size_t value_out_size) {
     if (leaf->value == NULL || leaf->value_size == 0) {
@@ -1307,7 +1296,12 @@ static int format_field(const cs_display_field_t *field,
 
     switch (field->source) {
         case CS_VALUE_SOURCE_ARGUMENT_PATH:
-            return format_argument_field(field, leaf, mint_pubkey, value_out, value_out_size);
+            return format_argument_field(field,
+                                         leaf,
+                                         mint_pubkey,
+                                         decimals,
+                                         value_out,
+                                         value_out_size);
 
         // A CONSTANT field is always the address the descriptor embedded, so both
         // sources render an account, each under the allow-lists its field carries.
@@ -1565,7 +1559,8 @@ static int render_instruction_header(cs_display_instruction_t *display_instructi
 // value it will format. Returns 0 for a formatter that cannot render this field at all.
 static size_t argument_render_capacity(const cs_display_field_t *field,
                                        const idl_resolved_leaf_t *leaf,
-                                       const uint8_t *mint_pubkey) {
+                                       const uint8_t *mint_pubkey,
+                                       const cs_field_decimals_t *decimals) {
     switch (field->argument.param_type) {
         case CS_PARAM_TYPE_RAW:
         case CS_PARAM_TYPE_ENUM:
@@ -1583,6 +1578,7 @@ static size_t argument_render_capacity(const cs_display_field_t *field,
             uint8_t magnitude;
             if (resolve_token_display(&field->argument.format.token_amount,
                                       mint_pubkey,
+                                      decimals,
                                       &symbol,
                                       &magnitude) != 0) {
                 return 0;
@@ -1627,14 +1623,15 @@ static size_t argument_render_capacity(const cs_display_field_t *field,
 // than to a ceiling every field shares. Returns 0 when the field cannot be rendered.
 static size_t field_render_capacity(const cs_display_field_t *field,
                                     const idl_resolved_leaf_t *leaf,
-                                    const uint8_t *mint_pubkey) {
+                                    const uint8_t *mint_pubkey,
+                                    const cs_field_decimals_t *decimals) {
     // format_field answers "<empty>" for a valueless leaf whatever the source says.
     if (leaf->value == NULL || leaf->value_size == 0) {
         return CS_EMPTY_TEXT_SIZE;
     }
     switch (field->source) {
         case CS_VALUE_SOURCE_ARGUMENT_PATH:
-            return argument_render_capacity(field, leaf, mint_pubkey);
+            return argument_render_capacity(field, leaf, mint_pubkey, decimals);
 
         case CS_VALUE_SOURCE_ACCOUNT_PATH:
         case CS_VALUE_SOURCE_CONSTANT:
@@ -1722,7 +1719,8 @@ static int render_field(cs_display_instruction_t *display_instruction,
     // shared buffer.
     size_t capacity = field_render_capacity(&instruction->template->display_fields[field_index],
                                             leaf,
-                                            mint);
+                                            mint,
+                                            &instruction->field_decimals[field_index]);
     if (capacity == 0) {
         PRINTF("render_field: field=%u cannot be rendered\n", (unsigned) field_index);
         return -1;
@@ -1737,6 +1735,7 @@ static int render_field(cs_display_instruction_t *display_instruction,
     if (format_field(&instruction->template->display_fields[field_index],
                      leaf,
                      mint,
+                     &instruction->field_decimals[field_index],
                      rendered->value,
                      capacity) != 0) {
         PRINTF("render_field: format failed field=%u\n", (unsigned) field_index);

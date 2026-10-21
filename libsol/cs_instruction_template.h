@@ -109,6 +109,18 @@ enum cs_token_mint_source {
     CS_TOKEN_MINT_CONSTANT,       // mint embedded as a 32-byte pubkey
 };
 
+// The scale of a TOKEN_AMOUNT. `source` selects the union arm.
+typedef struct cs_token_decimals_s {
+    uint8_t source;  // CS_VALUE_SOURCE_ARGUMENT_PATH or CS_VALUE_SOURCE_CONSTANT
+    union {
+        struct {
+            uint8_t *path;  // heap, sized to path_size; owned by this template
+            uint8_t path_size;
+        } argument;
+        uint8_t constant;
+    };
+} cs_token_decimals_t;
+
 // Format-specific parameters for PARAM_TOKEN_AMOUNT.
 //
 // `mint_source` selects which `ref` arm (if any) identifies the mint whose
@@ -122,8 +134,8 @@ typedef struct cs_format_token_amount_s {
         uint8_t mint[PUBKEY_SIZE];  // CS_TOKEN_MINT_CONSTANT
     } ref;
     bool has_decimals;
-    uint8_t decimals;
-    char *max_label;  // heap, NUL-terminated; owned by this template, NULL when absent
+    cs_token_decimals_t decimals;  // read only when has_decimals is set
+    char *max_label;               // heap, NUL-terminated; owned by this template, NULL when absent
 } cs_format_token_amount_t;
 
 // TrustedNameSource values a descriptor may list in PARAM_TRUSTED_NAME.SOURCES.
@@ -406,9 +418,10 @@ int cs_instruction_template_set_format_amount(uint8_t decimals,
                                               size_t max_label_size);
 
 // Set TOKEN_AMOUNT format parameters on the last added display field, which must have
-// param_type == TOKEN_AMOUNT. The caller gives a fully-validated `format`, copied as a whole.
-// `format->max_label` is ignored: the template owns a heap copy of `max_label` (max_label_size
-// bytes, absent when the size is 0). Returns 0, -1 on no matching field or allocation failure.
+// param_type == TOKEN_AMOUNT. The caller gives a fully-validated `format` whose argument path
+// in `decimals` is borrowed and deep-copied. `format->max_label` is
+// ignored: the template owns a heap copy of `max_label` (max_label_size bytes, absent when the
+// size is 0). Returns 0, -1 on no matching field or allocation failure.
 int cs_instruction_template_set_format_token_amount(const cs_format_token_amount_t *format,
                                                     const uint8_t *max_label,
                                                     size_t max_label_size);

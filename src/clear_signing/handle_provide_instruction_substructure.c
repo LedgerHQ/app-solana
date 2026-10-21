@@ -678,8 +678,6 @@ static int register_param_amount(const display_field_out_t *display_field, const
     return 0;
 }
 
-// Register a PARAM_TOKEN_AMOUNT display field. An ACCOUNT_PATH value is rendered
-// as a base58 address instead of a formatted token amount.
 static int register_param_token_amount(const display_field_out_t *display_field,
                                        const char *field_name) {
     param_token_amount_out_t param = {0};
@@ -752,21 +750,42 @@ static int register_param_token_amount(const display_field_out_t *display_field,
             format.mint_source = CS_TOKEN_MINT_NONE;
         }
 
-        // Optional DECIMALS override: replaces the mint's default magnitude. Only a
-        // CONSTANT single byte is a usable override; anything else is refused.
         if (has_decimals) {
             cs_value_t decimals;
             if (extract_value(&param.decimals, &decimals) != 0) {
                 return -1;
             }
-            if (decimals.source != CS_VALUE_SOURCE_CONSTANT || decimals.payload.size != 1) {
-                PRINTF("substructure: DECIMALS must be a 1-byte CONSTANT (source %d size %d)\n",
-                       decimals.source,
-                       decimals.payload.size);
+            // A path is read per instruction at finalize; a CONSTANT is read here, once.
+            if (decimals.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+                if (decimals.payload.size == 0 || decimals.payload.size > UINT8_MAX) {
+                    PRINTF("substructure: DECIMALS argument path size %u out of range\n",
+                           decimals.payload.size);
+                    return -1;
+                }
+                PRINTF("substructure: DECIMALS argument path %.*H\n",
+                       decimals.payload.size,
+                       decimals.payload.ptr);
+                format.decimals.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+                format.decimals.argument.path = (uint8_t *) decimals.payload.ptr;
+                format.decimals.argument.path_size = (uint8_t) decimals.payload.size;
+            } else if (decimals.source == CS_VALUE_SOURCE_CONSTANT) {
+                if (idl_decode_constant_le_u8(decimals.payload.ptr,
+                                              decimals.payload.size,
+                                              &format.decimals.constant) != 0) {
+                    PRINTF("substructure: DECIMALS constant refused (size %u)\n",
+                           decimals.payload.size);
+                    return -1;
+                }
+                PRINTF("substructure: DECIMALS constant=%d\n", format.decimals.constant);
+                format.decimals.source = CS_VALUE_SOURCE_CONSTANT;
+            } else {
+                PRINTF("substructure: DECIMALS source %d resolves to no integer\n",
+                       decimals.source);
                 return -1;
             }
             format.has_decimals = true;
-            format.decimals = decimals.payload.ptr[0];
+        } else {
+            PRINTF("substructure: no DECIMALS\n");
         }
 
         if (cs_instruction_template_set_format_token_amount(&format,
@@ -776,11 +795,15 @@ static int register_param_token_amount(const display_field_out_t *display_field,
             return -1;
         }
 
-        PRINTF("substructure: registered TOKEN_AMOUNT path %.*H mint_source=%d name=%s\n",
-               value.payload.size,
-               value.payload.ptr,
-               format.mint_source,
-               field_name);
+        PRINTF(
+            "substructure: registered TOKEN_AMOUNT path %.*H mint_source=%d has_decimals=%d "
+            "decimals_source=%d name=%s\n",
+            value.payload.size,
+            value.payload.ptr,
+            format.mint_source,
+            format.has_decimals,
+            format.decimals.source,
+            field_name);
     } else {
         PRINTF("substructure: PARAM_TOKEN_AMOUNT requires an ARGUMENT path, got %d\n",
                value.source);
@@ -2033,6 +2056,19 @@ static int check_template_paths_inner(const cs_instruction_template_t *template)
                            template->display_fields[f].argument.path_size,
                            true) != 0) {
             PRINTF("substructure: display field %d path names no value\n", (int) f);
+            return -1;
+        }
+        if (template->display_fields[f].argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT &&
+            template->display_fields[f].argument.format.token_amount.has_decimals &&
+            template->display_fields[f].argument.format.token_amount.decimals.source ==
+                CS_VALUE_SOURCE_ARGUMENT_PATH &&
+            idl_path_check(
+                template->program_id,
+                template->display_fields[f].argument.format.token_amount.decimals.argument.path,
+                template->display_fields[f]
+                    .argument.format.token_amount.decimals.argument.path_size,
+                false) != 0) {
+            PRINTF("substructure: display field %u decimals path names no value\n", f);
             return -1;
         }
     }

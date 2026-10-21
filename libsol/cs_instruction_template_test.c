@@ -988,6 +988,114 @@ static void test_set_format_no_builder(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// An ARGUMENT_PATH DECIMALS is deep-copied into the template and freed on reset.
+static void test_set_format_token_amount_argument_decimals(void) {
+    printf("  test_set_format_token_amount_argument_decimals\n");
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+
+    const uint8_t path[] = {0x01, 0x02};
+    assert(cs_instruction_template_add_display_path(path,
+                                                    sizeof(path),
+                                                    CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                                    "Amount") == 0);
+    cs_format_token_amount_t format = {0};
+    format.mint_source = CS_TOKEN_MINT_NONE;
+    uint8_t decimals_path[] = {0x01, 0x01};
+    format.has_decimals = true;
+    format.decimals.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    format.decimals.argument.path = decimals_path;
+    format.decimals.argument.path_size = sizeof(decimals_path);
+    assert(cs_instruction_template_set_format_token_amount(&format, NULL, 0) == 0);
+    assert(builder->display_fields[0].argument.format.token_amount.has_decimals);
+    assert(builder->display_fields[0].argument.format.token_amount.decimals.source ==
+           CS_VALUE_SOURCE_ARGUMENT_PATH);
+    assert(builder->display_fields[0].argument.format.token_amount.decimals.argument.path_size ==
+           sizeof(decimals_path));
+    assert(builder->display_fields[0].argument.format.token_amount.decimals.argument.path !=
+           decimals_path);
+    assert(memcmp(builder->display_fields[0].argument.format.token_amount.decimals.argument.path,
+                  decimals_path,
+                  sizeof(decimals_path)) == 0);
+    assert(builder->display_fields[0].argument.format.token_amount.max_label == NULL);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A CONSTANT DECIMALS keeps its value: it shares memory with the path the setter clears.
+static void test_set_format_token_amount_constant_decimals(void) {
+    printf("  test_set_format_token_amount_constant_decimals\n");
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+
+    const uint8_t path[] = {0x01, 0x02};
+    assert(cs_instruction_template_add_display_path(path,
+                                                    sizeof(path),
+                                                    CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                                    "Amount") == 0);
+    cs_format_token_amount_t format = {0};
+    format.mint_source = CS_TOKEN_MINT_NONE;
+    format.has_decimals = true;
+    format.decimals.source = CS_VALUE_SOURCE_CONSTANT;
+    format.decimals.constant = 6;
+    const char label[] = "Unlimited";
+    assert(cs_instruction_template_set_format_token_amount(&format,
+                                                           (const uint8_t *) label,
+                                                           strlen(label)) == 0);
+    assert(builder->display_fields[0].argument.format.token_amount.decimals.source ==
+           CS_VALUE_SOURCE_CONSTANT);
+    assert(builder->display_fields[0].argument.format.token_amount.decimals.constant == 6);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Set a label and an ARGUMENT_PATH DECIMALS with `successful_allocations` allocations allowed.
+static void set_token_amount_with_failing_allocation(int successful_allocations) {
+    mock_mem_reset();
+    cs_instruction_template_table_reset();
+
+    cs_instruction_template_t *builder = cs_instruction_template_open(TARGET_HASH);
+    assert(builder != NULL);
+
+    const uint8_t path[] = {0x01, 0x02};
+    assert(cs_instruction_template_add_display_path(path,
+                                                    sizeof(path),
+                                                    CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                                    "Amount") == 0);
+    cs_format_token_amount_t format = {0};
+    format.mint_source = CS_TOKEN_MINT_NONE;
+    const char label[] = "Unlimited";
+    uint8_t decimals_path[] = {0x01, 0x01};
+    format.has_decimals = true;
+    format.decimals.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    format.decimals.argument.path = decimals_path;
+    format.decimals.argument.path_size = sizeof(decimals_path);
+    mock_mem_fail_after(successful_allocations);
+    assert(cs_instruction_template_set_format_token_amount(&format,
+                                                           (const uint8_t *) label,
+                                                           strlen(label)) == -1);
+    assert(builder->display_fields[0].argument.format.token_amount.max_label == NULL);
+    mock_mem_fail_after(-1);
+
+    cs_instruction_template_table_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// A setter that fails on the path copy or on the label copy leaves nothing behind after reset.
+static void test_set_format_token_amount_decimals_alloc_fail(void) {
+    printf("  test_set_format_token_amount_decimals_alloc_fail\n");
+    set_token_amount_with_failing_allocation(0);
+    set_token_amount_with_failing_allocation(1);
+}
+
 // ---- Main -------------------------------------------------------------------
 
 int main(void) {
@@ -1037,6 +1145,9 @@ int main(void) {
     test_param_type_token_amount();
     test_set_format_amount_wrong_type();
     test_set_format_no_builder();
+    test_set_format_token_amount_argument_decimals();
+    test_set_format_token_amount_constant_decimals();
+    test_set_format_token_amount_decimals_alloc_fail();
     printf("  All passed!\\n");
     return 0;
 }

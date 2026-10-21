@@ -371,6 +371,7 @@ enum walk_scatter_kind {
     WALK_SCATTER_RESET_MINT,
     WALK_SCATTER_HIDE_TARGET,
     WALK_SCATTER_OWNER,
+    WALK_SCATTER_FIELD_DECIMALS,
 };
 
 typedef struct walk_scatter_target_s {
@@ -432,6 +433,20 @@ static int register_argument_paths(const cs_instruction_template_t *template,
                                                  template->display_fields[f].argument.path_size,
                                                  WALK_SCATTER_DISPLAY_FIELD,
                                                  f);
+            // ARGUMENT_PATH is the zero source, so only has_decimals says a path is there.
+            if (register_status == 0 &&
+                template->display_fields[f].argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT &&
+                template->display_fields[f].argument.format.token_amount.has_decimals &&
+                template->display_fields[f].argument.format.token_amount.decimals.source ==
+                    CS_VALUE_SOURCE_ARGUMENT_PATH) {
+                register_status = match_set_register(
+                    match_set,
+                    template->display_fields[f].argument.format.token_amount.decimals.argument.path,
+                    template->display_fields[f]
+                        .argument.format.token_amount.decimals.argument.path_size,
+                    WALK_SCATTER_FIELD_DECIMALS,
+                    f);
+            }
         }
     }
     for (size_t p = 0; p < template->port_count && register_status == 0; p++) {
@@ -860,6 +875,26 @@ static int resolve_reset_mints_for_instruction(const cs_transaction_t *cs_tx,
     return 0;
 }
 
+// Copy the CONSTANT DECIMALS of every TOKEN_AMOUNT display field into the result.
+static void copy_constant_field_decimals(const cs_instruction_template_t *template,
+                                         cs_instruction_result_t *result) {
+    PRINTF("finalize cs: copy constant field decimals\n");
+    for (size_t f = 0; f < template->display_field_count; f++) {
+        if (template->display_fields[f].source == CS_VALUE_SOURCE_ARGUMENT_PATH &&
+            template->display_fields[f].argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT &&
+            template->display_fields[f].argument.format.token_amount.has_decimals &&
+            template->display_fields[f].argument.format.token_amount.decimals.source ==
+                CS_VALUE_SOURCE_CONSTANT) {
+            result->field_decimals[f].value = template->display_fields[f]
+                                                  .argument.format.token_amount.decimals.constant;
+            result->field_decimals[f].is_known = true;
+            PRINTF("finalize cs: field %u constant decimals=%d\n",
+                   f,
+                   result->field_decimals[f].value);
+        }
+    }
+}
+
 // Fill one result slot from one parsed instruction. Returns 0, -1 on error.
 static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                                   const MessageHeader *header,
@@ -996,6 +1031,23 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                     return -1;
                 } else {
                     owner_walker_pubkey = leaf->value;
+                }
+                break;
+            case WALK_SCATTER_FIELD_DECIMALS:
+                // An absent scale is not an error here: it stays unknown.
+                if (outcome == SLOT_OUTCOME_ABSENT) {
+                    PRINTF("finalize cs: field %u decimals are absent\n", index);
+                } else if (idl_decode_integer_le_u8(leaf->value,
+                                                    leaf->value_size,
+                                                    leaf->kind,
+                                                    &result->field_decimals[index].value) != 0) {
+                    PRINTF("finalize cs: field %u decimals are not a scale\n", index);
+                    return -1;
+                } else {
+                    result->field_decimals[index].is_known = true;
+                    PRINTF("finalize cs: field %u decimals=%d\n",
+                           index,
+                           result->field_decimals[index].value);
                 }
                 break;
             default:
@@ -1165,6 +1217,7 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                 return -1;
         }
     }
+    copy_constant_field_decimals(template, result);
     resolve_port_display_mints(result, mint_map);
     if (resolve_port_mints_for_instruction(cs_tx,
                                            header,
@@ -1252,7 +1305,9 @@ static int walk_instruction(const cs_transaction_t *cs_tx,
         alloc_ok = APP_MEM_CALLOC((void **) &result->resolved,
                                   field_count * sizeof(*result->resolved)) &&
                    APP_MEM_CALLOC((void **) &result->field_mint,
-                                  field_count * sizeof(*result->field_mint));
+                                  field_count * sizeof(*result->field_mint)) &&
+                   APP_MEM_CALLOC((void **) &result->field_decimals,
+                                  field_count * sizeof(*result->field_decimals));
     }
     if (alloc_ok && template->port_count > 0) {
         alloc_ok = APP_MEM_CALLOC((void **) &result->resolved_ports,
@@ -1520,6 +1575,9 @@ static void free_walked_instructions(cs_instruction_result_t *walked_instruction
         }
         if (walked_instructions[i].resolved_ports != NULL) {
             APP_MEM_FREE_AND_NULL((void **) &walked_instructions[i].resolved_ports);
+        }
+        if (walked_instructions[i].field_decimals != NULL) {
+            APP_MEM_FREE_AND_NULL((void **) &walked_instructions[i].field_decimals);
         }
         if (walked_instructions[i].field_mint != NULL) {
             APP_MEM_FREE_AND_NULL((void **) &walked_instructions[i].field_mint);

@@ -178,30 +178,6 @@ static size_t count_directional_ports(const cs_instruction_result_t *item, uint8
     return count;
 }
 
-// Read an amount's raw bytes as a number. Returns 0, -1 when the kind is not an
-// unsigned integer or the bytes are too few for it.
-static int decode_le_amount(const uint8_t *amount_le,
-                            size_t amount_size,
-                            uint8_t leaf_kind,
-                            uint64_t *out) {
-    // The kind fixes the width, not the byte count: a leaf may sit inside a longer
-    // buffer, so only the first `width` bytes belong to this amount.
-    size_t width = 0;
-    if (idl_unsigned_kind_width(leaf_kind, &width) != 0) {
-        PRINTF("decode_le_amount: unsupported leaf kind=%d\n", leaf_kind);
-        return -1;
-    }
-    if (amount_le == NULL || amount_size < width) {
-        PRINTF("decode_le_amount: truncated (size=%d width=%d)\n", (int) amount_size, (int) width);
-        return -1;
-    }
-    *out = 0;
-    for (size_t i = 0; i < width; i++) {
-        *out |= (uint64_t) amount_le[i] << (8 * i);
-    }
-    return 0;
-}
-
 static bool port_has_token(const cs_resolved_port_t *port) {
     // A descriptor states NULL when the port is a creation placeholder, which asserts no
     // token identity and so contradicts nothing another port claims.
@@ -236,8 +212,10 @@ static bool port_amount_is_zero(const cs_resolved_port_t *port) {
         return false;
     }
     uint64_t amount = 0;
-    if (decode_le_amount(port->amount_le, port->amount_size, port->amount_leaf_kind, &amount) !=
-        0) {
+    if (idl_decode_unsigned_le(port->amount_le,
+                               port->amount_size,
+                               port->amount_leaf_kind,
+                               &amount) != 0) {
         PRINTF("port_amount_is_zero: amount undecodable\n");
         return false;
     }
@@ -535,14 +513,14 @@ static enum cs_merge_rule classify_junction_leg(const cs_resolved_port_t *output
     }
     uint64_t output_amount = 0;
     uint64_t input_amount = 0;
-    if (decode_le_amount(output_port->amount_le,
-                         output_port->amount_size,
-                         output_port->amount_leaf_kind,
-                         &output_amount) != 0 ||
-        decode_le_amount(input_port->amount_le,
-                         input_port->amount_size,
-                         input_port->amount_leaf_kind,
-                         &input_amount) != 0) {
+    if (idl_decode_unsigned_le(output_port->amount_le,
+                               output_port->amount_size,
+                               output_port->amount_leaf_kind,
+                               &output_amount) != 0 ||
+        idl_decode_unsigned_le(input_port->amount_le,
+                               input_port->amount_size,
+                               input_port->amount_leaf_kind,
+                               &input_amount) != 0) {
         PRINTF("classify_junction_leg: amount decode failed, no rule\n");
         return CS_MERGE_RULE_NONE;
     }
@@ -982,8 +960,10 @@ static void known_balance_set(merge_scratch_t *scratch,
 
 static bool known_balance_is_zero(const known_balance_t *known) {
     uint64_t balance = 0;
-    if (decode_le_amount(known->amount_le, known->amount_size, known->amount_leaf_kind, &balance) !=
-        0) {
+    if (idl_decode_unsigned_le(known->amount_le,
+                               known->amount_size,
+                               known->amount_leaf_kind,
+                               &balance) != 0) {
         PRINTF("known_balance_is_zero: balance undecodable\n");
         return false;
     }
@@ -1303,10 +1283,10 @@ static bool reset_establishes_empty_account(const cs_resolved_reset_t *resolved)
         return true;
     }
     uint64_t balance = 0;
-    if (decode_le_amount(resolved->amount_le,
-                         resolved->amount_size,
-                         resolved->amount_leaf_kind,
-                         &balance) != 0) {
+    if (idl_decode_unsigned_le(resolved->amount_le,
+                               resolved->amount_size,
+                               resolved->amount_leaf_kind,
+                               &balance) != 0) {
         PRINTF("reset_establishes_empty_account: reset value undecodable\n");
         return false;
     }
@@ -2709,14 +2689,14 @@ static bool port_effect_is_covered(const cs_resolved_port_t *hidden_port,
     if (hidden_port->amount_le != NULL) {
         uint64_t hidden_amount = 0;
         uint64_t visible_amount = 0;
-        if (decode_le_amount(hidden_port->amount_le,
-                             hidden_port->amount_size,
-                             hidden_port->amount_leaf_kind,
-                             &hidden_amount) != 0 ||
-            decode_le_amount(visible_port->amount_le,
-                             visible_port->amount_size,
-                             visible_port->amount_leaf_kind,
-                             &visible_amount) != 0) {
+        if (idl_decode_unsigned_le(hidden_port->amount_le,
+                                   hidden_port->amount_size,
+                                   hidden_port->amount_leaf_kind,
+                                   &hidden_amount) != 0 ||
+            idl_decode_unsigned_le(visible_port->amount_le,
+                                   visible_port->amount_size,
+                                   visible_port->amount_leaf_kind,
+                                   &visible_amount) != 0) {
             PRINTF("port_effect_is_covered: amount undecodable\n");
             return false;
         }

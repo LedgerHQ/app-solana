@@ -1,49 +1,206 @@
 #include "idl_kinds.h"
 #include "os_print.h"
 
-// The IDL kinds an amount may be read from, and the byte width of each. Amounts are unsigned
-// and at most 64 bits, because the decoders cannot produce a signed or wider number. Both
-// lookups use this one table, so their users cannot disagree about which kinds qualify.
+// The fixed-width IDL integer kinds, with the byte width and the signedness of each.
 static const struct {
     uint8_t kind;
     uint8_t width;
-} G_idl_unsigned_kinds[] = {
-    {IDL_KIND_U8, 1},
-    {IDL_KIND_U16, 2},
-    {IDL_KIND_U32, 4},
-    {IDL_KIND_U64, 8},
+    bool is_signed;
+} G_idl_integer_kinds[] = {
+    {IDL_KIND_U8, 1, false},
+    {IDL_KIND_U16, 2, false},
+    {IDL_KIND_U32, 4, false},
+    {IDL_KIND_U64, 8, false},
+    {IDL_KIND_U128, 16, false},
+    {IDL_KIND_I8, 1, true},
+    {IDL_KIND_I16, 2, true},
+    {IDL_KIND_I32, 4, true},
+    {IDL_KIND_I64, 8, true},
+    {IDL_KIND_I128, 16, true},
 };
 
+#define IDL_INTEGER_KIND_COUNT (sizeof(G_idl_integer_kinds) / sizeof(*G_idl_integer_kinds))
+
+// Whether table entry `i` is an unsigned kind a uint64_t can hold.
+static bool is_u64_decodable_entry(size_t i) {
+    return !G_idl_integer_kinds[i].is_signed && G_idl_integer_kinds[i].width <= sizeof(uint64_t);
+}
+
 int idl_unsigned_kind_width(uint8_t kind, size_t *out_width) {
-    // Answers two questions at once: a kind absent from the table is one no amount may use,
+    // Answers two questions at once: a kind this lookup refuses is one no amount may use,
     // which is why callers validating a leaf can ignore the width they get back.
-    for (size_t i = 0; i < sizeof(G_idl_unsigned_kinds) / sizeof(*G_idl_unsigned_kinds); i++) {
-        if (G_idl_unsigned_kinds[i].kind == kind) {
-            *out_width = G_idl_unsigned_kinds[i].width;
-            PRINTF("idl_unsigned_kind_width: kind=%d width=%d\n",
-                   kind,
-                   G_idl_unsigned_kinds[i].width);
-            return 0;
+    bool found = false;
+    for (size_t i = 0; i < IDL_INTEGER_KIND_COUNT && !found; i++) {
+        if (G_idl_integer_kinds[i].kind == kind && is_u64_decodable_entry(i)) {
+            *out_width = G_idl_integer_kinds[i].width;
+            found = true;
         }
     }
-    PRINTF("idl_unsigned_kind_width: kind %d is not an unsigned integer\n", kind);
-    return -1;
+    if (!found) {
+        PRINTF("idl_unsigned_kind_width: kind %d is not an unsigned integer\n", kind);
+        return -1;
+    }
+    PRINTF("idl_unsigned_kind_width: kind=%d width=%u\n", kind, *out_width);
+    return 0;
 }
 
 int idl_unsigned_kind_for_width(size_t width, uint8_t *out_kind) {
     // The reverse lookup, for a number embedded in a descriptor with no kind of its own,
     // where the byte count is the only thing that says how wide it is.
-    for (size_t i = 0; i < sizeof(G_idl_unsigned_kinds) / sizeof(*G_idl_unsigned_kinds); i++) {
-        if (G_idl_unsigned_kinds[i].width == width) {
-            *out_kind = G_idl_unsigned_kinds[i].kind;
-            PRINTF("idl_unsigned_kind_for_width: width=%d kind=%d\n",
-                   (int) width,
-                   G_idl_unsigned_kinds[i].kind);
-            return 0;
+    bool found = false;
+    for (size_t i = 0; i < IDL_INTEGER_KIND_COUNT && !found; i++) {
+        if (G_idl_integer_kinds[i].width == width && is_u64_decodable_entry(i)) {
+            *out_kind = G_idl_integer_kinds[i].kind;
+            found = true;
         }
     }
-    PRINTF("idl_unsigned_kind_for_width: %d bytes is not an integer width\n", (int) width);
-    return -1;
+    if (!found) {
+        PRINTF("idl_unsigned_kind_for_width: %u bytes is not an integer width\n", width);
+        return -1;
+    }
+    PRINTF("idl_unsigned_kind_for_width: width=%u kind=%d\n", width, *out_kind);
+    return 0;
+}
+
+int idl_decode_unsigned_le(const uint8_t *bytes, size_t size, uint8_t kind, uint64_t *out) {
+    // The kind fixes the width, not the byte count: a leaf may sit inside a longer buffer, so
+    // only the first `width` bytes belong to this number.
+    size_t width = 0;
+    if (idl_unsigned_kind_width(kind, &width) != 0) {
+        PRINTF("idl_decode_unsigned_le: unsupported kind=%d\n", kind);
+        return -1;
+    }
+    if (bytes == NULL || size < width) {
+        PRINTF("idl_decode_unsigned_le: truncated (size=%u width=%u)\n", size, width);
+        return -1;
+    }
+    *out = 0;
+    for (size_t i = 0; i < width; i++) {
+        *out |= (uint64_t) bytes[i] << (8 * i);
+    }
+    PRINTF("idl_decode_unsigned_le: kind=%d width=%u\n", kind, width);
+    return 0;
+}
+
+// Find the width and signedness of a fixed-width integer kind. Returns 0, -1 when the kind is
+// not one.
+static int integer_kind_layout(uint8_t kind, size_t *out_width, bool *out_is_signed) {
+    bool found = false;
+    for (size_t i = 0; i < IDL_INTEGER_KIND_COUNT && !found; i++) {
+        if (G_idl_integer_kinds[i].kind == kind) {
+            *out_width = G_idl_integer_kinds[i].width;
+            *out_is_signed = G_idl_integer_kinds[i].is_signed;
+            found = true;
+        }
+    }
+    if (!found) {
+        PRINTF("integer_kind_layout: kind %d is not a fixed-width integer\n", kind);
+        return -1;
+    }
+    PRINTF("integer_kind_layout: kind=%d width=%u signed=%d\n", kind, *out_width, *out_is_signed);
+    return 0;
+}
+
+// Read a fixed-width little-endian integer whose value is 0 to UINT8_MAX. Returns 0, -1.
+static int decode_fixed_integer_le_u8(const uint8_t *bytes,
+                                      size_t size,
+                                      uint8_t kind,
+                                      uint8_t *out) {
+    size_t width = 0;
+    bool is_signed = false;
+    if (integer_kind_layout(kind, &width, &is_signed) != 0) {
+        PRINTF("decode_fixed_integer_le_u8: unsupported kind=%d\n", kind);
+        return -1;
+    }
+    if (bytes == NULL || size < width) {
+        PRINTF("decode_fixed_integer_le_u8: truncated (size=%u width=%u)\n", size, width);
+        return -1;
+    }
+    // Any set byte above the first is a value over UINT8_MAX or, for a signed kind, a negative
+    // value, so the first byte alone holds every accepted value.
+    for (size_t i = 1; i < width; i++) {
+        if (bytes[i] != 0) {
+            PRINTF("decode_fixed_integer_le_u8: byte %u is set, value out of range\n", i);
+            return -1;
+        }
+    }
+    if (is_signed && width == 1 && bytes[0] > INT8_MAX) {
+        PRINTF("decode_fixed_integer_le_u8: negative I8 value\n");
+        return -1;
+    }
+    *out = bytes[0];
+    PRINTF("decode_fixed_integer_le_u8: kind=%d value=%d\n", kind, *out);
+    return 0;
+}
+
+int idl_decode_short_u16(const uint8_t *bytes,
+                         size_t size,
+                         uint64_t *out_value,
+                         size_t *out_consumed) {
+    // 7 bits per byte, the high bit set on every byte but the last, at most 3 bytes.
+    uint64_t value = 0;
+    bool complete = false;
+    size_t consumed = 0;
+    while (consumed < 3 && !complete) {
+        if (bytes == NULL || consumed >= size) {
+            PRINTF("idl_decode_short_u16: truncated at byte %u (size=%u)\n", consumed, size);
+            return -1;
+        }
+        value |= (uint64_t) (bytes[consumed] & 0x7F) << (7 * consumed);
+        complete = (bytes[consumed] & 0x80) == 0;
+        consumed++;
+    }
+    *out_value = value;
+    *out_consumed = consumed;
+    PRINTF("idl_decode_short_u16: value=%llu consumed=%u\n", value, consumed);
+    return 0;
+}
+
+// Read a ShortU16 varint whose value is 0 to UINT8_MAX. Returns 0, -1.
+static int decode_short_u16_u8(const uint8_t *bytes, size_t size, uint8_t *out) {
+    uint64_t value = 0;
+    size_t consumed = 0;
+    if (idl_decode_short_u16(bytes, size, &value, &consumed) != 0) {
+        PRINTF("decode_short_u16_u8: varint refused\n");
+        return -1;
+    }
+    if (value > UINT8_MAX) {
+        PRINTF("decode_short_u16_u8: value %llu out of range\n", value);
+        return -1;
+    }
+    *out = (uint8_t) value;
+    PRINTF("decode_short_u16_u8: value=%d\n", *out);
+    return 0;
+}
+
+int idl_decode_integer_le_u8(const uint8_t *bytes, size_t size, uint8_t kind, uint8_t *out) {
+    int status;
+    if (kind == IDL_KIND_SHORT_U16) {
+        PRINTF("idl_decode_integer_le_u8: ShortU16 varint\n");
+        status = decode_short_u16_u8(bytes, size, out);
+    } else {
+        PRINTF("idl_decode_integer_le_u8: fixed-width kind=%d\n", kind);
+        status = decode_fixed_integer_le_u8(bytes, size, kind, out);
+    }
+    if (status != 0) {
+        PRINTF("idl_decode_integer_le_u8: kind=%d refused\n", kind);
+        return -1;
+    }
+    return 0;
+}
+
+int idl_decode_constant_le_u8(const uint8_t *payload, size_t size, uint8_t *out) {
+    uint8_t kind = 0;
+    if (idl_unsigned_kind_for_width(size, &kind) != 0) {
+        PRINTF("idl_decode_constant_le_u8: %u bytes is not an integer width\n", size);
+        return -1;
+    }
+    if (idl_decode_integer_le_u8(payload, size, kind, out) != 0) {
+        PRINTF("idl_decode_constant_le_u8: constant refused\n");
+        return -1;
+    }
+    PRINTF("idl_decode_constant_le_u8: value=%d\n", *out);
+    return 0;
 }
 
 size_t idl_kind_step_width(uint8_t parent_kind, uint8_t disc_kind) {

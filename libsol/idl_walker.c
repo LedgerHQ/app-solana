@@ -9,6 +9,7 @@
 
 #include "idl_walker.h"
 #include "idl_inline.h"
+#include "idl_kinds.h"
 #include "idl_path.h"
 #include "idl_pool.h"
 #include "cs_enum_cache.h"
@@ -650,20 +651,16 @@ static bool fits_in_remaining(const walk_ctx_t *walk, uint64_t size) {
 // Read a Solana ShortU16 varint (1-3 bytes) from the cursor, advancing it.
 // Returns false on a read past the end of the data.
 static bool read_short_u16(walk_ctx_t *walk, uint64_t *out) {
-    uint64_t value = 0;
-    for (int i = 0; i < 3; i++) {
-        if (walk->cursor >= walk->data_size) {
-            PRINTF("idl_walker: SHORT_U16 read past end of data\n");
-            return false;
-        }
-        uint8_t byte = walk->data[walk->cursor++];
-        value |= (uint64_t) (byte & 0x7F) << (7 * i);
-        if ((byte & 0x80) == 0) {
-            break;
-        }
+    size_t consumed = 0;
+    if (idl_decode_short_u16(walk->data + walk->cursor,
+                             walk->data_size - walk->cursor,
+                             out,
+                             &consumed) != 0) {
+        PRINTF("idl_walker: SHORT_U16 read past end of data\n");
+        return false;
     }
-    *out = value;
-    PRINTF("idl_walker: read SHORT_U16 value=%llu cursor=%d\n", value, walk->cursor);
+    walk->cursor += consumed;
+    PRINTF("idl_walker: read SHORT_U16 value=%llu cursor=%d\n", *out, walk->cursor);
     return true;
 }
 // Read a little-endian unsigned integer of the given primitive `kind` (or a
