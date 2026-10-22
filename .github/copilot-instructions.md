@@ -137,6 +137,12 @@ On-chain refusal of a signed transaction poses no threat to safety of assets, th
 
 Coding patterns described here are more important than uniformity cross applications.
 
+### Changelog
+
+You are to maintain the CHANGELOG.md as the application is developed
+- Only write >= medium value changes, do not drown it in noise
+- Stay concise, the Changelog should not paraphrase the code
+
 ### Logging
 
 - YOU DO NOT WRITE ENOUGH LOGS. FIGHT THIS BIAS.

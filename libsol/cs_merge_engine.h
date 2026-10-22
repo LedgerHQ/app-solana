@@ -102,6 +102,13 @@ typedef struct cs_resolved_reset_s {
     bool applicable;
 } cs_resolved_reset_t;
 
+// The scale of one TOKEN_AMOUNT display field with DECIMALS, resolved for one instruction.
+// `is_known` is false when the instruction data does not hold the scale.
+typedef struct cs_field_decimals_s {
+    bool is_known;
+    uint8_t value;
+} cs_field_decimals_t;
+
 // Per-instruction walk result: the template that matched and the resolved
 // display-field leaf values plus the resolved merge-engine substructures.
 typedef struct cs_instruction_result_s {
@@ -130,6 +137,9 @@ typedef struct cs_instruction_result_s {
     // indexed like `resolved`. Non-NULL entry only for TOKEN_AMOUNT fields whose
     // TOKEN reference resolved to a mint.
     const uint8_t **field_mint;
+    // Per display-field resolved scale, heap array sized to resolved_count, indexed like
+    // `resolved`. Read only for TOKEN_AMOUNT fields with DECIMALS.
+    cs_field_decimals_t *field_decimals;
     // Parallel resolved arrays, sized to the template's port / hide_rule /
     // account_reset counts. Owned by the finalize walk.
     cs_resolved_port_t *resolved_ports;

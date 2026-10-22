@@ -322,15 +322,21 @@ def _build_amount_display_field(argument_path: bytes, decimals: int, name: str, 
 
 
 def _build_token_amount_display_field(argument_path: bytes, is_native: bool, name: str, *,
-                                      max_label: str = None) -> bytes:
+                                      max_label: str = None, decimals_source: int = None,
+                                      decimals_payload: bytes = None) -> bytes:
     """A DISPLAY_FIELD with PARAM_TOKEN_AMOUNT: native SOL or unknown token.
-    An optional MAX_LABEL is rendered when the raw leaf is at its type maximum."""
+    An optional MAX_LABEL is rendered when the raw leaf is at its type maximum.
+    An optional DECIMALS VALUE gives the scale."""
     value_tlv = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ARGUMENT_PATH)
                  + format_tlv(ValueTag.PAYLOAD, argument_path))
     param_token = (format_tlv(PARAM_TAG_VERSION, 1)
                    + format_tlv(PARAM_TAG_VALUE, value_tlv))
     if is_native:
         param_token += format_tlv(PARAM_TAG_IS_NATIVE, 1)
+    if decimals_source is not None:
+        decimals_value = (format_tlv(ValueTag.SOURCE, decimals_source)
+                          + format_tlv(ValueTag.PAYLOAD, decimals_payload))
+        param_token += format_tlv(PARAM_TOKEN_TAG_DECIMALS, decimals_value)
     if max_label is not None:
         param_token += format_tlv(PARAM_TOKEN_TAG_MAX_LABEL, max_label)
     return (format_tlv(DISPLAY_FIELD_TAG_VERSION, 1)
@@ -6861,4 +6867,112 @@ def test_substructure_step_out_of_range_rejected(backend, sol):
     with pytest.raises(ExceptionRAPDU) as exc_info:
         sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
     assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
+def _bridge_option_instruction_data(u32_value: int) -> bytes:
+    """BRIDGE_OPTION_POOL data with the option set to None."""
+    return BRIDGE_DISCRIMINATOR + struct.pack("<I", u32_value) + b'\x00'
+
+
+def _provide_decimals_instruction(sol, pool: bytes, data: bytes, amount_path: bytes,
+                                  decimals_source: int, decimals_payload: bytes) -> bytes:
+    """Start a session and send the instruction info of a TOKEN_AMOUNT field with DECIMALS and
+    no TOKEN. Returns the display field, which the caller sends."""
+    message = _craft_single_instruction_message(sol, BRIDGE_PROGRAM_ID, data)
+    _begin_session(sol, message)
+    display_field = _build_token_amount_display_field(amount_path, False, "Amount",
+                                                      decimals_source=decimals_source,
+                                                      decimals_payload=decimals_payload)
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=_display_fields_hash(display_field),
+        idl_type_pool=pool,
+        idl_root_type=0,
+    )
+    return display_field
+
+
+def test_token_amount_decimals_from_argument(backend, sol, scenario_navigator, root_pytest_dir):
+    """The CAL shape of a *Checked instruction: DECIMALS read from an argument and no TOKEN.
+    A raw value of 150 with decimals 2 renders as '1.5'."""
+    display_field = _provide_decimals_instruction(sol, BRIDGE_POOL,
+                                                  _bridge_instruction_data(2, 150),
+                                                  BRIDGE_PATH_U64,
+                                                  VALUE_SOURCE_ARGUMENT_PATH, BRIDGE_PATH_U32)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+@pytest.mark.parametrize(
+    "pool, data, amount_path, decimals_source, decimals_payload",
+    [
+        pytest.param(BRIDGE_POOL, _bridge_instruction_data(0, 150), BRIDGE_PATH_U64,
+                     VALUE_SOURCE_CONSTANT, struct.pack("<H", 256), id="constant_over_255"),
+        pytest.param(BRIDGE_POOL, _bridge_instruction_data(0, 150), BRIDGE_PATH_U64,
+                     VALUE_SOURCE_ACCOUNT_PATH, b'\x00', id="account_path"),
+        pytest.param(BRIDGE_ITER_POOL, _bridge_iter_instruction_data([(1, 2)]),
+                     BRIDGE_PATH_ITER_AMOUNT, VALUE_SOURCE_ARGUMENT_PATH, BRIDGE_PATH_ITER_AMOUNT,
+                     id="iterating_path"),
+    ],
+)
+def test_token_amount_decimals_refused_at_ingest(backend, sol, pool, data, amount_path,
+                                                 decimals_source, decimals_payload):
+    """A DECIMALS VALUE that cannot resolve to one scale is refused when it is received."""
+    display_field = _provide_decimals_instruction(sol, pool, data, amount_path,
+                                                  decimals_source, decimals_payload)
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert exc_info.value.status == ErrorType.INVALID_INSTRUCTION_SUBSTRUCTURE
+    _wipe_session(sol)
+
+
+@pytest.mark.parametrize(
+    "pool, data, amount_path, decimals_payload",
+    [
+        pytest.param(BRIDGE_POOL, _bridge_instruction_data(1000, 150), BRIDGE_PATH_U64,
+                     BRIDGE_PATH_U32, id="argument_over_255"),
+        pytest.param(BRIDGE_OPTION_POOL, _bridge_option_instruction_data(150), BRIDGE_PATH_U32,
+                     BRIDGE_PATH_OPTION_INNER, id="rendered_value_without_scale"),
+    ],
+)
+def test_token_amount_decimals_refused_at_finalize(backend, sol, pool, data, amount_path,
+                                                   decimals_payload):
+    """An argument that is not a scale, or a rendered value whose scale the instruction does
+    not hold, refuses the transaction."""
+    display_field = _provide_decimals_instruction(sol, pool, data, amount_path,
+                                                  VALUE_SOURCE_ARGUMENT_PATH, decimals_payload)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
+    _wipe_session(sol)
+
+
+@pytest.mark.parametrize(
+    "pool, data, amount_path, decimals_source, decimals_payload",
+    [
+        pytest.param(BRIDGE_POOL, _bridge_instruction_data(0, 150), BRIDGE_PATH_U64,
+                     VALUE_SOURCE_CONSTANT, struct.pack("<H", 2), id="two_byte_constant"),
+        pytest.param(BRIDGE_OPTION_POOL, _bridge_option_instruction_data(150),
+                     BRIDGE_PATH_OPTION_INNER, VALUE_SOURCE_ARGUMENT_PATH,
+                     BRIDGE_PATH_OPTION_INNER, id="omitted_field_without_scale"),
+    ],
+)
+def test_token_amount_decimals_accepted(backend, sol, pool, data, amount_path, decimals_source,
+                                        decimals_payload):
+    """A wider CONSTANT is a valid scale, and a field the review omits does not need its scale."""
+    display_field = _provide_decimals_instruction(sol, pool, data, amount_path,
+                                                  decimals_source, decimals_payload)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    assert sol.finalize_generic_clear_signing().status == 0x9000
     _wipe_session(sol)

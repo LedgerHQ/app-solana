@@ -96,10 +96,19 @@ static void free_template_owned_buffers(cs_instruction_template_t *template) {
                 (void **) &template->display_fields[f].argument.format.amount.max_label);
         }
         if (template->display_fields[f].source == CS_VALUE_SOURCE_ARGUMENT_PATH &&
-            template->display_fields[f].argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT &&
-            template->display_fields[f].argument.format.token_amount.max_label != NULL) {
-            APP_MEM_FREE_AND_NULL(
-                (void **) &template->display_fields[f].argument.format.token_amount.max_label);
+            template->display_fields[f].argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT) {
+            if (template->display_fields[f].argument.format.token_amount.max_label != NULL) {
+                APP_MEM_FREE_AND_NULL(
+                    (void **) &template->display_fields[f].argument.format.token_amount.max_label);
+            }
+            if (template->display_fields[f].argument.format.token_amount.has_decimals &&
+                template->display_fields[f].argument.format.token_amount.decimals.source ==
+                    CS_VALUE_SOURCE_ARGUMENT_PATH &&
+                template->display_fields[f].argument.format.token_amount.decimals.argument.path !=
+                    NULL) {
+                APP_MEM_FREE_AND_NULL((void **) &template->display_fields[f]
+                                          .argument.format.token_amount.decimals.argument.path);
+            }
         }
     }
     if (template->display_fields != NULL) {
@@ -481,11 +490,33 @@ int cs_instruction_template_set_format_token_amount(const cs_format_token_amount
         return -1;
     }
     memcpy(&field->argument.format.token_amount, format, sizeof(*format));
-    // The label is template-owned; never keep the caller's borrowed pointer.
+    // The label and the decimals path are template-owned; never keep the caller's borrowed
+    // pointers. The path shares its memory with a constant scale, so only a path is cleared.
     field->argument.format.token_amount.max_label = NULL;
-    return copy_optional_label(&field->argument.format.token_amount.max_label,
-                               max_label,
-                               max_label_size);
+    if (format->has_decimals && format->decimals.source == CS_VALUE_SOURCE_ARGUMENT_PATH) {
+        PRINTF("cs_instruction_template_set_format_token_amount: decimals path size=%d\n",
+               format->decimals.argument.path_size);
+        field->argument.format.token_amount.decimals.argument.path = NULL;
+        if (!APP_MEM_CALLOC((void **) &field->argument.format.token_amount.decimals.argument.path,
+                            format->decimals.argument.path_size)) {
+            PRINTF(
+                "cs_instruction_template_set_format_token_amount: decimals path allocation "
+                "failed\n");
+            return -1;
+        }
+        memcpy(field->argument.format.token_amount.decimals.argument.path,
+               format->decimals.argument.path,
+               format->decimals.argument.path_size);
+    } else {
+        PRINTF("cs_instruction_template_set_format_token_amount: no decimals path\n");
+    }
+    if (copy_optional_label(&field->argument.format.token_amount.max_label,
+                            max_label,
+                            max_label_size) != 0) {
+        PRINTF("cs_instruction_template_set_format_token_amount: label copy failed\n");
+        return -1;
+    }
+    return 0;
 }
 
 int cs_instruction_template_set_format_datetime(uint32_t ticks_per_second) {

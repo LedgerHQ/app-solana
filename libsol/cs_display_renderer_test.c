@@ -25,7 +25,7 @@ static int add_trusted_name(const uint8_t *address, const char *name, uint8_t ty
 #define TN_TYPE_TOKEN          0x04
 #define TN_TYPE_SMART_CONTRACT 0x02
 
-// display_fields, resolved and field_mint are dynamic in production. The renderer
+// display_fields, resolved, field_mint and field_decimals are dynamic in production. The renderer
 // only reads them, so tests back them with fixed local storage sized to the
 // largest fixture any renderer test builds, and bind the struct pointers to it.
 #define TEST_RENDER_MAX_FIELDS 4
@@ -70,17 +70,20 @@ static void add_field_instance(idl_resolved_slot_t *slot,
     idl_resolved_leaf_t res##_leaves[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES]; \
     uint16_t res##_keys[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES];              \
     const uint8_t *res##_field_mint[TEST_RENDER_MAX_FIELDS];                          \
+    cs_field_decimals_t res##_field_decimals[TEST_RENDER_MAX_FIELDS];                 \
     memset(&(res), 0, sizeof(res));                                                   \
     memset(res##_resolved, 0, sizeof(res##_resolved));                                \
     memset(res##_leaves, 0, sizeof(res##_leaves));                                    \
     memset(res##_keys, 0, sizeof(res##_keys));                                        \
     memset(res##_field_mint, 0, sizeof(res##_field_mint));                            \
+    memset(res##_field_decimals, 0, sizeof(res##_field_decimals));                    \
     for (size_t slot_i = 0; slot_i < TEST_RENDER_MAX_FIELDS; slot_i++) {              \
         res##_resolved[slot_i].values = res##_leaves[slot_i];                         \
         res##_resolved[slot_i].instance_keys = res##_keys[slot_i];                    \
     }                                                                                 \
     (res).resolved = res##_resolved;                                                  \
-    (res).field_mint = res##_field_mint
+    (res).field_mint = res##_field_mint;                                              \
+    (res).field_decimals = res##_field_decimals
 
 // A hand-built field with no descriptor allow-list permits every cached name.
 static void allow_all_names(cs_display_field_t *field) {
@@ -1004,6 +1007,120 @@ static void test_render_token_amount_resolved_mint(void) {
     cs_display_renderer_reset();
     mock_dynamic_token_info_reset();
     assert(mock_mem_outstanding() == 0);
+}
+
+// DECIMALS with no mint scales the amount by the resolved value and shows no ticker.
+static void test_render_token_amount_none_with_decimals(void) {
+    printf("  test_render_token_amount_none_with_decimals\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "Amount";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = CS_PARAM_TYPE_TOKEN_AMOUNT;
+    template.display_fields[0].argument.format.token_amount.mint_source = CS_TOKEN_MINT_NONE;
+    template.display_fields[0].argument.format.token_amount.has_decimals = true;
+    template.display_field_count = 1;
+
+    uint8_t value[] = {0x96, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};  // 150
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
+    instr.resolved_count = 1;
+    instr.field_decimals[0].is_known = true;
+    instr.field_decimals[0].value = 2;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(cs_display_renderer_flat_count() == 2);
+    assert(strcmp(get_flat(1)->value, "1.5") == 0);
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// DECIMALS with a known mint takes the ticker from TOKEN_INFO and the scale from DECIMALS.
+static void test_render_token_amount_resolved_mint_with_decimals(void) {
+    printf("  test_render_token_amount_resolved_mint_with_decimals\n");
+    mock_mem_reset();
+    mock_dynamic_token_info_reset();
+    cs_display_renderer_reset();
+
+    uint8_t mint[32];
+    memset(mint, 0xAA, 32);
+    mock_dynamic_token_info_set(mint, "AAA", 6);
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "Amount";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = CS_PARAM_TYPE_TOKEN_AMOUNT;
+    template.display_fields[0]
+        .argument.format.token_amount.mint_source = CS_TOKEN_MINT_ACCOUNT_INDEX;
+    template.display_fields[0].argument.format.token_amount.has_decimals = true;
+    template.display_field_count = 1;
+
+    uint8_t value[] = {0x96, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};  // 150
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, 8);
+    instr.resolved_count = 1;
+    instr.field_mint[0] = mint;
+    instr.field_decimals[0].is_known = true;
+    instr.field_decimals[0].value = 2;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert(cs_display_renderer_flat_count() == 2);
+    assert(strcmp(get_flat(1)->value, "1.5 AAA") == 0);
+
+    cs_display_renderer_reset();
+    mock_dynamic_token_info_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+// Render one TOKEN_AMOUNT field that declares DECIMALS the instruction does not hold.
+static int render_unknown_decimals(uint8_t mint_source) {
+    mock_mem_reset();
+    mock_dynamic_token_info_reset();
+    cs_display_renderer_reset();
+
+    uint8_t mint[32];
+    memset(mint, 0xAA, 32);
+    mock_dynamic_token_info_set(mint, "AAA", 6);
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "Amount";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = CS_PARAM_TYPE_TOKEN_AMOUNT;
+    template.display_fields[0].argument.format.token_amount.mint_source = mint_source;
+    template.display_fields[0].argument.format.token_amount.has_decimals = true;
+    template.display_field_count = 1;
+
+    uint8_t value[] = {0x96, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};  // 150
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, value, sizeof(value));
+    instr.resolved_count = 1;
+    instr.field_mint[0] = mint;
+
+    bool survivor = true;
+    int status = cs_display_renderer_run(&instr, 1, &survivor);
+
+    cs_display_renderer_reset();
+    mock_dynamic_token_info_reset();
+    assert(mock_mem_outstanding() == 0);
+    return status;
+}
+
+// A value whose declared scale is unknown is refused, with or without a mint.
+static void test_render_token_amount_unknown_decimals_refused(void) {
+    printf("  test_render_token_amount_unknown_decimals_refused\n");
+    assert(render_unknown_decimals(CS_TOKEN_MINT_NONE) == -1);
+    assert(render_unknown_decimals(CS_TOKEN_MINT_CONSTANT) == -1);
 }
 
 // Helper: build a single-field template rooted at an ARGUMENT_PATH.
@@ -2223,16 +2340,19 @@ static void run_raw_leaf(uint8_t kind,
     static idl_resolved_slot_t resolved[TEST_RENDER_MAX_FIELDS];
     static idl_resolved_leaf_t leaves[TEST_RENDER_MAX_FIELDS][TEST_RENDER_MAX_VALUES];
     static const uint8_t *field_mint[TEST_RENDER_MAX_FIELDS];
+    static cs_field_decimals_t field_decimals[TEST_RENDER_MAX_FIELDS];
     init_argument_template(template, "Raw", CS_PARAM_TYPE_RAW);
     memset(instr, 0, sizeof(*instr));
     memset(resolved, 0, sizeof(resolved));
     memset(leaves, 0, sizeof(leaves));
     memset(field_mint, 0, sizeof(field_mint));
+    memset(field_decimals, 0, sizeof(field_decimals));
     for (size_t slot_i = 0; slot_i < TEST_RENDER_MAX_FIELDS; slot_i++) {
         resolved[slot_i].values = leaves[slot_i];
     }
     instr->resolved = resolved;
     instr->field_mint = field_mint;
+    instr->field_decimals = field_decimals;
     instr->template = template;
     set_field_value(&instr->resolved[0], kind, value, value_size);
     instr->resolved_count = 1;
@@ -3052,7 +3172,9 @@ static int render_merged_amount(uint8_t param_type,
         // A slot no port covers, so only the amount port can speak for the token.
         template.display_fields[0].argument.format.token_amount.ref.account_index = 7;
         template.display_fields[0].argument.format.token_amount.has_decimals = has_decimals;
-        template.display_fields[0].argument.format.token_amount.decimals = 6;
+        template.display_fields[0]
+            .argument.format.token_amount.decimals.source = CS_VALUE_SOURCE_CONSTANT;
+        template.display_fields[0].argument.format.token_amount.decimals.constant = 6;
     } else {
         template.display_fields[0].argument.format.amount.decimals = 6;
     }
@@ -3075,6 +3197,8 @@ static int render_merged_amount(uint8_t param_type,
     set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
     instr.resolved_count = 1;
     instr.field_mint[0] = field_mint;
+    instr.field_decimals[0].is_known = true;
+    instr.field_decimals[0].value = 6;
 
     cs_resolved_port_t resolved_ports[1];
     memset(resolved_ports, 0, sizeof(resolved_ports));
@@ -3724,6 +3848,9 @@ int main(void) {
     test_render_token_amount_none();
     test_render_token_amount_unknown();
     test_render_token_amount_resolved_mint();
+    test_render_token_amount_none_with_decimals();
+    test_render_token_amount_resolved_mint_with_decimals();
+    test_render_token_amount_unknown_decimals_refused();
     test_render_account_full_address();
     test_render_enum_variant_name();
     test_render_long_enum_variant_name();
