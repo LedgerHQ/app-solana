@@ -584,6 +584,9 @@ class SolanaClient:
                 p2 |= P2_EXTEND
             rapdu = self._client.exchange(CLA, INS.INS_START_GENERIC_CLEAR_SIGNING_SESSION,
                                           P1_NON_CONFIRM, p2, chunk)
+        # Sets the spinner as the reference screen, so the review navigation waits for the review
+        if rapdu.status == 0x9000:
+            self._client.wait_for_text_on_screen("Processing")
         return rapdu
 
 

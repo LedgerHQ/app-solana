@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Support for V1 transactions
+- Generic clear signing shows a "Processing" spinner while the host streams the descriptors, replaced by "Transaction rejected" on error or "Transaction cancelled" on an unrelated APDU
 
 ### Changed
 

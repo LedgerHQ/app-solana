@@ -284,6 +284,13 @@ The flow runs as a session with three states:
 Any error status word abandons the session and returns the device to `IDLE`, discarding the
 buffered transaction, every descriptor received and the stored fingerprint.
 
+From the session start until `PROMPT UI DISPLAY` shows the review, the device shows a
+"Processing" spinner. If the session ends before the review, a status screen replaces the
+spinner:
+
+- An error status word shows "Transaction rejected".
+- An APDU outside the session that resets it shows "Transaction cancelled".
+
 The sequence is:
 
 1. `SIGN SOLANA MESSAGE GENERIC PREVIEW` (`0x0A`) buffers the transaction and enters
@@ -310,8 +317,9 @@ generic clear-signing specification and are not restated here.
 #### Description
 
 _This command buffers a Solana transaction, stores its fingerprint and opens the descriptor
-stream. It shows no review. Sending it again discards whatever the current session holds and
-opens a fresh one, so a host that abandons a stream restarts with this single command._
+stream. It shows a "Processing" spinner until the review. Sending it again discards whatever
+the current session holds and opens a fresh one, so a host that abandons a stream restarts with
+this single command._
 
 The device refuses a transaction whose required signers do not include the key the
 derivation path yields, exactly as [SIGN SOLANA TRANSACTION](#sign-solana-transaction) does.

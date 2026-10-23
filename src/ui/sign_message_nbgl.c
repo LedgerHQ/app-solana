@@ -163,19 +163,25 @@ static void reset_signing_context(void) {
 void ui_signing_review_choice(bool confirm) {
     // Refusal
     if (!confirm) {
+        PRINTF("Review refused\n");
+        // Each branch resets before its reply, so an error reply finds no session to abandon
+        reset_signing_context();
         reply_sw(ApduReplyUserRefusal);
         nbgl_useCaseReviewStatus(get_status_type(false), ui_idle);
     } else if (G_command.is_preview_mode) {
         // Preview flows: arm the fingerprint for delayed signing
         int ret;
         if (cs_transaction_get() != NULL) {
+            PRINTF("Arming the clear signing preview fingerprint\n");
             ret = store_cs_preview_fingerprint();
         } else {
+            PRINTF("Arming the preview fingerprint\n");
             ret = store_preview_fingerprint(G_command.message,
                                             G_command.message_length,
                                             G_command.derivation_path,
                                             G_command.derivation_path_length);
         }
+        reset_signing_context();
         if (ret == 0) {
             reply_sw(ApduReplySuccess);
             nbgl_useCaseSpinner("Signing");
@@ -187,7 +193,9 @@ void ui_signing_review_choice(bool confirm) {
     } else {
         // Direct sign
         int tx = set_result_sign_message();
+        reset_signing_context();
         if (tx <= 0) {
+            PRINTF("set_result_sign_message failed\n");
             reply_sw(ApduReplySdkException);
             nbgl_useCaseReviewStatus(get_status_type(false), ui_idle);
         } else {
@@ -195,7 +203,6 @@ void ui_signing_review_choice(bool confirm) {
             nbgl_useCaseReviewStatus(get_status_type(true), ui_idle);
         }
     }
-    reset_signing_context();
 }
 
 // Init the base elements of the UI flow common for message and offchain message
@@ -454,6 +461,16 @@ void ui_transaction_modal(bool is_success) {
     } else {
         nbgl_useCaseReviewStatus(STATUS_TYPE_TRANSACTION_REJECTED, ui_idle);
     }
+}
+
+void ui_transaction_cancelled(void) {
+    PRINTF("Showing transaction cancelled status\n");
+    nbgl_useCaseStatus("Transaction cancelled", false, ui_idle);
+}
+
+void ui_clear_signing_processing(void) {
+    PRINTF("Showing clear signing processing spinner\n");
+    nbgl_useCaseSpinner("Processing");
 }
 
 // Function called by NBGL to get the pair indexed by "index" for the generic

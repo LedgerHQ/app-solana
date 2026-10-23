@@ -86,7 +86,9 @@ void reset_unrelated_sessions(uint8_t instruction) {
         // signing state, so a session parked mid-stream survives them untouched.
         && instruction != InsGetPubkey && instruction != InsDeprecatedGetPubkey &&
         instruction != InsGetAppConfiguration && instruction != InsDeprecatedGetAppConfiguration) {
-        cs_session_reset();
+        PRINTF("Instruction 0x%02x is unrelated to the active clear signing session\n",
+               instruction);
+        cs_session_abandon(CS_ABANDON_CANCEL);
     }
 }
 

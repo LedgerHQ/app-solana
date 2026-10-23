@@ -21,6 +21,7 @@
 #include "nbgl_use_case.h"
 #include "ui_api.h"
 #include "utils.h"
+#include "globals.h"
 #include "feature_transaction_check.h"
 #ifdef HAVE_TRANSACTION_CHECKS
 #include "transaction_check_ui.h"
@@ -213,7 +214,13 @@ static void ui_main_menu(uint8_t page) {
 }
 
 void ui_idle(void) {
-    ui_main_menu(INIT_HOME_PAGE);
+    if (G_cs_session_state == CS_SESSION_STREAMING || G_cs_session_state == CS_SESSION_FINALIZED) {
+        PRINTF("Clear signing session active, showing the processing spinner\n");
+        ui_clear_signing_processing();
+    } else {
+        PRINTF("No clear signing session, showing the home page\n");
+        ui_main_menu(INIT_HOME_PAGE);
+    }
 }
 
 void ui_settings(void) {
