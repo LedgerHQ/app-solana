@@ -63,7 +63,7 @@ static void reset_main_globals(void) {
 
 void reset_unrelated_sessions(uint8_t instruction) {
     if (instruction != InsSignMessageDelayed) {
-        clear_preview_state();
+        abandon_delayed_signing();
     }
 
     // Any non-CS, non-stateless APDU resets an active CS session.

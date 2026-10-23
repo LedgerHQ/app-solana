@@ -24,7 +24,7 @@ static void pre_send_teardown(uint16_t sw) {
 #ifdef HAVE_TRANSACTION_CHECKS
         clear_transaction_check();
 #endif
-        clear_preview_state();
+        abandon_delayed_signing();
     }
 }
 

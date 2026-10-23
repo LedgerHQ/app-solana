@@ -38,6 +38,17 @@ void clear_preview_state(void) {
     APP_MEM_FREE_AND_NULL((void **) &G_preview_state);
 }
 
+// Drops the preview and shows the rejection modal if a preview was armed
+void abandon_delayed_signing(void) {
+    if (G_preview_state != NULL) {
+        PRINTF("Armed preview abandoned, showing rejection\n");
+        ui_transaction_modal(false);
+    } else {
+        PRINTF("No armed preview to abandon\n");
+    }
+    clear_preview_state();
+}
+
 // Computes the SHA-512 of the message with a zeroed blockhash, without modifying the message.
 static int hash_message_with_zeroed_blockhash(const uint8_t *message,
                                               size_t message_length,
@@ -190,7 +201,7 @@ static int handle_sign_message_delayed_internal(void) {
 
     uint16_t verification_result = verify_delayed_message_matches_preview();
     if (verification_result != ApduReplySuccess) {
-        ui_transaction_modal(false);
+        PRINTF("Delayed message does not match the preview\n");
         return reply_sw(verification_result);
     }
 
@@ -198,7 +209,6 @@ static int handle_sign_message_delayed_internal(void) {
     int tx_len = set_result_sign_message();
     if (tx_len < 0) {
         PRINTF("set_result_sign_message failed\n");
-        ui_transaction_modal(false);
         return reply_sw(ApduReplySdkException);
     }
 

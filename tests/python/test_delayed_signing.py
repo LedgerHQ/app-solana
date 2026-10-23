@@ -150,6 +150,34 @@ class TestDelayedSigning:
                                        test_case_name="delayed_signing_common_error_status",
                                        screen_change_before_first_instruction=False)
 
+    def test_delayed_signing_abandoned(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+        """Test that another APDU after an approved preview replaces the spinner with a rejection"""
+        from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+
+        instruction = SystemInstructionTransfer(from_public_key, SOL.FOREIGN_PUBLIC_KEY, SOL.AMOUNT)
+        preview_tx = Message([instruction], recent_blockhash=bytes(32)).serialize()
+
+        with sol.send_async_sign_message_preview(SOL.SOL_PACKED_DERIVATION_PATH, preview_tx):
+            scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+        assert len(sol.get_async_response().data) == 0
+
+        # Any APDU other than the delayed sign abandons the delayed signing
+        sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+
+        if backend.device.is_nano:
+            validation_instructions = [NavInsID.BOTH_CLICK]
+        else:
+            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+        navigator.navigate_and_compare(path=root_pytest_dir,
+                                       instructions=validation_instructions,
+                                       test_case_name="delayed_signing_common_error_status",
+                                       screen_change_before_first_instruction=False)
+
+        final_tx = Message([instruction], recent_blockhash=bytes([1] * 32)).serialize()
+        with pytest.raises(ExceptionRAPDU) as e:
+            sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, final_tx)
+        assert e.value.status == ErrorType.SOLANA_DELAYED_PREVIEW_NOT_FOUND
+
     def test_delayed_signing_no_preview(self, sol):
         """Test delayed signing fails when no preview was done"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)

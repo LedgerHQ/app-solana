@@ -10,3 +10,4 @@ int store_preview_fingerprint(const uint8_t *message,
 int store_cs_preview_fingerprint(void);
 int handle_sign_message_delayed(void);
 void clear_preview_state(void);
+void abandon_delayed_signing(void);
