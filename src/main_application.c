@@ -63,7 +63,7 @@ static void reset_main_globals(void) {
 
 void reset_unrelated_sessions(uint8_t instruction) {
     if (instruction != InsSignMessageDelayed) {
-        clear_preview_state();
+        abandon_delayed_signing();
     }
 
     // Any non-CS, non-stateless APDU resets an active CS session.
@@ -86,7 +86,9 @@ void reset_unrelated_sessions(uint8_t instruction) {
         // signing state, so a session parked mid-stream survives them untouched.
         && instruction != InsGetPubkey && instruction != InsDeprecatedGetPubkey &&
         instruction != InsGetAppConfiguration && instruction != InsDeprecatedGetAppConfiguration) {
-        cs_session_reset();
+        PRINTF("Instruction 0x%02x is unrelated to the active clear signing session\n",
+               instruction);
+        cs_session_abandon(CS_ABANDON_CANCEL);
     }
 }
 

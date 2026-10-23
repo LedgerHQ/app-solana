@@ -9,12 +9,10 @@
 #include "sol/parser.h"
 #include "reply.h"
 #include "utils.h"
+#include "ui_api.h"
 
 int handle_start_generic_clear_signing_session(void) {
     PRINTF("handle_start_generic_clear_signing_session\n");
-
-    // Accepted in any state so that the host can restart an interrupted session.
-    cs_session_reset();
 
     if (G_command.instruction != InsStartGenericClearSigningSession ||
         G_command.state != ApduStatePayloadComplete) {
@@ -47,6 +45,10 @@ int handle_start_generic_clear_signing_session(void) {
     // Discard any previous preview fingerprint.
     clear_preview_state();
 
+    // Accepted in any state so that the host can restart an interrupted session. The state is kept
+    // until the new session is buffered, so a failure here still abandons the previous one.
+    cs_session_clear();
+
     // The descriptor stream that follows reuses G_command.message, so the
     // transaction and derivation path must be copied into the clear-signing
     // context now. The fingerprint is computed later at user approval time.
@@ -62,5 +64,6 @@ int handle_start_generic_clear_signing_session(void) {
            G_command.message_length,
            header.instructions_length);
     G_cs_session_state = CS_SESSION_STREAMING;
+    ui_clear_signing_processing();
     return reply_sw(ApduReplySuccess);
 }

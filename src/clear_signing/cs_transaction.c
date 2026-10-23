@@ -12,20 +12,48 @@
 #include "apdu.h"
 #include "app_mem_utils.h"
 #include "handle_get_challenge.h"
+#include "ui_api.h"
 
 static cs_transaction_t *G_cs_transaction;
 
-void cs_session_reset(void) {
-    PRINTF("cs_session_reset: dropping session and rolling the challenge\n");
+void cs_session_clear(void) {
+    PRINTF("cs_session_clear: dropping session data and rolling the challenge\n");
     cs_transaction_reset();
     roll_challenge();
+}
+
+void cs_session_reset(void) {
+    PRINTF("cs_session_reset: returning to IDLE\n");
+    cs_session_clear();
     G_cs_session_state = CS_SESSION_IDLE;
+}
+
+void cs_session_abandon(cs_abandon_reason_t reason) {
+    PRINTF("cs_session_abandon: state=%d reason=%d\n", G_cs_session_state, reason);
+    // The processing spinner is on screen for as long as a session is active
+    if (G_cs_session_state != CS_SESSION_IDLE) {
+        switch (reason) {
+            case CS_ABANDON_ERROR:
+                PRINTF("Active session abandoned on error, showing rejection\n");
+                ui_transaction_modal(false);
+                break;
+            case CS_ABANDON_CANCEL:
+                PRINTF("Active session abandoned by an unrelated APDU, showing cancellation\n");
+                ui_transaction_cancelled();
+                break;
+            default:
+                PRINTF("Unexpected abandon reason %d\n", reason);
+                break;
+        }
+    } else {
+        PRINTF("No active session to abandon\n");
+    }
+    cs_session_reset();
 }
 
 int cs_check_state(cs_session_state_t expected) {
     if (G_cs_session_state != expected) {
         PRINTF("cs state: expected %d, got %d\n", expected, G_cs_session_state);
-        cs_session_reset();
         return ApduReplySolanaClearSigningInvalidState;
     }
     return 0;

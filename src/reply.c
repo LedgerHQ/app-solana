@@ -18,13 +18,13 @@ static void pre_send_teardown(uint16_t sw) {
     }
     if (sw != ApduReplySuccess) {
         PRINTF("reply error 0x%04x: abandoning signing session\n", sw);
-        cs_session_reset();
+        cs_session_abandon(CS_ABANDON_ERROR);
         reset_trusted_info();
         reset_dynamic_token_info();
 #ifdef HAVE_TRANSACTION_CHECKS
         clear_transaction_check();
 #endif
-        clear_preview_state();
+        abandon_delayed_signing();
     }
 }
 

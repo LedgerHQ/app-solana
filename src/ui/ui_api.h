@@ -45,3 +45,7 @@ int ui_clear_signing_review(void);
 void ui_signing_review_choice(bool confirm);
 
 void ui_transaction_modal(bool is_success);
+
+void ui_transaction_cancelled(void);
+
+void ui_clear_signing_processing(void);

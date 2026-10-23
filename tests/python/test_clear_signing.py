@@ -5040,6 +5040,41 @@ def test_cs_false_apdu_resets_streaming_session(backend):
     assert exc_info.value.status == ErrorType.CLEAR_SIGNING_INVALID_STATE
 
 
+def _status_dismiss_instructions(backend) -> list:
+    if backend.device.is_nano:
+        instructions = [NavInsID.BOTH_CLICK]
+    else:
+        instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+    return instructions
+
+
+# An error reply during a session replaces the processing spinner with a rejection.
+def test_cs_abandoned_on_error(backend, navigator, root_pytest_dir):
+    sol = SolanaClient(backend)
+    _begin_session(sol, _dummy_cs_message(sol))
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.prompt_ui_display()
+    assert exc_info.value.status == ErrorType.CLEAR_SIGNING_INVALID_STATE
+    navigator.navigate_and_compare(path=root_pytest_dir,
+                                   instructions=_status_dismiss_instructions(backend),
+                                   test_case_name="cs_abandoned_on_error",
+                                   screen_change_before_first_instruction=False)
+
+
+# An unrelated APDU during a session replaces the processing spinner with a cancellation.
+def test_cs_abandoned_on_unrelated_apdu(backend, navigator, root_pytest_dir):
+    sol = SolanaClient(backend)
+    message = _dummy_cs_message(sol)
+    _begin_session(sol, message)
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, message)
+    assert exc_info.value.status == ErrorType.SOLANA_DELAYED_PREVIEW_NOT_FOUND
+    navigator.navigate_and_compare(path=root_pytest_dir,
+                                   instructions=_status_dismiss_instructions(backend),
+                                   test_case_name="cs_abandoned_on_unrelated_apdu",
+                                   screen_change_before_first_instruction=False)
+
+
 # Stateless APDUs do NOT reset a STREAMING session. They answer from the seed or from
 # settings and touch no signing state, so a host is free to interleave them while it
 # streams descriptors.
