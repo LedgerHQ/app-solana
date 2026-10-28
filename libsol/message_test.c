@@ -3347,6 +3347,30 @@ void test_process_message_body_spl_token_transfer() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
+void test_process_message_body_spl_token_transfer_without_trusted_name_fail() {
+    uint8_t message[] = {
+        1, 0, 2,
+        5,
+            OWNER_ACCOUNT,
+            TOKEN_ACCOUNT,
+            DEST_ACCOUNT,
+            MINT_ACCOUNT,
+            PROGRAM_ID_SPL_TOKEN,
+        BLOCKHASH,
+        1,
+            4,
+            4,
+                1, 3, 2, 0,
+            10,
+                12,
+                42, 0, 0, 0, 0, 0, 0, 0,
+                9
+    };
+    G_mock_trusted_info_received = false;
+    process_message_body_and_expect_refusal(message, sizeof(message));
+    G_mock_trusted_info_received = true;
+}
+
 void test_process_message_body_spl_token_approve() {
     uint8_t message[] = {
         1, 0, 2,
@@ -3647,8 +3671,7 @@ void test_process_message_body_spl_associated_token_create_deprecated() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
-void test_process_message_body_spl_associated_token_create_with_transfer() {
-    uint8_t message[] = {
+static const uint8_t G_ata_create_with_transfer_message[] = {
         0x02, 0x00, 0x05,
         0x09,
             0x0a, 0xc5, 0x47, 0xa6, 0x54, 0x8f, 0xee, 0x6a, 0x3c, 0x47, 0xd2, 0x8c, 0x32, 0x2e, 0x05, 0x40, 0xc5, 0xe9, 0xb8, 0xb9, 0xf0, 0x01, 0xbd, 0x3c, 0x55, 0xd0, 0xff, 0xff, 0x17, 0xc1, 0x80, 0xde,
@@ -3674,8 +3697,12 @@ void test_process_message_body_spl_associated_token_create_with_transfer() {
                 0x0c,
                 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x09
-    };
-    process_message_body_and_sanity_check(message, sizeof(message), 9);
+};
+
+void test_process_message_body_spl_associated_token_create_with_transfer() {
+    process_message_body_and_sanity_check(G_ata_create_with_transfer_message,
+                                          sizeof(G_ata_create_with_transfer_message),
+                                          9);
 
     // The rent of the created account is named as such, and it is not counted as a fee
     assert_summary_item_shows("Funded with min", "0.00203928 SOL");
@@ -3683,8 +3710,7 @@ void test_process_message_body_spl_associated_token_create_with_transfer() {
 }
 
 // A message may create the account it sends from rather than the one it sends to
-void test_process_message_body_spl_associated_token_create_source_account_with_transfer() {
-    uint8_t message[] = {
+static const uint8_t G_ata_create_source_with_transfer_message[] = {
         0x02, 0x00, 0x05,
         0x09,
             0x0a, 0xc5, 0x47, 0xa6, 0x54, 0x8f, 0xee, 0x6a, 0x3c, 0x47, 0xd2, 0x8c, 0x32, 0x2e, 0x05, 0x40, 0xc5, 0xe9, 0xb8, 0xb9, 0xf0, 0x01, 0xbd, 0x3c, 0x55, 0xd0, 0xff, 0xff, 0x17, 0xc1, 0x80, 0xde,
@@ -3711,8 +3737,38 @@ void test_process_message_body_spl_associated_token_create_source_account_with_t
                 0x0c,
                 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x09
-    };
-    process_message_body_and_sanity_check(message, sizeof(message), 9);
+};
+
+void test_process_message_body_spl_associated_token_create_source_account_with_transfer() {
+    process_message_body_and_sanity_check(G_ata_create_source_with_transfer_message,
+                                          sizeof(G_ata_create_source_with_transfer_message),
+                                          9);
+}
+
+// The created account binds the destination to its owner when no trusted name is received
+void test_process_message_body_spl_associated_token_create_with_transfer_without_trusted_name() {
+    G_mock_trusted_info_received = false;
+    process_message_body_and_sanity_check(G_ata_create_with_transfer_message,
+                                          sizeof(G_ata_create_with_transfer_message),
+                                          9);
+    assert_summary_item_shows("To", "j3Z2xMf..qivNnDT");
+    G_mock_trusted_info_received = true;
+}
+
+void test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_fail() {
+    G_mock_trusted_info_received = false;
+    process_message_body_and_expect_refusal(G_ata_create_source_with_transfer_message,
+                                            sizeof(G_ata_create_source_with_transfer_message));
+    G_mock_trusted_info_received = true;
+}
+
+void test_process_message_body_spl_associated_token_create_with_transfer_ata_mismatch_fail() {
+    G_mock_trusted_info_received = false;
+    G_mock_associated_token_address_valid = false;
+    process_message_body_and_expect_refusal(G_ata_create_with_transfer_message,
+                                            sizeof(G_ata_create_with_transfer_message));
+    G_mock_associated_token_address_valid = true;
+    G_mock_trusted_info_received = true;
 }
 
 void test_process_message_body_spl_associated_token_create_with_transfer_mint_mismatch_fail() {
@@ -4159,6 +4215,11 @@ int main() {
     RUN_TEST(test_process_message_body_spl_associated_token_create_source_account_with_transfer);
     RUN_TEST(
         test_process_message_body_spl_associated_token_create_with_transfer_mint_mismatch_fail);
+    RUN_TEST(
+        test_process_message_body_spl_associated_token_create_with_transfer_without_trusted_name);
+    RUN_TEST(
+        test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_fail);
+    RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_ata_mismatch_fail);
     RUN_TEST(test_process_message_body_spl_associated_token_create);
     RUN_TEST(test_process_message_body_spl_associated_token_create_explicit);
     RUN_TEST(test_process_message_body_spl_associated_token_create_idempotent);
@@ -4181,6 +4242,7 @@ int main() {
     RUN_TEST(test_process_message_body_spl_token_create_account_foreign_owner_fail);
     RUN_TEST(test_process_message_body_spl_token_create_multisig_foreign_owner_fail);
     RUN_TEST(test_process_message_body_spl_token_transfer);
+    RUN_TEST(test_process_message_body_spl_token_transfer_without_trusted_name_fail);
     RUN_TEST(test_process_message_body_spl_token_approve);
     RUN_TEST(test_process_message_body_spl_token_revoke);
     RUN_TEST(test_process_message_body_spl_token_set_authority);

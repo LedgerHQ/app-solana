@@ -17,6 +17,8 @@ extern trusted_info_t *g_trusted_info;
 
 void reset_trusted_info(void);
 
+bool is_trusted_info_received(void);
+
 bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
                                     const uint8_t mint_account[PUBKEY_LENGTH],
                                     const uint8_t dest_account[PUBKEY_LENGTH],

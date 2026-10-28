@@ -2,12 +2,18 @@
 #include "trusted_info.h"
 #include "ed25519_helpers.h"
 
+bool is_trusted_info_received(void) {
+    bool received = (g_trusted_info != NULL && g_trusted_info->received);
+    PRINTF("is_trusted_info_received=%d\n", received);
+    return received;
+}
+
 bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
                                     const uint8_t mint_account[PUBKEY_LENGTH],
                                     const uint8_t dest_account[PUBKEY_LENGTH],
                                     bool is_token_2022) {
     // Here we will check the content of the SPL transaction against the received descriptor
-    if (g_trusted_info == NULL || !g_trusted_info->received) {
+    if (!is_trusted_info_received()) {
         PRINTF("Descriptor info is required for a SPL transfer\n");
         return false;
     }
@@ -50,8 +56,7 @@ bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
 }
 
 int get_transfer_to_address(const char **to_address) {
-    // Already checked in parsing step but let's be secure
-    if (g_trusted_info == NULL || !g_trusted_info->received) {
+    if (!is_trusted_info_received()) {
         PRINTF("Descriptor info is required for a SPL transfer\n");
         return -1;
     }

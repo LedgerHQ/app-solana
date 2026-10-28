@@ -54,6 +54,12 @@ typedef struct SplTokenInitializeMultisigInfo {
     SplTokenBody(InitializeMultisig) body;
 } SplTokenInitializeMultisigInfo;
 
+typedef enum SplTokenDestinationOwnerSource {
+    SplTokenDestinationOwnerUnbound,
+    SplTokenDestinationOwnerTrustedName,
+    SplTokenDestinationOwnerAtaCreation,
+} SplTokenDestinationOwnerSource;
+
 typedef struct SplTokenTransferInfo {
     const Pubkey *src_account;
     const Pubkey *dest_account;
@@ -63,6 +69,8 @@ typedef struct SplTokenTransferInfo {
     bool is_transfer_checked_with_fee;
     uint64_t transfer_checked_with_fee_amount;
     bool is_transfer_checked_with_hook;
+    SplTokenDestinationOwnerSource destination_owner_source;
+    const Pubkey *created_destination_owner;
 } SplTokenTransferInfo;
 
 typedef struct SplTokenApproveInfo {
@@ -125,6 +133,7 @@ typedef struct SplTokenInfo {
     SplTokenInstructionKind kind;
     bool is_token2022_kind;
     bool generate_extension_warning;
+    bool is_transfer;
     union {
         SplTokenInitializeMintInfo initialize_mint;
         SplTokenInitializeAccountInfo initialize_account;

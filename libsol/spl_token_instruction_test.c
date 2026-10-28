@@ -464,36 +464,37 @@ void test_parse_spl_token_multisig_signer_count() {
     assert(parse_multisig_with(too_many_signers, ARRAY_LEN(too_many_signers), 1, &info) != 0);
 }
 
+static const uint8_t G_spl_token_transfer_message[] = {1,
+                                                       0,
+                                                       2,
+                                                       5,
+                                                       OWNER_ACCOUNT,
+                                                       TOKEN_ACCOUNT,
+                                                       DEST_ACCOUNT,
+                                                       MINT_ACCOUNT,
+                                                       PROGRAM_ID_SPL_TOKEN,
+                                                       BLOCKHASH,
+                                                       1,
+                                                       4,
+                                                       4,
+                                                       1,
+                                                       3,
+                                                       2,
+                                                       0,
+                                                       10,
+                                                       12,
+                                                       42,
+                                                       0,
+                                                       0,
+                                                       0,
+                                                       0,
+                                                       0,
+                                                       0,
+                                                       0,
+                                                       9};
+
 void test_parse_spl_token_transfer() {
-    uint8_t message[] = {1,
-                         0,
-                         2,
-                         5,
-                         OWNER_ACCOUNT,
-                         TOKEN_ACCOUNT,
-                         DEST_ACCOUNT,
-                         MINT_ACCOUNT,
-                         PROGRAM_ID_SPL_TOKEN,
-                         BLOCKHASH,
-                         1,
-                         4,
-                         4,
-                         1,
-                         3,
-                         2,
-                         0,
-                         10,
-                         12,
-                         42,
-                         0,
-                         0,
-                         0,
-                         0,
-                         0,
-                         0,
-                         0,
-                         9};
-    Parser parser = {message, sizeof(message)};
+    Parser parser = {G_spl_token_transfer_message, sizeof(G_spl_token_transfer_message)};
     MessageHeader header;
     assert(parse_message_header(&parser, &header) == 0);
 
@@ -524,6 +525,29 @@ void test_parse_spl_token_transfer() {
 
     const Pubkey mint_account = {{MINT_ACCOUNT}};
     assert_pubkey_equal(tr_info->mint_account, &mint_account);
+}
+
+void test_print_spl_token_transfer_unbound_fail() {
+    Parser parser = {G_spl_token_transfer_message, sizeof(G_spl_token_transfer_message)};
+    PrintConfig print_config;
+    memset(&print_config, 0, sizeof(print_config));
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+
+    Instruction instruction;
+    assert(parse_instruction(&parser, &instruction) == 0);
+    assert(instruction_validate(&instruction, &print_config.header) == 0);
+
+    SplTokenInfo info;
+    memset(&info, 0, sizeof(info));
+    bool ignore_instruction_info;
+    assert(parse_spl_token_instructions(&instruction,
+                                        &print_config.header,
+                                        &info,
+                                        &ignore_instruction_info) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[1];
+
+    transaction_summary_reset();
+    assert(print_spl_token_info(&info, &print_config) != 0);
 }
 
 void test_parse_spl_token_approve() {
@@ -1350,6 +1374,7 @@ int main() {
     RUN_TEST(test_parse_spl_token_multisig_threshold);
     RUN_TEST(test_parse_spl_token_multisig_signer_count);
     RUN_TEST(test_parse_spl_token_transfer);
+    RUN_TEST(test_print_spl_token_transfer_unbound_fail);
     RUN_TEST(test_parse_spl_token_approve);
     RUN_TEST(test_parse_spl_token_revoke);
     RUN_TEST(test_parse_spl_token_set_authority);

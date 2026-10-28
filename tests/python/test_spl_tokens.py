@@ -30,6 +30,8 @@ ACCOUNT_STATE_FROZEN = 2
 
 SYSTEM_TRANSFER = 2
 
+ATA_CREATE_OWNER_ACCOUNT_INDEX = 2
+
 class TestSPL:
 
     def test_solana_create_account(self, sol, scenario_navigator, root_pytest_dir):
@@ -161,39 +163,64 @@ class TestTrustedName:
         assert e.value.status == ErrorType.SOLANA_SUMMARY_FINALIZE_FAILED
 
 
-    def test_solana_trusted_name_create(self, sol, scenario_navigator, root_pytest_dir):
+    # Creates the foreign ATA with `declared_owner` as owner and sends JUP from the sender ATA to it,
+    # returns the message and the foreign ATA
+    def _create_ata_and_transfer_message(self, sol, declared_owner):
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        mint = Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
 
-        sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
+        sender_ata = get_associated_token_address(sender_public_key, mint)
+        destination_ata = get_associated_token_address(Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR), mint)
 
-        destination_ata = str(get_associated_token_address(
-            Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-            Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
-        ))
-
-        create_instruction = create_associated_token_account(
+        valid_create_instruction = create_associated_token_account(
             payer=sender_ata,
             owner=Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-            mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
+            mint=mint,
+        )
+        create_accounts = list(valid_create_instruction.accounts)
+        create_accounts[ATA_CREATE_OWNER_ACCOUNT_INDEX] = AccountMeta(pubkey=declared_owner, is_signer=False, is_writable=False)
+        create_instruction = Instruction(
+            program_id=valid_create_instruction.program_id,
+            data=valid_create_instruction.data,
+            accounts=create_accounts,
         )
         transfer_instruction = transfer_checked(
             TransferCheckedParams(
                 program_id=TOKEN_PROGRAM_ID,
                 source=sender_ata,
-                mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-                dest=Pubkey.from_string(destination_ata),
+                mint=mint,
+                dest=destination_ata,
                 owner=sender_public_key,
                 amount=1,
                 decimals=6
             )
         )
-
         message_data = sol.craft_tx([create_instruction, transfer_instruction], sender_public_key)
-        sol.enroll_ata(SOL.JUP_MINT_ADDRESS, destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
+        return message_data, destination_ata
+
+    def test_solana_trusted_name_create(self, sol, scenario_navigator, root_pytest_dir):
+        message_data, destination_ata = self._create_ata_and_transfer_message(sol, Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR))
+        sol.enroll_ata(SOL.JUP_MINT_ADDRESS, str(destination_ata).encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
             scenario_navigator.review_approve(path=root_pytest_dir)
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+    def test_solana_create_ata_without_trusted_name(self, sol, scenario_navigator, root_pytest_dir):
+        message_data, _ = self._create_ata_and_transfer_message(sol, Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR))
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            scenario_navigator.review_approve(path=root_pytest_dir)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+    def test_solana_create_ata_owner_mismatch_without_trusted_name(self, sol):
+        # The declared owner does not derive the destination, so the message can only be blind
+        # signed, which is disabled by default
+        message_data, _ = self._create_ata_and_transfer_message(sol, Pubkey.from_string(SOL.OWNED_ADDRESS_STR))
+        with pytest.raises(ExceptionRAPDU) as e:
+            with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+                pass
+        assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
 
 
     def test_solana_trusted_name_ata_input(self, sol, scenario_navigator, root_pytest_dir):

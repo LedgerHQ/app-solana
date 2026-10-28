@@ -254,14 +254,6 @@ static int parse_transfer_spl_token_instruction(Parser *parser,
         BAIL_IF(parse_spl_token_sign(&it, &info->sign));
     }
 
-    if (!check_ata_against_trusted_info(info->src_account->data,
-                                        info->mint_account->data,
-                                        info->dest_account->data,
-                                        is_token2022_kind)) {
-        PRINTF("check_ata_against_trusted_info failed\n");
-        return -1;
-    }
-
     return 0;
 }
 
@@ -521,6 +513,8 @@ int parse_spl_token_instructions(const Instruction *instruction,
                                                             header,
                                                             &info->thaw_account);
         case SplTokenKind(TransferChecked):
+            PRINTF("Parse TransferChecked\n");
+            info->is_transfer = true;
             return parse_transfer_spl_token_instruction(&parser,
                                                         instruction,
                                                         header,
@@ -554,6 +548,8 @@ int parse_spl_token_instructions(const Instruction *instruction,
                 return 1;
             }
             if (tag == TransferCheckedWithFee) {
+                PRINTF("Parse TransferCheckedWithFee\n");
+                info->is_transfer = true;
                 return parse_transfer_spl_token_instruction(&parser,
                                                             instruction,
                                                             header,
@@ -700,6 +696,35 @@ static int print_spl_token_initialize_multisig_info(const char *primary_title,
     return 0;
 }
 
+static int print_spl_token_transfer_destination_owner(const SplTokenTransferInfo *info) {
+    SummaryItem *item;
+    const char *to_address;
+
+    switch (info->destination_owner_source) {
+        case SplTokenDestinationOwnerUnbound:
+            PRINTF("Destination owner is not bound\n");
+            return -1;
+        case SplTokenDestinationOwnerTrustedName:
+            PRINTF("Destination owner from the trusted name\n");
+            if (get_transfer_to_address(&to_address) != 0) {
+                PRINTF("get_transfer_to_address failed\n");
+                return -1;
+            }
+            item = transaction_summary_general_item();
+            summary_item_set_string(item, "To", to_address);
+            break;
+        case SplTokenDestinationOwnerAtaCreation:
+            PRINTF("Destination owner from the ATA creation\n");
+            item = transaction_summary_general_item();
+            summary_item_set_pubkey(item, "To", info->created_destination_owner);
+            break;
+        default:
+            PRINTF("Unknown destination owner source %d\n", info->destination_owner_source);
+            return -1;
+    }
+    return 0;
+}
+
 int print_spl_token_transfer_info(const SplTokenTransferInfo *info,
                                   const PrintConfig *print_config,
                                   bool is_token2022_kind,
@@ -736,12 +761,10 @@ int print_spl_token_transfer_info(const SplTokenTransferInfo *info,
 
     if (print_config->force_full_print || !print_config->user_input_is_ata_or_token_account) {
         PRINTF("Wallet account print\n");
-        const char *to_address;
-        if (get_transfer_to_address(&to_address) != 0) {
+        if (print_spl_token_transfer_destination_owner(info) != 0) {
+            PRINTF("print_spl_token_transfer_destination_owner failed\n");
             return -1;
         }
-        item = transaction_summary_general_item();
-        summary_item_set_string(item, "To", to_address);
     }
 
     if (print_config->force_full_print || print_config->user_input_is_ata_or_token_account) {

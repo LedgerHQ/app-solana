@@ -168,8 +168,7 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     // Only the fees are summed and compared with the fee validated by Exchange
     uint64_t sol_spent = 0;
 
-    if (g_trusted_info == NULL || !g_trusted_info->received) {
-        // This case should never happen because this is already checked at TX parsing
+    if (!is_trusted_info_received()) {
         PRINTF("Trusted info is required for a SPL transfer\n");
         send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                SWAP_EC_ERROR_GENERIC,
@@ -179,7 +178,6 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                            g_trusted_info->mint_address,
                                            g_trusted_info->token_address,
                                            is_token_2022)) {
-        // This case should never happen because this is already checked at TX parsing
         PRINTF("Failed to validate ATA\n");
         send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                SWAP_EC_ERROR_GENERIC,
