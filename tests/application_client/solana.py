@@ -6,9 +6,9 @@ from contextlib import contextmanager
 from ragger.backend.interface import BackendInterface, RAPDU
 from ragger.error import ExceptionRAPDU
 from ragger.pki import SigningPartner
+from ragger.transaction_check import TransactionCheck, get_opt_in_apdu
 
 from .tlv import format_tlv
-from .solana_keychain import Key, sign_data
 from .solana_signing_partners import (
     TRUSTED_NAME_PARTNER,
     DYNAMIC_TOKEN_PARTNER,
@@ -113,6 +113,9 @@ class ErrorType:
     CLEAR_SIGNING_INCOMPLETE = 0x6d21
     CLEAR_SIGNING_INVALID_STATE = 0x6d22
     UNIMPLEMENTED_INSTRUCTION = 0x6d00
+    # SDK default APDU (CLA 0xB0) status words
+    SDK_INVALID_CLA = 0x6e00
+    SDK_COMMAND_CODE_NOT_SUPPORTED = 0x911c
     SOLANA_SUMMARY_FINALIZE_FAILED = 0x6f00
     SOLANA_SUMMARY_UPDATE_FAILED = 0x6f01
     SOLANA_DELAYED_PREVIEW_NOT_FOUND = 0x6f10
@@ -181,19 +184,6 @@ class DynamicTokenTag(IntEnum):
     MAGNITUDE = 0x06
     TUID = 0x07
     SIGNATURE = 0x08
-
-class TransactionCheckTag(IntEnum):
-    STRUCTURE_TYPE = 0x01
-    VERSION = 0x02
-    ADDRESS = 0x22
-    CHAIN_ID = 0x23
-    TX_HASH = 0x27
-    NORMALIZED_RISK = 0x80
-    NORMALIZED_CATEGORY = 0x81
-    PROVIDER_MSG = 0x82
-    TINY_URL = 0x83
-    SIMULATION_TYPE = 0x84
-    DER_SIGNATURE = 0x15
 
 class GatingTag(IntEnum):
     STRUCTURE_TYPE = 0x01
@@ -310,6 +300,8 @@ class StatusWord(IntEnum):
 
 class SolanaClient:
     client: BackendInterface
+    # Send the Transaction Check through the SDK APDU (CLA 0xB0) instead of the app one
+    sdk_tx_check: bool = False
 
     def __init__(self, client: BackendInterface):
         self._client = client
@@ -433,22 +425,22 @@ class SolanaClient:
                                   category: int,
                                   tiny_url: str,
                                   provider_msg: str = ""):
-        payload = format_tlv(TransactionCheckTag.STRUCTURE_TYPE, STRUCTURE_TYPE.TRANSACTION_CHECK)
-        payload += format_tlv(TransactionCheckTag.VERSION, 1)
-        payload += format_tlv(TransactionCheckTag.SIMULATION_TYPE, 0x00)  # TRANSACTION
-        payload += format_tlv(TransactionCheckTag.ADDRESS, address)
-        payload += format_tlv(TransactionCheckTag.TX_HASH, tx_hash)
-        payload += format_tlv(TransactionCheckTag.NORMALIZED_RISK, risk)
-        payload += format_tlv(TransactionCheckTag.NORMALIZED_CATEGORY, category)
-        payload += format_tlv(TransactionCheckTag.TINY_URL, tiny_url)
-        payload += format_tlv(TransactionCheckTag.CHAIN_ID, chain_id.to_bytes(8, 'big'))
-        if provider_msg:
-            payload += format_tlv(TransactionCheckTag.PROVIDER_MSG, provider_msg)
-        payload += format_tlv(TransactionCheckTag.DER_SIGNATURE, sign_data(Key.TRANSACTION_CHECK, payload))
+        check = TransactionCheck(address=address,
+                                 tx_hash=tx_hash,
+                                 risk=risk,
+                                 category=category,
+                                 tiny_url=tiny_url,
+                                 partner=TRANSACTION_CHECK_PARTNER,
+                                 chain_id=chain_id,
+                                 provider_message=provider_msg or None)
 
         self.send_pki_certificate(TRANSACTION_CHECK_PARTNER)
 
-        self._exchange_split(CLA, INS.INS_TRANSACTION_CHECK, P1_NON_CONFIRM, payload)
+        if self.sdk_tx_check:
+            for chunk in check.get_chunks():
+                self._client.exchange_raw(chunk)
+        else:
+            self._exchange_split(CLA, INS.INS_TRANSACTION_CHECK, P1_NON_CONFIRM, check.serialize())
 
     def provide_gating_descriptor(self,
                                   program_id: bytes,
@@ -473,13 +465,18 @@ class SolanaClient:
 
     def send_async_transaction_check_opt_in(self):
         """Send a Transaction Check opt-in APDU (P1=0x01). Response is async (user interaction)."""
+        if self.sdk_tx_check:
+            return self._client.exchange_async_raw(get_opt_in_apdu())
         # Send P1=0x01 with a dummy byte payload (APDU layer requires non-empty data)
         return self._client.exchange_async(CLA, INS.INS_TRANSACTION_CHECK, P1_CONFIRM, P2_NONE, bytes([0x00]))
 
     def request_transaction_check_opt_in(self) -> bytes:
         """Send a Transaction Check opt-in APDU (P1=0x01) synchronously.
         Returns the response data (1 byte: tx_check_enable state)."""
-        rapdu: RAPDU = self._client.exchange(CLA, INS.INS_TRANSACTION_CHECK, P1_CONFIRM, P2_NONE, bytes([0x00]))
+        if self.sdk_tx_check:
+            rapdu: RAPDU = self._client.exchange_raw(get_opt_in_apdu())
+        else:
+            rapdu = self._client.exchange(CLA, INS.INS_TRANSACTION_CHECK, P1_CONFIRM, P2_NONE, bytes([0x00]))
         return rapdu.data
 
 
