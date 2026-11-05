@@ -314,7 +314,8 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                     G_transaction_summary_text);
                     }
                     source_ata_ok = true;
-                } else if (strcmp(G_transaction_summary_title, TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0) {
+                } else if (strcmp(G_transaction_summary_title,
+                                  TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0) {
                     // Destination ATA
                     if (strcmp(g_trusted_info->encoded_token_address, G_transaction_summary_text) !=
                         0) {
@@ -328,7 +329,8 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                     G_transaction_summary_text);
                     }
                     dest_ata_ok = true;
-                } else if (strcmp(G_transaction_summary_title, TRANSFER_DESTINATION_OWNER_TITLE) == 0) {
+                } else if (strcmp(G_transaction_summary_title, TRANSFER_DESTINATION_OWNER_TITLE) ==
+                           0) {
                     PRINTF("Check the destination owner\n");
                     if (dest_sol_address_ok) {
                         PRINTF("Second destination owner item refused\n");

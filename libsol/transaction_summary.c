@@ -464,10 +464,8 @@ int transaction_summary_get_item_alternate(size_t item_index,
         PRINTF("Summary item %u is kind %d, it has no alternate\n", item_index, item->kind);
         return -1;
     }
-    if (encode_base58(item->pubkey_with_alternate.alternate_pubkey,
-                      PUBKEY_SIZE,
-                      text,
-                      text_size) != 0) {
+    if (encode_base58(item->pubkey_with_alternate.alternate_pubkey, PUBKEY_SIZE, text, text_size) !=
+        0) {
         PRINTF("Failed to encode the alternate of summary item %u\n", item_index);
         return -1;
     }

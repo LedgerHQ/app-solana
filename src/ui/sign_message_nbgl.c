@@ -496,8 +496,7 @@ static void show_next_token_warning(void) {
                 break;
         }
         if (warning_title == NULL) {
-            PRINTF("No title for token warning %d, refuse the transaction\n",
-                   G_next_token_warning);
+            PRINTF("No title for token warning %d, refuse the transaction\n", G_next_token_warning);
             ui_signing_review_choice(false);
         } else {
             nbgl_useCaseChoice(&ICON_WARNING,

@@ -204,7 +204,11 @@ void test_transaction_summary_update_display_for_item() {
     assert_transaction_summary_display("pubkey", "11111111111111111111111111111111");
 
     Pubkey alternate_pubkey = {{BYTES32_BS58_2}};
-    summary_item_set_pubkey_with_alternate(&item, "pubkey", &pubkey, "alternate", &alternate_pubkey);
+    summary_item_set_pubkey_with_alternate(&item,
+                                           "pubkey",
+                                           &pubkey,
+                                           "alternate",
+                                           &alternate_pubkey);
     assert(transaction_summary_update_display_for_item(&item, DisplayFlagNone) == 0);
     assert_transaction_summary_display("pubkey", "1111111..1111111");
     assert(transaction_summary_update_display_for_item(&item, DisplayFlagLongPubkeys) == 0);

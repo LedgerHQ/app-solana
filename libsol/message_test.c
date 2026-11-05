@@ -4446,7 +4446,8 @@ int main() {
     RUN_TEST(test_process_message_body_spl_token_transfer_token_account_with_owner_alternate);
     RUN_TEST(test_process_message_body_spl_token_transfer_full_print_has_no_alternate);
     RUN_TEST(test_process_message_body_spl_token_transfer_without_trusted_name_unknown_owner);
-    RUN_TEST(test_process_message_body_spl_token_transfer_with_trusted_name_has_no_unknown_owner_warning);
+    RUN_TEST(
+        test_process_message_body_spl_token_transfer_with_trusted_name_has_no_unknown_owner_warning);
     RUN_TEST(test_process_message_body_spl_token_approve);
     RUN_TEST(test_process_message_body_spl_token_revoke);
     RUN_TEST(test_process_message_body_spl_token_set_authority);
