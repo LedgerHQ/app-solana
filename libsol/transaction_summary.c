@@ -16,6 +16,11 @@ struct SummaryItem {
         const Pubkey *pubkey;
         struct {
             const Pubkey *pubkey;
+            const char *alternate_title;
+            const Pubkey *alternate_pubkey;
+        } pubkey_with_alternate;
+        struct {
+            const Pubkey *pubkey;
             uint8_t index;
         } indexed_pubkey;
         const Hash *hash;
@@ -73,6 +78,20 @@ void summary_item_set_pubkey(SummaryItem *item, const char *title, const Pubkey 
     item->kind = SummaryItemPubkey;
     item->title = title;
     item->pubkey = value;
+}
+
+void summary_item_set_pubkey_with_alternate(SummaryItem *item,
+                                            const char *title,
+                                            const Pubkey *value,
+                                            const char *alternate_title,
+                                            const Pubkey *alternate_value) {
+    RETURN_IF_NO_ITEM(item);
+    PRINTF("Set pubkey item '%s' with alternate '%s'\n", title, alternate_title);
+    item->kind = SummaryItemPubkeyWithAlternate;
+    item->title = title;
+    item->pubkey_with_alternate.pubkey = value;
+    item->pubkey_with_alternate.alternate_title = alternate_title;
+    item->pubkey_with_alternate.alternate_pubkey = alternate_value;
 }
 
 void summary_item_set_indexed_pubkey(SummaryItem *item,
@@ -296,6 +315,9 @@ static int transaction_summary_update_display_for_item(const SummaryItem *item,
         case SummaryItemPubkey:
             BAIL_IF(set_display_text_from_pubkey(item->pubkey, flags));
             break;
+        case SummaryItemPubkeyWithAlternate:
+            BAIL_IF(set_display_text_from_pubkey(item->pubkey_with_alternate.pubkey, flags));
+            break;
         case SummaryItemIndexedPubkey:
             BAIL_IF(set_display_text_from_pubkey(item->indexed_pubkey.pubkey, flags));
             break;
@@ -410,6 +432,40 @@ int transaction_summary_get_item_pubkey(size_t item_index, const Pubkey **pubkey
     return 0;
 }
 
+bool transaction_summary_item_has_alternate(size_t item_index) {
+    const SummaryItem *item = transaction_summary_find_item(item_index);
+    bool has_alternate = (item != NULL && item->kind == SummaryItemPubkeyWithAlternate);
+    PRINTF("Summary item %u has_alternate=%d\n", item_index, has_alternate);
+    return has_alternate;
+}
+
+int transaction_summary_get_item_alternate(size_t item_index,
+                                           const char **title,
+                                           char *text,
+                                           size_t text_size) {
+    const SummaryItem *item = transaction_summary_find_item(item_index);
+
+    if (item == NULL) {
+        PRINTF("No summary item at index %u\n", item_index);
+        return -1;
+    }
+    if (item->kind != SummaryItemPubkeyWithAlternate) {
+        PRINTF("Summary item %u is kind %d, it has no alternate\n", item_index, item->kind);
+        return -1;
+    }
+    if (encode_base58(item->pubkey_with_alternate.alternate_pubkey,
+                      PUBKEY_SIZE,
+                      text,
+                      text_size) != 0) {
+        PRINTF("Failed to encode the alternate of summary item %u\n", item_index);
+        return -1;
+    }
+
+    *title = item->pubkey_with_alternate.alternate_title;
+    PRINTF("Summary item %u alternate '%s' = %s\n", item_index, *title, text);
+    return 0;
+}
+
 int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags) {
     const SummaryItem *item;
 
@@ -428,6 +484,17 @@ bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFl
         if (transaction_summary_display_item(index, flags) != 0) {
             PRINTF("Summary item %u cannot be displayed\n", index);
             return false;
+        }
+        if (transaction_summary_item_has_alternate(index)) {
+            const char *alternate_title;
+            char alternate_text[BASE58_PUBKEY_LENGTH];
+            if (transaction_summary_get_item_alternate(index,
+                                                       &alternate_title,
+                                                       alternate_text,
+                                                       sizeof(alternate_text)) != 0) {
+                PRINTF("Alternate of summary item %u cannot be displayed\n", index);
+                return false;
+            }
         }
     }
     return true;

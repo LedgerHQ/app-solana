@@ -53,7 +53,7 @@ class TestSPL:
 
 class TestTrustedName:
 
-    def test_solana_trusted_name(self, sol, scenario_navigator, root_pytest_dir):
+    def test_solana_trusted_name(self, sol, navigation_helper):
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
@@ -78,7 +78,7 @@ class TestTrustedName:
         sol.enroll_ata(SOL.JUP_MINT_ADDRESS, destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
-            scenario_navigator.review_approve(path=root_pytest_dir)
+            navigation_helper.open_token_destination_alias_and_approve()
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
@@ -223,7 +223,7 @@ class TestTrustedName:
         assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
 
 
-    def test_solana_trusted_name_ata_input(self, sol, scenario_navigator, root_pytest_dir):
+    def test_solana_trusted_name_ata_input(self, sol, navigation_helper):
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
@@ -248,7 +248,7 @@ class TestTrustedName:
         sol.enroll_ata(SOL.JUP_MINT_ADDRESS, destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data, user_input_is_ata_or_token_account=True):
-            scenario_navigator.review_approve(path=root_pytest_dir)
+            navigation_helper.open_token_destination_alias_and_approve()
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 

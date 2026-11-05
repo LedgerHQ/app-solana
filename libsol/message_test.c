@@ -204,6 +204,73 @@ static size_t count_summary_items_with_title(const char *title) {
     return matches;
 }
 
+// Processes a message with the destination format of the host and the full print of the swap
+static void process_message_body_with_destination_config(const uint8_t *message,
+                                                         size_t message_length,
+                                                         bool user_input_is_ata_or_token_account,
+                                                         bool force_full_print,
+                                                         PrintConfig *print_config) {
+    memset(print_config, 0, sizeof(*print_config));
+    print_config->user_input_is_ata_or_token_account = user_input_is_ata_or_token_account;
+    print_config->force_full_print = force_full_print;
+    Parser parser = { message, message_length };
+    assert(parse_message_header(&parser, &print_config->header) == 0);
+    print_config->signer_pubkey = &print_config->header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, print_config) == 0);
+    transaction_summary_set_fee_payer_pubkey(&print_config->header.pubkeys[0]);
+}
+
+static void assert_pubkey_text(const char *text, const Pubkey *expected) {
+    char expected_text[BASE58_PUBKEY_LENGTH];
+    assert(encode_base58(expected, PUBKEY_SIZE, expected_text, sizeof(expected_text)) == 0);
+    assert_string_equal(text, expected_text);
+}
+
+// Compares the only item that carries this title, in full, and its alternate
+static void assert_summary_item_with_alternate(const char *title,
+                                               const Pubkey *expected_value,
+                                               const char *expected_alternate_title,
+                                               const Pubkey *expected_alternate_value) {
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds = 0;
+    size_t matches = 0;
+
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_can_display_all_items(num_kinds, DisplayFlagLongPubkeys));
+    for (size_t i = 0; i < num_kinds; i++) {
+        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys) == 0);
+        if (strcmp(G_transaction_summary_title, title) == 0) {
+            assert_pubkey_text(G_transaction_summary_text, expected_value);
+            const char *alternate_title;
+            char alternate_text[BASE58_PUBKEY_LENGTH];
+            assert(transaction_summary_item_has_alternate(i));
+            assert(transaction_summary_get_item_alternate(i,
+                                                          &alternate_title,
+                                                          alternate_text,
+                                                          sizeof(alternate_text)) == 0);
+            assert_string_equal(alternate_title, expected_alternate_title);
+            assert_pubkey_text(alternate_text, expected_alternate_value);
+            matches++;
+        }
+    }
+    assert(matches == 1);
+}
+
+static size_t count_summary_items_with_alternate(void) {
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds = 0;
+    size_t matches = 0;
+
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    for (size_t i = 0; i < num_kinds; i++) {
+        if (transaction_summary_item_has_alternate(i)) {
+            matches++;
+        }
+    }
+    return matches;
+}
+
 static void process_message_body_and_expect_refusal(const uint8_t* message, size_t message_length) {
     PrintConfig print_config = {0};
     print_config.expert_mode = true;
@@ -3347,6 +3414,69 @@ void test_process_message_body_spl_token_transfer() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
+static const uint8_t G_spl_token_transfer_message[] = {
+    1, 0, 2,
+    5,
+        OWNER_ACCOUNT,
+        TOKEN_ACCOUNT,
+        DEST_ACCOUNT,
+        MINT_ACCOUNT,
+        PROGRAM_ID_SPL_TOKEN,
+    BLOCKHASH,
+    1,
+        4,
+        4,
+            1, 3, 2, 0,
+        10,
+            12,
+            42, 0, 0, 0, 0, 0, 0, 0,
+            9
+};
+#define SPL_TOKEN_TRANSFER_DESTINATION_INDEX 2
+
+void test_process_message_body_spl_token_transfer_owner_with_token_account_alternate() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 false,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        "To",
+        &G_mock_trusted_owner,
+        "Token account",
+        &print_config.header.pubkeys[SPL_TOKEN_TRANSFER_DESTINATION_INDEX]);
+    assert(count_summary_items_with_title("To (token account)") == 0);
+}
+
+void test_process_message_body_spl_token_transfer_token_account_with_owner_alternate() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 true,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        "To (token account)",
+        &print_config.header.pubkeys[SPL_TOKEN_TRANSFER_DESTINATION_INDEX],
+        "Account owner",
+        &G_mock_trusted_owner);
+    assert(count_summary_items_with_title("To") == 0);
+}
+
+// The swap flow compares each destination address with Exchange, so they stay two items
+void test_process_message_body_spl_token_transfer_full_print_has_no_alternate() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 false,
+                                                 true,
+                                                 &print_config);
+    assert(count_summary_items_with_title("To") == 1);
+    assert(count_summary_items_with_title("To (token account)") == 1);
+    assert(count_summary_items_with_alternate() == 0);
+}
+
 void test_process_message_body_spl_token_transfer_without_trusted_name_fail() {
     uint8_t message[] = {
         1, 0, 2,
@@ -3752,6 +3882,38 @@ void test_process_message_body_spl_associated_token_create_with_transfer_without
                                           sizeof(G_ata_create_with_transfer_message),
                                           9);
     assert_summary_item_shows("To", "j3Z2xMf..qivNnDT");
+    G_mock_trusted_info_received = true;
+}
+
+#define ATA_CREATE_WITH_TRANSFER_OWNER_INDEX       0
+#define ATA_CREATE_WITH_TRANSFER_DESTINATION_INDEX 3
+
+void test_process_message_body_spl_associated_token_create_with_transfer_owner_alternates() {
+    PrintConfig print_config;
+    G_mock_trusted_info_received = false;
+
+    process_message_body_with_destination_config(G_ata_create_with_transfer_message,
+                                                 sizeof(G_ata_create_with_transfer_message),
+                                                 false,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        "To",
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_OWNER_INDEX],
+        "Token account",
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_DESTINATION_INDEX]);
+
+    process_message_body_with_destination_config(G_ata_create_with_transfer_message,
+                                                 sizeof(G_ata_create_with_transfer_message),
+                                                 true,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        "To (token account)",
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_DESTINATION_INDEX],
+        "Account owner",
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_OWNER_INDEX]);
+
     G_mock_trusted_info_received = true;
 }
 
@@ -4217,6 +4379,7 @@ int main() {
         test_process_message_body_spl_associated_token_create_with_transfer_mint_mismatch_fail);
     RUN_TEST(
         test_process_message_body_spl_associated_token_create_with_transfer_without_trusted_name);
+    RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_owner_alternates);
     RUN_TEST(
         test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_fail);
     RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_ata_mismatch_fail);
@@ -4242,6 +4405,9 @@ int main() {
     RUN_TEST(test_process_message_body_spl_token_create_account_foreign_owner_fail);
     RUN_TEST(test_process_message_body_spl_token_create_multisig_foreign_owner_fail);
     RUN_TEST(test_process_message_body_spl_token_transfer);
+    RUN_TEST(test_process_message_body_spl_token_transfer_owner_with_token_account_alternate);
+    RUN_TEST(test_process_message_body_spl_token_transfer_token_account_with_owner_alternate);
+    RUN_TEST(test_process_message_body_spl_token_transfer_full_print_has_no_alternate);
     RUN_TEST(test_process_message_body_spl_token_transfer_without_trusted_name_fail);
     RUN_TEST(test_process_message_body_spl_token_approve);
     RUN_TEST(test_process_message_body_spl_token_revoke);

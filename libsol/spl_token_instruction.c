@@ -696,31 +696,38 @@ static int print_spl_token_initialize_multisig_info(const char *primary_title,
     return 0;
 }
 
-static int print_spl_token_transfer_destination_owner(const SplTokenTransferInfo *info) {
+static int print_spl_token_transfer_destination(const SplTokenTransferInfo *info,
+                                                const PrintConfig *print_config) {
     SummaryItem *item;
-    const char *to_address;
 
-    switch (info->destination_owner_source) {
-        case SplTokenDestinationOwnerUnbound:
-            PRINTF("Destination owner is not bound\n");
-            return -1;
-        case SplTokenDestinationOwnerTrustedName:
-            PRINTF("Destination owner from the trusted name\n");
-            if (get_transfer_to_address(&to_address) != 0) {
-                PRINTF("get_transfer_to_address failed\n");
-                return -1;
-            }
-            item = transaction_summary_general_item();
-            summary_item_set_string(item, "To", to_address);
-            break;
-        case SplTokenDestinationOwnerAtaCreation:
-            PRINTF("Destination owner from the ATA creation\n");
-            item = transaction_summary_general_item();
-            summary_item_set_pubkey(item, "To", info->created_destination_owner);
-            break;
-        default:
-            PRINTF("Unknown destination owner source %d\n", info->destination_owner_source);
-            return -1;
+    if (info->destination_owner == NULL) {
+        PRINTF("Destination owner is not bound\n");
+        return -1;
+    }
+
+    // The swap flow compares each address with Exchange, so it needs two separate items
+    if (print_config->force_full_print) {
+        PRINTF("Print the destination owner and token account as two items\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey(item, TRANSFER_DESTINATION_OWNER_TITLE, info->destination_owner);
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey(item, TRANSFER_DESTINATION_ACCOUNT_TITLE, info->dest_account);
+    } else if (print_config->user_input_is_ata_or_token_account) {
+        PRINTF("Print the destination token account, the owner as alternate\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey_with_alternate(item,
+                                               TRANSFER_DESTINATION_ACCOUNT_TITLE,
+                                               info->dest_account,
+                                               TRANSFER_DESTINATION_OWNER_ALTERNATE_TITLE,
+                                               info->destination_owner);
+    } else {
+        PRINTF("Print the destination owner, the token account as alternate\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey_with_alternate(item,
+                                               TRANSFER_DESTINATION_OWNER_TITLE,
+                                               info->destination_owner,
+                                               TRANSFER_DESTINATION_ACCOUNT_ALTERNATE_TITLE,
+                                               info->dest_account);
     }
     return 0;
 }
@@ -759,18 +766,9 @@ int print_spl_token_transfer_info(const SplTokenTransferInfo *info,
         summary_item_set_pubkey(item, "From (token account)", info->src_account);
     }
 
-    if (print_config->force_full_print || !print_config->user_input_is_ata_or_token_account) {
-        PRINTF("Wallet account print\n");
-        if (print_spl_token_transfer_destination_owner(info) != 0) {
-            PRINTF("print_spl_token_transfer_destination_owner failed\n");
-            return -1;
-        }
-    }
-
-    if (print_config->force_full_print || print_config->user_input_is_ata_or_token_account) {
-        PRINTF("ATA account print\n");
-        item = transaction_summary_general_item();
-        summary_item_set_pubkey(item, "To (token account)", info->dest_account);
+    if (print_spl_token_transfer_destination(info, print_config) != 0) {
+        PRINTF("print_spl_token_transfer_destination failed\n");
+        return -1;
     }
 
     // Claim an item only where one is written, an unused claim is reported as a summary overflow

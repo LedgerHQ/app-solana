@@ -20,10 +20,13 @@ bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
     return true;
 }
 
-const char *address = "trusted_address";
+const Pubkey G_mock_trusted_owner = {{
+    0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09,
+    0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09,
+}};
 
-int get_transfer_to_address(const char **to_address) {
-    PRINTF("Mock get_transfer_to_address=%s\n", address);
-    *to_address = address;
+int get_trusted_owner(const Pubkey **owner) {
+    PRINTF("Mock get_trusted_owner\n");
+    *owner = &G_mock_trusted_owner;
     return 0;
 }

@@ -11,6 +11,12 @@ REFUSAL_SCREEN_TEXT = "(Transaction|Message) rejected"
 # Switches the settings menu shows on a Nano, one per page. Transaction Check is not one of
 # them, the application builds it for wallet screens only.
 NANO_SETTINGS_SWITCHES = 4
+# Position of the destination value on the second review page of a token transfer
+TOKEN_DESTINATION_VALUE_POSITIONS = {
+    Firmware.STAX: (200, 240),
+    Firmware.FLEX: (240, 240),
+    Firmware.APEX_P: (150, 160),
+}
 
 class NavigationHelper:
     def __init__(self, backend: BackendInterface, navigator: Navigator, scenario_navigator: NavigateWithScenario, test_name: str, root_pytest_dir: str):
@@ -35,6 +41,38 @@ class NavigationHelper:
 
     def set_test_name_suffix(self, suffix: str):
         self._test_name_suffix = suffix
+
+    def open_token_destination_alias_and_approve(self):
+        """Opens the page of the other destination address, goes back to the first review page, then approves"""
+        if self._backend.firmware.is_nano:
+            alias_nav = [NavInsID.RIGHT_CLICK,
+                         NavInsID.RIGHT_CLICK,
+                         NavInsID.BOTH_CLICK,
+                         NavInsID.RIGHT_CLICK,
+                         NavInsID.BOTH_CLICK,
+                         NavInsID.LEFT_CLICK,
+                         NavInsID.LEFT_CLICK]
+            navigate_instruction = NavInsID.RIGHT_CLICK
+            approve_validation_instructions = [NavInsID.BOTH_CLICK]
+            approve_pattern = "^Sign transaction$"
+        else:
+            alias_nav = [NavInsID.SWIPE_CENTER_TO_LEFT,
+                         NavIns(NavInsID.TOUCH, TOKEN_DESTINATION_VALUE_POSITIONS[self._backend.firmware]),
+                         NavInsID.USE_CASE_VIEW_DETAILS_EXIT,
+                         NavInsID.SWIPE_CENTER_TO_RIGHT]
+            navigate_instruction = NavInsID.SWIPE_CENTER_TO_LEFT
+            approve_validation_instructions = [NavInsID.USE_CASE_REVIEW_CONFIRM]
+            approve_pattern = "^Hold to sign$"
+        self._navigator.navigate_and_compare(self._root_pytest_dir,
+                                             self.snapshots_dir_name + "_alias",
+                                             alias_nav)
+        # The alias navigation ends on a still screen, so the approval starts without a screen change
+        self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
+                                                        validation_instructions=approve_validation_instructions,
+                                                        text=approve_pattern,
+                                                        path=self._root_pytest_dir,
+                                                        test_case_name=self.snapshots_dir_name,
+                                                        screen_change_before_first_instruction=False)
 
     def navigate_with_warning_and_accept(self):
         if self._backend.firmware.is_nano:

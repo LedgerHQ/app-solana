@@ -39,6 +39,7 @@ enum SummaryItemKind {
     SummaryItemI64,
     SummaryItemU64,
     SummaryItemPubkey,
+    SummaryItemPubkeyWithAlternate,
     SummaryItemIndexedPubkey,
     SummaryItemHash,
     SummaryItemSizedString,
@@ -67,6 +68,12 @@ int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags)
 int transaction_summary_get_item_amount(size_t item_index, uint64_t *amount);
 // Reads the raw pubkey of a pubkey item, so a caller can compare bytes instead of base58 strings
 int transaction_summary_get_item_pubkey(size_t item_index, const Pubkey **pubkey);
+bool transaction_summary_item_has_alternate(size_t item_index);
+// Gives the title and the full base58 value of the alternate pubkey of an item
+int transaction_summary_get_item_alternate(size_t item_index,
+                                           const char **title,
+                                           char *text,
+                                           size_t text_size);
 int transaction_summary_finalize(enum SummaryItemKind *item_kinds, size_t *item_kinds_len);
 // Whether every one of the first item_count items fits the display buffers
 bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFlags flags);
@@ -103,6 +110,12 @@ void summary_item_set_token_amount(SummaryItem *item,
 void summary_item_set_i64(SummaryItem *item, const char *title, int64_t value);
 void summary_item_set_u64(SummaryItem *item, const char *title, uint64_t value);
 void summary_item_set_pubkey(SummaryItem *item, const char *title, const Pubkey *value);
+// Displays value, the review lets the user open alternate_value
+void summary_item_set_pubkey_with_alternate(SummaryItem *item,
+                                            const char *title,
+                                            const Pubkey *value,
+                                            const char *alternate_title,
+                                            const Pubkey *alternate_value);
 // Numbers the title at display time, so a list of pubkeys needs no title per position
 void summary_item_set_indexed_pubkey(SummaryItem *item,
                                      const char *title,

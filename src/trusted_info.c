@@ -28,7 +28,7 @@ bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
 
     PRINTF("=== TRUSTED INFO ===\n");
     PRINTF("encoded_owner_address = %s\n", g_trusted_info->encoded_owner_address);
-    PRINTF("owner_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->owner_address);
+    PRINTF("owner_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->owner_address.data);
     PRINTF("encoded_token_address = %s\n", g_trusted_info->encoded_token_address);
     PRINTF("token_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->token_address);
     PRINTF("encoded_mint_address  = %s\n", g_trusted_info->encoded_mint_address);
@@ -45,7 +45,7 @@ bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
     }
 
     // dest_account must derive from the trusted owner address and the mint
-    if (!validate_associated_token_address(g_trusted_info->owner_address,
+    if (!validate_associated_token_address(g_trusted_info->owner_address.data,
                                            mint_account,
                                            dest_account,
                                            is_token_2022)) {
@@ -55,12 +55,13 @@ bool check_ata_against_trusted_info(const uint8_t src_account[PUBKEY_LENGTH],
     return true;
 }
 
-int get_transfer_to_address(const char **to_address) {
+int get_trusted_owner(const Pubkey **owner) {
     if (!is_trusted_info_received()) {
-        PRINTF("Descriptor info is required for a SPL transfer\n");
+        PRINTF("No trusted info, no trusted owner\n");
         return -1;
     }
 
-    *to_address = g_trusted_info->encoded_owner_address;
+    PRINTF("trusted owner=%s\n", g_trusted_info->encoded_owner_address);
+    *owner = &g_trusted_info->owner_address;
     return 0;
 }

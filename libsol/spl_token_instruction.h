@@ -4,6 +4,11 @@
 #include "sol/transaction_summary.h"
 #include "spl/token.h"
 
+#define TRANSFER_DESTINATION_OWNER_TITLE             "To"
+#define TRANSFER_DESTINATION_ACCOUNT_TITLE           "To (token account)"
+#define TRANSFER_DESTINATION_OWNER_ALTERNATE_TITLE   "Account owner"
+#define TRANSFER_DESTINATION_ACCOUNT_ALTERNATE_TITLE "Token account"
+
 #define SplTokenBody(b) Token_TokenInstruction_Token_##b##_Body
 #define SplTokenKind(b) Token_TokenInstruction_##b
 
@@ -54,12 +59,6 @@ typedef struct SplTokenInitializeMultisigInfo {
     SplTokenBody(InitializeMultisig) body;
 } SplTokenInitializeMultisigInfo;
 
-typedef enum SplTokenDestinationOwnerSource {
-    SplTokenDestinationOwnerUnbound,
-    SplTokenDestinationOwnerTrustedName,
-    SplTokenDestinationOwnerAtaCreation,
-} SplTokenDestinationOwnerSource;
-
 typedef struct SplTokenTransferInfo {
     const Pubkey *src_account;
     const Pubkey *dest_account;
@@ -69,8 +68,8 @@ typedef struct SplTokenTransferInfo {
     bool is_transfer_checked_with_fee;
     uint64_t transfer_checked_with_fee_amount;
     bool is_transfer_checked_with_hook;
-    SplTokenDestinationOwnerSource destination_owner_source;
-    const Pubkey *created_destination_owner;
+    // NULL until the destination is verified to be the ATA of this owner
+    const Pubkey *destination_owner;
 } SplTokenTransferInfo;
 
 typedef struct SplTokenApproveInfo {

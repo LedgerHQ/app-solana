@@ -64,6 +64,10 @@ static bool G_is_clear_signed_message;
 typedef struct dynamic_slot_s {
     char title[sizeof(G_transaction_summary_title)];
     char text[sizeof(G_transaction_summary_text)];
+    char alternate_text[BASE58_PUBKEY_LENGTH];
+    nbgl_contentTagValue_t alias_pair;
+    nbgl_contentTagValueList_t alias_list;
+    nbgl_contentValueExt_t alias_extension;
 } dynamic_slot_t;
 static dynamic_slot_t displayed_slots[MAX_SIMULTANEOUS_DISPLAYED_SLOTS];
 
@@ -103,6 +107,35 @@ enum DisplayFlags review_display_flags(void) {
     }
 }
 
+// Makes the current pair clickable, its page shows the alternate of the summary item at index
+static void set_review_pair_alternate(uint8_t index, uint8_t slot) {
+    const char *alternate_title = NULL;
+
+    explicit_bzero(&displayed_slots[slot].alias_pair, sizeof(displayed_slots[slot].alias_pair));
+    explicit_bzero(&displayed_slots[slot].alias_list, sizeof(displayed_slots[slot].alias_list));
+    explicit_bzero(&displayed_slots[slot].alias_extension,
+                   sizeof(displayed_slots[slot].alias_extension));
+    if (transaction_summary_get_item_alternate(index,
+                                               &alternate_title,
+                                               displayed_slots[slot].alternate_text,
+                                               sizeof(displayed_slots[slot].alternate_text)) != 0) {
+        // The flow refused every alternate it cannot format before it started the review
+        PRINTF("Fatal: transaction_summary_get_item_alternate failed for index %d\n", index);
+        app_exit();
+    }
+    PRINTF("Pair %d is clickable, alternate '%s'\n", index, alternate_title);
+
+    displayed_slots[slot].alias_pair.item = alternate_title;
+    displayed_slots[slot].alias_pair.value = displayed_slots[slot].alternate_text;
+    displayed_slots[slot].alias_list.pairs = &displayed_slots[slot].alias_pair;
+    displayed_slots[slot].alias_list.nbPairs = 1;
+    displayed_slots[slot].alias_list.wrapping = true;
+    displayed_slots[slot].alias_extension.aliasType = TAG_VALUE_LIST_ALIAS;
+    displayed_slots[slot].alias_extension.tagValuelist = &displayed_slots[slot].alias_list;
+    G_current_pair.aliasValue = 1;
+    G_current_pair.extension = &displayed_slots[slot].alias_extension;
+}
+
 // NBGL callback that returns the pair at index. G_current_pair points at values stored in
 // displayed_slots, so at most ARRAY_COUNT(displayed_slots) values show at the same time.
 static nbgl_contentTagValue_t *get_review_pair(uint8_t index) {
@@ -133,6 +166,9 @@ static nbgl_contentTagValue_t *get_review_pair(uint8_t index) {
                &G_transaction_summary_text,
                sizeof(displayed_slots[slot].text));
         G_current_pair.value = displayed_slots[slot].text;
+        if (transaction_summary_item_has_alternate(index)) {
+            set_review_pair_alternate(index, slot);
+        }
     }
 
     G_current_pair.item = displayed_slots[slot].title;

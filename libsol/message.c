@@ -106,7 +106,10 @@ static int bind_transfer_destination_owner(SplTokenTransferInfo *transfer,
             PRINTF("check_ata_against_trusted_info failed\n");
             return -1;
         }
-        transfer->destination_owner_source = SplTokenDestinationOwnerTrustedName;
+        if (get_trusted_owner(&transfer->destination_owner) != 0) {
+            PRINTF("get_trusted_owner failed\n");
+            return -1;
+        }
     } else {
         PRINTF("No trusted name, bind the transfer destination with an ATA creation\n");
         const SplAssociatedTokenAccountCreateInfo *creation = find_destination_ata_creation(
@@ -125,9 +128,9 @@ static int bind_transfer_destination_owner(SplTokenTransferInfo *transfer,
             PRINTF("The destination is not the ATA of the created account owner\n");
             return -1;
         }
-        transfer->destination_owner_source = SplTokenDestinationOwnerAtaCreation;
-        transfer->created_destination_owner = creation->owner;
+        transfer->destination_owner = creation->owner;
     }
+    PRINTF("destination_owner=%.*H\n", PUBKEY_SIZE, transfer->destination_owner->data);
     return 0;
 }
 
