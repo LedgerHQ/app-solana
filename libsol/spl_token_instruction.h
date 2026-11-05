@@ -4,8 +4,13 @@
 #include "sol/transaction_summary.h"
 #include "spl/token.h"
 
-#define TRANSFER_DESTINATION_OWNER_TITLE             "To"
-#define TRANSFER_DESTINATION_ACCOUNT_TITLE           "To (token account)"
+#define TRANSFER_DESTINATION_OWNER_TITLE "To"
+#ifdef SCREEN_SIZE_WALLET
+#define TRANSFER_DESTINATION_ACCOUNT_TITLE "To (token account)"
+#else
+// The Nano appends "(x/y)" to the title of a clickable value, both must fit on one line
+#define TRANSFER_DESTINATION_ACCOUNT_TITLE "To (token acct)"
+#endif
 #define TRANSFER_DESTINATION_OWNER_ALTERNATE_TITLE   "Account owner"
 #define TRANSFER_DESTINATION_ACCOUNT_ALTERNATE_TITLE "Token account"
 

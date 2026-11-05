@@ -291,7 +291,7 @@ static void assert_destination_owner_unknown(const uint8_t *message,
         assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
         for (size_t item = 0; item < num_kinds; item++) {
             assert(transaction_summary_display_item(item, DisplayFlagLongPubkeys) == 0);
-            if (strcmp(G_transaction_summary_title, "To (token account)") == 0) {
+            if (strcmp(G_transaction_summary_title, TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0) {
                 assert_pubkey_text(G_transaction_summary_text,
                                    &print_config.header.pubkeys[destination_index]);
                 destination_matches++;
@@ -3484,7 +3484,7 @@ void test_process_message_body_spl_token_transfer_owner_with_token_account_alter
         &G_mock_trusted_owner,
         "Token account",
         &print_config.header.pubkeys[SPL_TOKEN_TRANSFER_DESTINATION_INDEX]);
-    assert(count_summary_items_with_title("To (token account)") == 0);
+    assert(count_summary_items_with_title(TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0);
 }
 
 void test_process_message_body_spl_token_transfer_token_account_with_owner_alternate() {
@@ -3495,7 +3495,7 @@ void test_process_message_body_spl_token_transfer_token_account_with_owner_alter
                                                  false,
                                                  &print_config);
     assert_summary_item_with_alternate(
-        "To (token account)",
+        TRANSFER_DESTINATION_ACCOUNT_TITLE,
         &print_config.header.pubkeys[SPL_TOKEN_TRANSFER_DESTINATION_INDEX],
         "Account owner",
         &G_mock_trusted_owner);
@@ -3511,7 +3511,7 @@ void test_process_message_body_spl_token_transfer_full_print_has_no_alternate() 
                                                  true,
                                                  &print_config);
     assert(count_summary_items_with_title("To") == 1);
-    assert(count_summary_items_with_title("To (token account)") == 1);
+    assert(count_summary_items_with_title(TRANSFER_DESTINATION_ACCOUNT_TITLE) == 1);
     assert(count_summary_items_with_alternate() == 0);
 }
 
@@ -3942,7 +3942,7 @@ void test_process_message_body_spl_associated_token_create_with_transfer_owner_a
                                                  false,
                                                  &print_config);
     assert_summary_item_with_alternate(
-        "To (token account)",
+        TRANSFER_DESTINATION_ACCOUNT_TITLE,
         &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_DESTINATION_INDEX],
         "Account owner",
         &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_OWNER_INDEX]);
