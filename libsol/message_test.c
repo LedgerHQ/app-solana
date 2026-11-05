@@ -271,6 +271,44 @@ static size_t count_summary_items_with_alternate(void) {
     return matches;
 }
 
+// Checks the display of a transfer whose destination owner is unknown, for both host formats
+static void assert_destination_owner_unknown(const uint8_t *message,
+                                             size_t message_length,
+                                             size_t destination_index) {
+    PrintConfig print_config;
+    bool user_input_is_ata_or_token_account = false;
+
+    for (size_t i = 0; i < 2; i++) {
+        process_message_body_with_destination_config(message,
+                                                     message_length,
+                                                     user_input_is_ata_or_token_account,
+                                                     false,
+                                                     &print_config);
+        enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+        size_t num_kinds = 0;
+        size_t destination_matches = 0;
+        size_t owner_matches = 0;
+        assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+        for (size_t item = 0; item < num_kinds; item++) {
+            assert(transaction_summary_display_item(item, DisplayFlagLongPubkeys) == 0);
+            if (strcmp(G_transaction_summary_title, "To (token account)") == 0) {
+                assert_pubkey_text(G_transaction_summary_text,
+                                   &print_config.header.pubkeys[destination_index]);
+                destination_matches++;
+            } else if (strcmp(G_transaction_summary_title, "To (wallet)") == 0) {
+                assert_string_equal(G_transaction_summary_text, "Unknown");
+                owner_matches++;
+            }
+            assert(strcmp(G_transaction_summary_title, "To") != 0);
+            assert(!transaction_summary_item_has_alternate(item));
+        }
+        assert(destination_matches == 1);
+        assert(owner_matches == 1);
+        assert(transaction_summary_has_unknown_owner_warning());
+        user_input_is_ata_or_token_account = true;
+    }
+}
+
 static void process_message_body_and_expect_refusal(const uint8_t* message, size_t message_length) {
     PrintConfig print_config = {0};
     print_config.expert_mode = true;
@@ -3477,28 +3515,23 @@ void test_process_message_body_spl_token_transfer_full_print_has_no_alternate() 
     assert(count_summary_items_with_alternate() == 0);
 }
 
-void test_process_message_body_spl_token_transfer_without_trusted_name_fail() {
-    uint8_t message[] = {
-        1, 0, 2,
-        5,
-            OWNER_ACCOUNT,
-            TOKEN_ACCOUNT,
-            DEST_ACCOUNT,
-            MINT_ACCOUNT,
-            PROGRAM_ID_SPL_TOKEN,
-        BLOCKHASH,
-        1,
-            4,
-            4,
-                1, 3, 2, 0,
-            10,
-                12,
-                42, 0, 0, 0, 0, 0, 0, 0,
-                9
-    };
+void test_process_message_body_spl_token_transfer_without_trusted_name_unknown_owner() {
     G_mock_trusted_info_received = false;
-    process_message_body_and_expect_refusal(message, sizeof(message));
+    assert_destination_owner_unknown(G_spl_token_transfer_message,
+                                     sizeof(G_spl_token_transfer_message),
+                                     SPL_TOKEN_TRANSFER_DESTINATION_INDEX);
     G_mock_trusted_info_received = true;
+}
+
+void test_process_message_body_spl_token_transfer_with_trusted_name_has_no_unknown_owner_warning() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 false,
+                                                 false,
+                                                 &print_config);
+    assert(!transaction_summary_has_unknown_owner_warning());
+    assert(count_summary_items_with_title("To (wallet)") == 0);
 }
 
 void test_process_message_body_spl_token_approve() {
@@ -3917,10 +3950,14 @@ void test_process_message_body_spl_associated_token_create_with_transfer_owner_a
     G_mock_trusted_info_received = true;
 }
 
-void test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_fail() {
+#define ATA_CREATE_SOURCE_WITH_TRANSFER_DESTINATION_INDEX 3
+
+// The created account is the source, so it does not give the owner of the destination
+void test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_unknown_owner() {
     G_mock_trusted_info_received = false;
-    process_message_body_and_expect_refusal(G_ata_create_source_with_transfer_message,
-                                            sizeof(G_ata_create_source_with_transfer_message));
+    assert_destination_owner_unknown(G_ata_create_source_with_transfer_message,
+                                     sizeof(G_ata_create_source_with_transfer_message),
+                                     ATA_CREATE_SOURCE_WITH_TRANSFER_DESTINATION_INDEX);
     G_mock_trusted_info_received = true;
 }
 
@@ -4381,7 +4418,7 @@ int main() {
         test_process_message_body_spl_associated_token_create_with_transfer_without_trusted_name);
     RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_owner_alternates);
     RUN_TEST(
-        test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_fail);
+        test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_unknown_owner);
     RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_ata_mismatch_fail);
     RUN_TEST(test_process_message_body_spl_associated_token_create);
     RUN_TEST(test_process_message_body_spl_associated_token_create_explicit);
@@ -4408,7 +4445,8 @@ int main() {
     RUN_TEST(test_process_message_body_spl_token_transfer_owner_with_token_account_alternate);
     RUN_TEST(test_process_message_body_spl_token_transfer_token_account_with_owner_alternate);
     RUN_TEST(test_process_message_body_spl_token_transfer_full_print_has_no_alternate);
-    RUN_TEST(test_process_message_body_spl_token_transfer_without_trusted_name_fail);
+    RUN_TEST(test_process_message_body_spl_token_transfer_without_trusted_name_unknown_owner);
+    RUN_TEST(test_process_message_body_spl_token_transfer_with_trusted_name_has_no_unknown_owner_warning);
     RUN_TEST(test_process_message_body_spl_token_approve);
     RUN_TEST(test_process_message_body_spl_token_revoke);
     RUN_TEST(test_process_message_body_spl_token_set_authority);

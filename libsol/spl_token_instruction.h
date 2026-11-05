@@ -59,6 +59,12 @@ typedef struct SplTokenInitializeMultisigInfo {
     SplTokenBody(InitializeMultisig) body;
 } SplTokenInitializeMultisigInfo;
 
+typedef enum SplTokenDestinationOwnerState {
+    SplTokenDestinationOwnerUnbound = 0,
+    SplTokenDestinationOwnerKnown,
+    SplTokenDestinationOwnerUnknown,
+} SplTokenDestinationOwnerState;
+
 typedef struct SplTokenTransferInfo {
     const Pubkey *src_account;
     const Pubkey *dest_account;
@@ -68,7 +74,8 @@ typedef struct SplTokenTransferInfo {
     bool is_transfer_checked_with_fee;
     uint64_t transfer_checked_with_fee_amount;
     bool is_transfer_checked_with_hook;
-    // NULL until the destination is verified to be the ATA of this owner
+    SplTokenDestinationOwnerState destination_owner_state;
+    // Set only in the Known state, the destination is verified to be the ATA of this owner
     const Pubkey *destination_owner;
 } SplTokenTransferInfo;
 

@@ -392,37 +392,91 @@ static void start_message_signing_review(void) {
                                ui_signing_review_choice);
 }
 
-// Function called by the Transaction Hook / Unknown Transaction Fees flow
+// Token warnings, in the order the user is shown them before the review
+typedef enum token_warning_e {
+    TOKEN_WARNING_UNKNOWN_OWNER = 0,
+    TOKEN_WARNING_TRANSFER_HOOK,
+    TOKEN_WARNING_TRANSFER_FEE,
+    TOKEN_WARNING_COUNT,
+} token_warning_t;
+
+static token_warning_t G_next_token_warning;
+
+static bool is_token_warning_active(token_warning_t token_warning) {
+    bool fee_warning;
+    bool hook_warning;
+    bool active = false;
+
+    transaction_summary_get_token_warnings(&fee_warning, &hook_warning);
+    switch (token_warning) {
+        case TOKEN_WARNING_UNKNOWN_OWNER:
+            active = transaction_summary_has_unknown_owner_warning();
+            break;
+        case TOKEN_WARNING_TRANSFER_HOOK:
+            active = hook_warning;
+            break;
+        case TOKEN_WARNING_TRANSFER_FEE:
+            active = fee_warning;
+            break;
+        case TOKEN_WARNING_COUNT:
+        default:
+            PRINTF("Unknown token warning %d\n", token_warning);
+            break;
+    }
+    PRINTF("Token warning %d active=%d\n", token_warning, active);
+    return active;
+}
+
+static void show_next_token_warning(void);
+
 static void on_token_warning_choice(bool cancel) {
     if (cancel) {
+        PRINTF("Token warning %d refused\n", G_next_token_warning);
         ui_signing_review_choice(false);
     } else {
-        start_message_signing_review();
+        PRINTF("Token warning %d accepted\n", G_next_token_warning);
+        G_next_token_warning++;
+        show_next_token_warning();
     }
 }
 
-void start_sign_message_ui(size_t num_summary_steps) {
-    explicit_bzero(&G_warning, sizeof(nbgl_warning_t));
-    init_review_content(TYPE_TRANSACTION, num_summary_steps, false);
+// Shows the next active token warning, or the review once the user accepted all of them
+static void show_next_token_warning(void) {
+    while (G_next_token_warning < TOKEN_WARNING_COUNT &&
+           !is_token_warning_active(G_next_token_warning)) {
+        G_next_token_warning++;
+    }
 
-    if (transaction_summary_is_blind_signing()) {
-        start_blind_signing_ui("Review transaction", "Accept risk and sign transaction?");
+    if (G_next_token_warning == TOKEN_WARNING_COUNT) {
+        PRINTF("No token warning left, start the review\n");
+        start_message_signing_review();
     } else {
-        bool fee_warning;
-        bool hook_warning;
-        transaction_summary_get_token_warnings(&fee_warning, &hook_warning);
-        if (hook_warning || fee_warning) {
-            const char *warning_title = NULL;
-            const char *warning_text = NULL;
-            if (hook_warning) {
-                // Transfer hook is more dangerous than unverified fees, so its
-                // warning takes priority
+        const char *warning_title = NULL;
+        const char *warning_text = NULL;
+        switch (G_next_token_warning) {
+            case TOKEN_WARNING_UNKNOWN_OWNER:
+                PRINTF("Show the unknown owner warning\n");
+                warning_title = "Destination token account owner unknown";
+#ifdef SCREEN_SIZE_WALLET
+                warning_text =
+                    "This transaction sends tokens to a token account whose owner cannot be "
+                    "displayed.";
+#else
+                // The Nano repeats the title on one line above each page of text and cuts out its
+                // middle, so the full title is shown alone
+                PRINTF("No description for the unknown owner warning on Nano\n");
+#endif
+                break;
+            case TOKEN_WARNING_TRANSFER_HOOK:
+                PRINTF("Show the transfer hook warning\n");
                 warning_title = "Transfer Hook";
                 warning_text =
                     "This transaction invokes a custom program. It may lead to "
                     "unexpected "
                     "behaviour.";
-            } else if (fee_warning) {
+                break;
+            case TOKEN_WARNING_TRANSFER_FEE:
+                PRINTF("Show the transfer fee warning\n");
 #ifdef SCREEN_SIZE_WALLET
                 warning_title = "Token Extensions cannot be verified";
 #else
@@ -435,18 +489,36 @@ void start_sign_message_ui(size_t num_summary_steps) {
                     "extension which would "
                     "lead "
                     "to additional fees upon broadcast.";
-            }
+                break;
+            case TOKEN_WARNING_COUNT:
+            default:
+                PRINTF("Unknown token warning %d\n", G_next_token_warning);
+                break;
+        }
+        if (warning_title == NULL) {
+            PRINTF("No title for token warning %d, refuse the transaction\n",
+                   G_next_token_warning);
+            ui_signing_review_choice(false);
+        } else {
             nbgl_useCaseChoice(&ICON_WARNING,
                                warning_title,
                                warning_text,
                                "Back to safety",
                                "Continue anyway",
-                               // on_token_warning_choice is a wrapper around
-                               // start_message_signing_review
                                on_token_warning_choice);
-        } else {
-            start_message_signing_review();
         }
+    }
+}
+
+void start_sign_message_ui(size_t num_summary_steps) {
+    explicit_bzero(&G_warning, sizeof(nbgl_warning_t));
+    init_review_content(TYPE_TRANSACTION, num_summary_steps, false);
+
+    if (transaction_summary_is_blind_signing()) {
+        start_blind_signing_ui("Review transaction", "Accept risk and sign transaction?");
+    } else {
+        G_next_token_warning = TOKEN_WARNING_UNKNOWN_OWNER;
+        show_next_token_warning();
     }
 }
 

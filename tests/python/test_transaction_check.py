@@ -215,8 +215,9 @@ class TestTransactionCheck:
 
     def test_transaction_check_with_hook_warning(self, backend, sol: SolanaClient,
                                                  navigation_helper, scenario_navigator):
-        """A TX check risk and a transfer hook give two warnings. The hook warning is a choice
-        screen before the review, and the W3C risk warning is part of the NBGL advanced review."""
+        """A TX check risk and a transfer hook without fee give three warnings. The hook and fee
+        warnings are choice screens before the review, and the W3C risk warning is part of the NBGL
+        advanced review."""
         if backend.device.is_nano:
             pytest.skip("Transaction Check not supported on Nano devices")
         navigation_helper.enable_transaction_check()
@@ -264,7 +265,7 @@ class TestTransactionCheck:
                                       tiny_url="https://ledger.com/tx")
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
-            scenario_navigator.review_approve_with_warning(nb_warnings=2)
+            scenario_navigator.review_approve_with_warning(nb_warnings=3)
 
     def test_transaction_check_settings_toggle_flow(self, backend, sol: SolanaClient, test_name, navigation_helper, scenario_navigator):
         """Toggles the setting on, off and on, then signs with a risk report and a threat report."""

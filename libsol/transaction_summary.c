@@ -152,6 +152,7 @@ typedef struct TransactionSummary {
     bool is_token_2022_transfer;
     bool fee_warning;
     bool hook_warning;
+    bool unknown_owner_warning;
     bool is_blind_signing;
     // Set when an item was asked for and none was available. transaction_summary_reset()
     // bzeroes the struct, so it clears with the rest of the summary.
@@ -231,6 +232,16 @@ void transaction_summary_set_token_hook_warning(bool hook_warning) {
 void transaction_summary_get_token_warnings(bool *fee_warning, bool *hook_warning) {
     *fee_warning = G_transaction_summary.fee_warning;
     *hook_warning = G_transaction_summary.hook_warning;
+}
+
+void transaction_summary_set_unknown_owner_warning(bool unknown_owner_warning) {
+    PRINTF("unknown_owner_warning=%d\n", unknown_owner_warning);
+    G_transaction_summary.unknown_owner_warning = unknown_owner_warning;
+}
+
+bool transaction_summary_has_unknown_owner_warning(void) {
+    PRINTF("has unknown_owner_warning=%d\n", G_transaction_summary.unknown_owner_warning);
+    return G_transaction_summary.unknown_owner_warning;
 }
 
 void transaction_summary_set_is_token_2022_transfer(bool is_token_2022_transfer) {

@@ -110,6 +110,8 @@ static int bind_transfer_destination_owner(SplTokenTransferInfo *transfer,
             PRINTF("get_trusted_owner failed\n");
             return -1;
         }
+        PRINTF("destination_owner=%.*H\n", PUBKEY_SIZE, transfer->destination_owner->data);
+        transfer->destination_owner_state = SplTokenDestinationOwnerKnown;
     } else {
         PRINTF("No trusted name, bind the transfer destination with an ATA creation\n");
         const SplAssociatedTokenAccountCreateInfo *creation = find_destination_ata_creation(
@@ -117,20 +119,21 @@ static int bind_transfer_destination_owner(SplTokenTransferInfo *transfer,
             instruction_info,
             instruction_count);
         if (creation == NULL) {
-            PRINTF("No trusted name and no ATA creation for the destination\n");
-            return -1;
+            PRINTF("No trusted name and no ATA creation, the destination owner is unknown\n");
+            transfer->destination_owner_state = SplTokenDestinationOwnerUnknown;
+        } else {
+            PRINTF("created_destination_owner=%.*H\n", PUBKEY_SIZE, creation->owner->data);
+            if (!validate_associated_token_address(creation->owner->data,
+                                                   transfer->mint_account->data,
+                                                   transfer->dest_account->data,
+                                                   is_token2022_kind)) {
+                PRINTF("The destination is not the ATA of the created account owner\n");
+                return -1;
+            }
+            transfer->destination_owner = creation->owner;
+            transfer->destination_owner_state = SplTokenDestinationOwnerKnown;
         }
-        PRINTF("created_destination_owner=%.*H\n", PUBKEY_SIZE, creation->owner->data);
-        if (!validate_associated_token_address(creation->owner->data,
-                                               transfer->mint_account->data,
-                                               transfer->dest_account->data,
-                                               is_token2022_kind)) {
-            PRINTF("The destination is not the ATA of the created account owner\n");
-            return -1;
-        }
-        transfer->destination_owner = creation->owner;
     }
-    PRINTF("destination_owner=%.*H\n", PUBKEY_SIZE, transfer->destination_owner->data);
     return 0;
 }
 

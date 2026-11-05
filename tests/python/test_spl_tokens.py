@@ -375,6 +375,29 @@ class TestToken2022:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
 
+    def test_token_2022_transfer_checked_hook_unknown_owner_and_accept(self, sol, navigation_helper):
+        accounts = [
+            AccountMeta(pubkey=self.sender_ata, is_signer=False, is_writable=True),
+            AccountMeta(pubkey=self.mint_pubkey, is_signer=False, is_writable=False),
+            AccountMeta(pubkey=self.destination_ata, is_signer=False, is_writable=True),
+            AccountMeta(pubkey=self.sender_public_key, is_signer=True, is_writable=False),
+            AccountMeta(pubkey=self.hook_account, is_signer=False, is_writable=True),
+        ]
+        transfer_instruction = Instruction(
+            program_id=TOKEN_2022_PROGRAM_ID,
+            accounts=accounts,
+            data=struct.pack("<BQB", TRANSFER_CHECKED, 108, 6)
+        )
+
+        message_data = sol.craft_tx([transfer_instruction], self.sender_public_key)
+        # No trusted name and no fee data: the unknown owner, transfer hook and transfer fee
+        # warnings show in this order
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            navigation_helper.navigate_with_warning_and_accept(nb_warnings=3)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+
     def test_token_2022_transfer_checked_hook_and_accept_no_fees(self, sol, scenario_navigator, navigation_helper, root_pytest_dir):
         accounts = [
             AccountMeta(pubkey=self.sender_ata, is_signer=False, is_writable=True),
@@ -391,8 +414,9 @@ class TestToken2022:
 
         message_data = sol.craft_tx([transfer_instruction], self.sender_public_key)
         sol.enroll_ata(SOL.JUP_MINT_ADDRESS, self.str_destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
+        # The transfer hook warning shows, then the transfer fee warning
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
-            navigation_helper.navigate_with_warning_and_accept()
+            navigation_helper.navigate_with_warning_and_accept(nb_warnings=2)
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 

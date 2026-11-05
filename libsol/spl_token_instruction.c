@@ -696,17 +696,17 @@ static int print_spl_token_initialize_multisig_info(const char *primary_title,
     return 0;
 }
 
-static int print_spl_token_transfer_destination(const SplTokenTransferInfo *info,
-                                                const PrintConfig *print_config) {
+static int print_spl_token_transfer_known_owner_destination(const SplTokenTransferInfo *info,
+                                                            const PrintConfig *print_config) {
     SummaryItem *item;
 
     if (info->destination_owner == NULL) {
-        PRINTF("Destination owner is not bound\n");
+        PRINTF("Destination owner state is Known without owner\n");
         return -1;
     }
 
-    // The swap flow compares each address with Exchange, so it needs two separate items
     if (print_config->force_full_print) {
+        // The swap flow compares each address with Exchange, so it needs two separate items
         PRINTF("Print the destination owner and token account as two items\n");
         item = transaction_summary_general_item();
         summary_item_set_pubkey(item, TRANSFER_DESTINATION_OWNER_TITLE, info->destination_owner);
@@ -730,6 +730,42 @@ static int print_spl_token_transfer_destination(const SplTokenTransferInfo *info
                                                info->dest_account);
     }
     return 0;
+}
+
+static void print_spl_token_transfer_unknown_owner_destination(const SplTokenTransferInfo *info) {
+    SummaryItem *item;
+
+    PRINTF("Print the destination token account, its owner is unknown\n");
+    item = transaction_summary_general_item();
+    summary_item_set_pubkey(item, TRANSFER_DESTINATION_ACCOUNT_TITLE, info->dest_account);
+    item = transaction_summary_general_item();
+    summary_item_set_string(item, "To (wallet)", "Unknown");
+    transaction_summary_set_unknown_owner_warning(true);
+}
+
+static int print_spl_token_transfer_destination(const SplTokenTransferInfo *info,
+                                                const PrintConfig *print_config) {
+    int ret = -1;
+
+    switch (info->destination_owner_state) {
+        case SplTokenDestinationOwnerUnbound:
+            PRINTF("Destination owner is not bound\n");
+            break;
+        case SplTokenDestinationOwnerKnown:
+            ret = print_spl_token_transfer_known_owner_destination(info, print_config);
+            if (ret != 0) {
+                PRINTF("print_spl_token_transfer_known_owner_destination failed\n");
+            }
+            break;
+        case SplTokenDestinationOwnerUnknown:
+            print_spl_token_transfer_unknown_owner_destination(info);
+            ret = 0;
+            break;
+        default:
+            PRINTF("Unknown destination owner state %d\n", info->destination_owner_state);
+            break;
+    }
+    return ret;
 }
 
 int print_spl_token_transfer_info(const SplTokenTransferInfo *info,

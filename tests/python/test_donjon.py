@@ -5,8 +5,8 @@ property is about the app binary itself). The display-vs-independent-decode diff
 lives in the registry oracle (clear-signing-solana-registry/tests/clear-signing-attacks-checker).
 
 Tests here:
-  test_no_trusted_name_rejected      - a transfer to an ATA with no trusted name must be
-                                       refused (a raw ATA the user can't read isn't clear signing).
+  test_no_trusted_name_unknown_owner - a transfer to an ATA with no trusted name warns that
+                                       the owner of the token account is unknown.
   test_paging_material_fields_survive - T8-28: expert mode renders full addresses, so the
                                        review spans several pages; golden snapshots pin every
                                        page, so any truncation fails the test.
@@ -18,7 +18,6 @@ BUILD REQUIREMENT: the trusted-name tests inject TEST-key-signed descriptors, so
 `TRUSTED_NAME_TEST_KEY=1` (as CI does). A default build rejects them at provisioning with
 `ApduReplySolanaInvalidTrustedInfo (0x6c00)` - an environment error, not a real failure.
 """
-import pytest
 from solders.pubkey import Pubkey
 from spl.token.constants import TOKEN_PROGRAM_ID
 from spl.token.instructions import transfer_checked, get_associated_token_address
@@ -27,10 +26,7 @@ try:
 except ImportError:  # older spl layout keeps the Params in .instructions
     from spl.token.instructions import TransferCheckedParams
 
-from ragger.error import ExceptionRAPDU
-
 from application_client import solana_utils as SOL
-from application_client.solana import ErrorType
 from application_client.solana_cmd_builder import verify_signature
 
 
@@ -52,18 +48,17 @@ def _transfer_checked(sender, mint, sender_ata, dest_ata, amount=1, decimals=6):
 
 class TestSPLDonjon:
 
-    def test_no_trusted_name_rejected(self, sol):
-        """Name binding. An SPL transfer to an ATA with NO trusted name at all. Showing
-        a raw ATA the user cannot recognize is not clear signing, so the app must refuse
-        rather than silently sign a recipient the user can't verify."""
+    def test_no_trusted_name_unknown_owner(self, sol, navigation_helper):
+        """Name binding. An SPL transfer to an ATA with NO trusted name at all. The app
+        warns that the owner of the token account is unknown, and shows it as such."""
         sender, mint, sender_ata, dest_ata = _accounts()
         message = sol.craft_tx([_transfer_checked(sender, mint, sender_ata, dest_ata)],
                                sender)
 
-        with pytest.raises(ExceptionRAPDU) as e:
-            with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-                pass
-        assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+            navigation_helper.navigate_with_warning_and_accept()
+        signature = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message, signature)
 
     def test_paging_material_fields_survive(self, sol, scenario_navigator, navigator,
                                             test_name, navigation_helper, root_pytest_dir):

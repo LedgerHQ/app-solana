@@ -74,7 +74,7 @@ class NavigationHelper:
                                                         test_case_name=self.snapshots_dir_name,
                                                         screen_change_before_first_instruction=False)
 
-    def navigate_with_warning_and_accept(self):
+    def navigate_with_warning_and_accept(self, nb_warnings: int = 1):
         if self._backend.firmware.is_nano:
             navigate_instruction = NavInsID.RIGHT_CLICK
             warning_validation_instructions = [NavInsID.BOTH_CLICK]
@@ -86,12 +86,18 @@ class NavigationHelper:
             approve_validation_instructions = [NavInsID.USE_CASE_REVIEW_CONFIRM]
             approve_pattern = "^Hold to sign$"
 
-        # Dismiss warning
-        self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
-                                                        validation_instructions=warning_validation_instructions,
-                                                        text="^Continue anyway$",
-                                                        path=self._root_pytest_dir,
-                                                        test_case_name=self.snapshots_dir_name + "_warning")
+        for warning_index in range(nb_warnings):
+            if warning_index == 0:
+                warning_dir_name = self.snapshots_dir_name + "_warning"
+            else:
+                warning_dir_name = self.snapshots_dir_name + f"_warning_{warning_index + 1}"
+            # A warning after the first one is already on screen when the previous one is dismissed
+            self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
+                                                            validation_instructions=warning_validation_instructions,
+                                                            text="^Continue anyway$",
+                                                            path=self._root_pytest_dir,
+                                                            test_case_name=warning_dir_name,
+                                                            screen_change_before_first_instruction=(warning_index == 0))
         # Approve review
         self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
                                                         validation_instructions=approve_validation_instructions,
