@@ -23,6 +23,7 @@
 #include "handle_get_challenge.h"
 #include "handle_provide_trusted_info.h"
 #include "handle_provide_dynamic_descriptor.h"
+#include "handle_provide_gating_descriptor.h"
 #ifdef HAVE_TRANSACTION_CHECKS
 #include "handle_provide_transaction_check.h"
 #endif
@@ -199,6 +200,13 @@ static int handle_apdu(int rx) {
         case InsProvideTrustedName:
             return handle_provide_trusted_name();
 
+        case InsProvideGatingDescriptor:
+            if (G_called_from_swap) {
+                PRINTF("Gating descriptor not supported in swap context\n");
+                return reply_sw(ApduReplySdkNotSupported);
+            }
+            return handle_provide_gating_descriptor();
+
         case InsPromptUiDisplay:
             if (G_called_from_swap) {
                 PRINTF("Prompt UI display not supported in swap context\n");
@@ -231,6 +239,7 @@ void nv_app_state_init() {
         storage.settings.tx_check_opt_in = 0;
 #endif
         storage.settings.full_instruction_display = FullInstructionDisplayDisabled;
+        storage.gating_counter = 0;
         storage.initialized = 0x01;
         nvm_write((void *) &N_storage, (void *) &storage, sizeof(internalStorage_t));
     }

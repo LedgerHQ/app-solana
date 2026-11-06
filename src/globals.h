@@ -66,6 +66,7 @@ typedef enum InstructionCode {
     InsProvideTokenAccountState = 0x27,
     InsProvideAltResolution = 0x28,
     InsProvideTrustedName = 0x29,
+    InsProvideGatingDescriptor = 0x2A,
 } InstructionCode;
 
 // Generic clear signing
@@ -122,6 +123,7 @@ typedef struct AppSettings {
 
 typedef struct internalStorage_t {
     AppSettings settings;
+    uint8_t gating_counter;
     uint8_t initialized;
 } internalStorage_t;
 

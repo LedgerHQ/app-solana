@@ -12,6 +12,7 @@
 #include "trusted_info.h"
 #include "dynamic_token_info.h"
 #include "ed25519_helpers.h"
+#include "handle_provide_gating_descriptor.h"
 
 #include "handle_sign_message.h"
 #include "ui_api.h"
@@ -635,6 +636,11 @@ int handle_sign_message_parse_message(void) {
             if (print_config_show_authority(&print_config, fee_payer)) {
                 PRINTF("Adding fee payer to displayable info\n");
                 transaction_summary_set_fee_payer_pubkey(fee_payer);
+            }
+
+            if (apply_gating_descriptor(header, parser.buffer, parser.buffer_length) != 0) {
+                PRINTF("The gating descriptor does not apply to this transaction\n");
+                return reply_sw(ApduReplySolanaGatingDescriptorMismatch);
             }
 
             // Call the blind sign UI we prepared above

@@ -56,6 +56,8 @@ typedef enum ApduReply {
     ApduReplySolanaInvalidTokenAccountState = 0x6cf0,
     ApduReplySolanaInvalidAltResolution = 0x6d10,
     ApduReplySolanaInvalidTrustedName = 0x6d30,
+    ApduReplySolanaInvalidGatingDescriptor = 0x6d40,
+    ApduReplySolanaGatingDescriptorMismatch = 0x6d41,
 
     ApduReplySolanaInvalidGenericPreview = 0x6d20,
     ApduReplySolanaClearSigningIncomplete = 0x6d21,

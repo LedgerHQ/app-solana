@@ -32,6 +32,9 @@ void start_sign_message_ui(size_t num_summary_steps);
 
 void start_blind_sign_tx_ui(size_t num_summary_steps);
 
+// Detaches the gating screen from the review before its descriptor is freed
+void ui_reset_gating_screen(void);
+
 bool is_text_reviewable(const char *text);
 
 enum DisplayFlags review_display_flags(void);

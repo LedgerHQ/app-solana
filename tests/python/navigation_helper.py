@@ -124,7 +124,7 @@ class NavigationHelper:
                                                         path=self._root_pytest_dir,
                                                         test_case_name=self.snapshots_dir_name + "_warning")
 
-    def navigate_with_blind_signing_and_accept(self):
+    def navigate_with_blind_signing_and_accept(self, is_offchain_message: bool = False):
         if self._backend.device.is_nano:
             navigate_instruction = NavInsID.RIGHT_CLICK
             warning_validation_instructions = [NavInsID.BOTH_CLICK]
@@ -134,7 +134,11 @@ class NavigationHelper:
         else:
             navigate_instruction = NavInsID.SWIPE_CENTER_TO_LEFT
             warning_validation_instructions = [NavInsID.USE_CASE_CHOICE_REJECT]
-            warning_pattern = "^Continue anyway$"
+            # Only transaction reviews carry the gated signing warning
+            if is_offchain_message:
+                warning_pattern = "^Continue anyway$"
+            else:
+                warning_pattern = "^Accept risk and continue$"
             approve_validation_instructions = [NavInsID.USE_CASE_REVIEW_CONFIRM]
             approve_pattern = "^Hold to sign$"
 
