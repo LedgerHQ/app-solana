@@ -84,7 +84,7 @@ static int handle_provide_trusted_info_internal(void) {
     // Decode the 3 base58 addresses to validate them, and keep both forms
     if (copy_and_decode_pubkey(tlv_output.address,
                                g_trusted_info->encoded_owner_address,
-                               g_trusted_info->owner_address) != 0) {
+                               g_trusted_info->owner_address.data) != 0) {
         PRINTF("copy_and_decode_pubkey error for encoded_owner_address\n");
         return -1;
     }
@@ -107,7 +107,7 @@ static int handle_provide_trusted_info_internal(void) {
 
     PRINTF("=== TRUSTED INFO ===\n");
     PRINTF("encoded_owner_address = %s\n", g_trusted_info->encoded_owner_address);
-    PRINTF("owner_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->owner_address);
+    PRINTF("owner_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->owner_address.data);
     PRINTF("encoded_token_address = %s\n", g_trusted_info->encoded_token_address);
     PRINTF("token_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->token_address);
     PRINTF("encoded_mint_address  = %s\n", g_trusted_info->encoded_mint_address);

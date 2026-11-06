@@ -8,6 +8,7 @@
 #include "sol/message.h"
 #include "sol/transaction_summary.h"
 #include "compute_budget_instruction.h"
+#include "spl_token_instruction.h"
 #include "trusted_info.h"
 #include "dynamic_token_info.h"
 #include "ed25519_helpers.h"
@@ -168,18 +169,16 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     // Only the fees are summed and compared with the fee validated by Exchange
     uint64_t sol_spent = 0;
 
-    if (g_trusted_info == NULL || !g_trusted_info->received) {
-        // This case should never happen because this is already checked at TX parsing
+    if (!is_trusted_info_received()) {
         PRINTF("Trusted info is required for a SPL transfer\n");
         send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                SWAP_EC_ERROR_GENERIC,
                                SWAP_EC_APP_TRUSTED_INFO_MISSING);
     }
-    if (!validate_associated_token_address(g_trusted_info->owner_address,
+    if (!validate_associated_token_address(g_trusted_info->owner_address.data,
                                            g_trusted_info->mint_address,
                                            g_trusted_info->token_address,
                                            is_token_2022)) {
-        // This case should never happen because this is already checked at TX parsing
         PRINTF("Failed to validate ATA\n");
         send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                SWAP_EC_ERROR_GENERIC,
@@ -315,7 +314,8 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                     G_transaction_summary_text);
                     }
                     source_ata_ok = true;
-                } else if (strcmp(G_transaction_summary_title, "To (token account)") == 0) {
+                } else if (strcmp(G_transaction_summary_title,
+                                  TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0) {
                     // Destination ATA
                     if (strcmp(g_trusted_info->encoded_token_address, G_transaction_summary_text) !=
                         0) {
@@ -329,6 +329,37 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                     G_transaction_summary_text);
                     }
                     dest_ata_ok = true;
+                } else if (strcmp(G_transaction_summary_title, TRANSFER_DESTINATION_OWNER_TITLE) ==
+                           0) {
+                    PRINTF("Check the destination owner\n");
+                    if (dest_sol_address_ok) {
+                        PRINTF("Second destination owner item refused\n");
+                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                    SWAP_EC_ERROR_WRONG_METHOD,
+                                                    SWAP_EC_APP_GENERIC,
+                                                    "Duplicate token recipient: %s",
+                                                    G_transaction_summary_text);
+                    }
+                    if (strcmp(g_trusted_info->encoded_owner_address, G_transaction_summary_text) !=
+                        0) {
+                        // This case should never happen because this is already checked at TX
+                        // parsing
+                        PRINTF("Dest SOL address does not match with SOL address in descriptor\n");
+                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                    SWAP_EC_ERROR_WRONG_DESTINATION,
+                                                    SWAP_EC_APP_GENERIC,
+                                                    "Dest SOL address mismatch: %s",
+                                                    G_transaction_summary_text);
+                    }
+                    if (!check_swap_recipient(G_transaction_summary_text)) {
+                        PRINTF("check_swap_recipient failed\n");
+                        send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
+                                                    SWAP_EC_ERROR_WRONG_DESTINATION,
+                                                    SWAP_EC_APP_GENERIC,
+                                                    "Token recipient mismatch: %s",
+                                                    G_transaction_summary_text);
+                    }
+                    dest_sol_address_ok = true;
                 } else {
                     PRINTF("Refused pubkey title '%s'\n", G_transaction_summary_title);
                     send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
@@ -337,36 +368,6 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                                                 "Unexpected pubkey title: %s",
                                                 G_transaction_summary_title);
                 }
-                break;
-
-            case SummaryItemString:
-                if (strcmp(G_transaction_summary_title, "To") != 0) {
-                    PRINTF("Refuse string item != 'To'\n");
-                    send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
-                                                SWAP_EC_ERROR_WRONG_METHOD,
-                                                SWAP_EC_APP_GENERIC,
-                                                "Unexpected string title: %s",
-                                                G_transaction_summary_title);
-                }
-                if (strcmp(g_trusted_info->encoded_owner_address, G_transaction_summary_text) !=
-                    0) {
-                    // This case should never happen because this is already checked at TX parsing
-                    PRINTF("Dest SOL address does not match with SOL address in descriptor\n");
-                    send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
-                                                SWAP_EC_ERROR_WRONG_DESTINATION,
-                                                SWAP_EC_APP_GENERIC,
-                                                "Dest SOL address mismatch: %s",
-                                                G_transaction_summary_text);
-                }
-                if (!check_swap_recipient(G_transaction_summary_text)) {
-                    PRINTF("check_swap_recipient failed\n");
-                    send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
-                                                SWAP_EC_ERROR_WRONG_DESTINATION,
-                                                SWAP_EC_APP_GENERIC,
-                                                "Token recipient mismatch: %s",
-                                                G_transaction_summary_text);
-                }
-                dest_sol_address_ok = true;
                 break;
 
             default:

@@ -855,9 +855,7 @@ static int print_spl_associated_token_account_create_with_transfer(const PrintCo
 
     BAIL_IF(print_spl_token_transfer_info(t_info, print_config, spl_token.is_token2022_kind, true));
 
-    // The created account is deliberately not bound to the transfer destination: a message may
-    // create the source account and send from it. Name it instead, so the rent it costs is not
-    // spent on an account the user never sees.
+    // A message can create the source account, so the created account is always shown
     SummaryItem *item = transaction_summary_general_item();
     summary_item_set_pubkey(item, "Create token acct", c_info->address);
 

@@ -254,14 +254,6 @@ static int parse_transfer_spl_token_instruction(Parser *parser,
         BAIL_IF(parse_spl_token_sign(&it, &info->sign));
     }
 
-    if (!check_ata_against_trusted_info(info->src_account->data,
-                                        info->mint_account->data,
-                                        info->dest_account->data,
-                                        is_token2022_kind)) {
-        PRINTF("check_ata_against_trusted_info failed\n");
-        return -1;
-    }
-
     return 0;
 }
 
@@ -521,6 +513,8 @@ int parse_spl_token_instructions(const Instruction *instruction,
                                                             header,
                                                             &info->thaw_account);
         case SplTokenKind(TransferChecked):
+            PRINTF("Parse TransferChecked\n");
+            info->is_transfer = true;
             return parse_transfer_spl_token_instruction(&parser,
                                                         instruction,
                                                         header,
@@ -554,6 +548,8 @@ int parse_spl_token_instructions(const Instruction *instruction,
                 return 1;
             }
             if (tag == TransferCheckedWithFee) {
+                PRINTF("Parse TransferCheckedWithFee\n");
+                info->is_transfer = true;
                 return parse_transfer_spl_token_instruction(&parser,
                                                             instruction,
                                                             header,
@@ -700,6 +696,78 @@ static int print_spl_token_initialize_multisig_info(const char *primary_title,
     return 0;
 }
 
+static int print_spl_token_transfer_known_owner_destination(const SplTokenTransferInfo *info,
+                                                            const PrintConfig *print_config) {
+    SummaryItem *item;
+
+    if (info->destination_owner == NULL) {
+        PRINTF("Destination owner state is Known without owner\n");
+        return -1;
+    }
+
+    if (print_config->force_full_print) {
+        // The swap flow compares each address with Exchange, so it needs two separate items
+        PRINTF("Print the destination owner and token account as two items\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey(item, TRANSFER_DESTINATION_OWNER_TITLE, info->destination_owner);
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey(item, TRANSFER_DESTINATION_ACCOUNT_TITLE, info->dest_account);
+    } else if (print_config->user_input_is_ata_or_token_account) {
+        PRINTF("Print the destination token account, the owner as alternate\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey_with_alternate(item,
+                                               TRANSFER_DESTINATION_ACCOUNT_TITLE,
+                                               info->dest_account,
+                                               TRANSFER_DESTINATION_OWNER_ALTERNATE_TITLE,
+                                               info->destination_owner);
+    } else {
+        PRINTF("Print the destination owner, the token account as alternate\n");
+        item = transaction_summary_general_item();
+        summary_item_set_pubkey_with_alternate(item,
+                                               TRANSFER_DESTINATION_OWNER_TITLE,
+                                               info->destination_owner,
+                                               TRANSFER_DESTINATION_ACCOUNT_ALTERNATE_TITLE,
+                                               info->dest_account);
+    }
+    return 0;
+}
+
+static void print_spl_token_transfer_unknown_owner_destination(const SplTokenTransferInfo *info) {
+    SummaryItem *item;
+
+    PRINTF("Print the destination token account, its owner is unknown\n");
+    item = transaction_summary_general_item();
+    summary_item_set_pubkey(item, TRANSFER_DESTINATION_ACCOUNT_TITLE, info->dest_account);
+    item = transaction_summary_general_item();
+    summary_item_set_string(item, "To (wallet)", "Unknown");
+    transaction_summary_set_unknown_owner_warning(true);
+}
+
+static int print_spl_token_transfer_destination(const SplTokenTransferInfo *info,
+                                                const PrintConfig *print_config) {
+    int ret = -1;
+
+    switch (info->destination_owner_state) {
+        case SplTokenDestinationOwnerUnbound:
+            PRINTF("Destination owner is not bound\n");
+            break;
+        case SplTokenDestinationOwnerKnown:
+            ret = print_spl_token_transfer_known_owner_destination(info, print_config);
+            if (ret != 0) {
+                PRINTF("print_spl_token_transfer_known_owner_destination failed\n");
+            }
+            break;
+        case SplTokenDestinationOwnerUnknown:
+            print_spl_token_transfer_unknown_owner_destination(info);
+            ret = 0;
+            break;
+        default:
+            PRINTF("Unknown destination owner state %d\n", info->destination_owner_state);
+            break;
+    }
+    return ret;
+}
+
 int print_spl_token_transfer_info(const SplTokenTransferInfo *info,
                                   const PrintConfig *print_config,
                                   bool is_token2022_kind,
@@ -734,20 +802,9 @@ int print_spl_token_transfer_info(const SplTokenTransferInfo *info,
         summary_item_set_pubkey(item, "From (token account)", info->src_account);
     }
 
-    if (print_config->force_full_print || !print_config->user_input_is_ata_or_token_account) {
-        PRINTF("Wallet account print\n");
-        const char *to_address;
-        if (get_transfer_to_address(&to_address) != 0) {
-            return -1;
-        }
-        item = transaction_summary_general_item();
-        summary_item_set_string(item, "To", to_address);
-    }
-
-    if (print_config->force_full_print || print_config->user_input_is_ata_or_token_account) {
-        PRINTF("ATA account print\n");
-        item = transaction_summary_general_item();
-        summary_item_set_pubkey(item, "To (token account)", info->dest_account);
+    if (print_spl_token_transfer_destination(info, print_config) != 0) {
+        PRINTF("print_spl_token_transfer_destination failed\n");
+        return -1;
     }
 
     // Claim an item only where one is written, an unused claim is reported as a summary overflow

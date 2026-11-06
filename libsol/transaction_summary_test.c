@@ -36,6 +36,18 @@ void test_summary_item_setters() {
     assert_string_equal(item.title, "pubkey");
     assert(item.pubkey == &pubkey);
 
+    Pubkey alternate_pubkey = {{BYTES32_BS58_4}};
+    summary_item_set_pubkey_with_alternate(&item,
+                                           "pubkey",
+                                           &pubkey,
+                                           "alternate",
+                                           &alternate_pubkey);
+    assert(item.kind == SummaryItemPubkeyWithAlternate);
+    assert_string_equal(item.title, "pubkey");
+    assert(item.pubkey_with_alternate.pubkey == &pubkey);
+    assert_string_equal(item.pubkey_with_alternate.alternate_title, "alternate");
+    assert(item.pubkey_with_alternate.alternate_pubkey == &alternate_pubkey);
+
     Hash hash = {{BYTES32_BS58_3}};
     summary_item_set_hash(&item, "hash", &hash);
     assert(item.kind == SummaryItemHash);
@@ -191,6 +203,17 @@ void test_transaction_summary_update_display_for_item() {
     assert(transaction_summary_update_display_for_item(&item, DisplayFlagLongPubkeys) == 0);
     assert_transaction_summary_display("pubkey", "11111111111111111111111111111111");
 
+    Pubkey alternate_pubkey = {{BYTES32_BS58_2}};
+    summary_item_set_pubkey_with_alternate(&item,
+                                           "pubkey",
+                                           &pubkey,
+                                           "alternate",
+                                           &alternate_pubkey);
+    assert(transaction_summary_update_display_for_item(&item, DisplayFlagNone) == 0);
+    assert_transaction_summary_display("pubkey", "1111111..1111111");
+    assert(transaction_summary_update_display_for_item(&item, DisplayFlagLongPubkeys) == 0);
+    assert_transaction_summary_display("pubkey", "11111111111111111111111111111111");
+
     Hash hash;
     explicit_bzero(&hash, sizeof(Hash));
     summary_item_set_hash(&item, "hash", &hash);
@@ -211,6 +234,47 @@ void test_transaction_summary_update_display_for_item() {
     assert(summary_item_set_timestamp(&item, "timestamp", 42) == 0);
     assert(transaction_summary_update_display_for_item(&item, DisplayFlagNone) == 0);
     assert_transaction_summary_display("timestamp", "1970-01-01 00:00:42");
+}
+
+void test_transaction_summary_item_alternate() {
+    Pubkey pubkey = {{BYTES32_BS58_3}};
+    Pubkey alternate_pubkey = {{BYTES32_BS58_2}};
+    const char *alternate_title = NULL;
+    char alternate_text[BASE58_PUBKEY_LENGTH];
+    SummaryItem *item;
+
+    transaction_summary_reset();
+    item = transaction_summary_primary_item();
+    summary_item_set_pubkey(item, "pubkey", &pubkey);
+    item = transaction_summary_general_item();
+    summary_item_set_pubkey_with_alternate(item,
+                                           "To",
+                                           &pubkey,
+                                           "To (token account)",
+                                           &alternate_pubkey);
+
+    assert(!transaction_summary_item_has_alternate(0));
+    assert(transaction_summary_get_item_alternate(0,
+                                                  &alternate_title,
+                                                  alternate_text,
+                                                  sizeof(alternate_text)) == -1);
+
+    // The alternate is always given in full
+    assert(transaction_summary_item_has_alternate(1));
+    assert(transaction_summary_get_item_alternate(1,
+                                                  &alternate_title,
+                                                  alternate_text,
+                                                  sizeof(alternate_text)) == 0);
+    assert_string_equal(alternate_title, "To (token account)");
+    assert_string_equal(alternate_text, "22222222222222222222222222222222222222222222");
+
+    assert(transaction_summary_get_item_alternate(1, &alternate_title, alternate_text, 10) == -1);
+
+    assert(!transaction_summary_item_has_alternate(1 + NUM_GENERAL_ITEMS + 3));
+    assert(transaction_summary_get_item_alternate(1 + NUM_GENERAL_ITEMS + 3,
+                                                  &alternate_title,
+                                                  alternate_text,
+                                                  sizeof(alternate_text)) == -1);
 }
 
 #define display_item_test_helper(item, item_index)                                  \
@@ -448,6 +512,7 @@ int main() {
     RUN_TEST(test_transaction_summary_item_getters);
     RUN_TEST(test_transaction_summary_update_display_for_item);
     RUN_TEST(test_transaction_summary_display_item);
+    RUN_TEST(test_transaction_summary_item_alternate);
     RUN_TEST(test_transaction_summary_can_display_all_items);
     RUN_TEST(test_transaction_summary_finalize);
     RUN_TEST(test_transaction_summary_overflow_fails_finalize);

@@ -11,6 +11,8 @@
 #include "transaction_printers.h"
 #include "util.h"
 #include "compute_budget_instruction.h"
+#include "trusted_info.h"
+#include "ed25519_helpers.h"
 #include <string.h>
 
 #include "app_mem_utils.h"
@@ -67,6 +69,90 @@ int message_print_extension_warning() {
     }
 
     return ret;
+}
+
+static const SplAssociatedTokenAccountCreateInfo *find_destination_ata_creation(
+    const SplTokenTransferInfo *transfer,
+    const InstructionInfo *instruction_info,
+    size_t instruction_count) {
+    const SplAssociatedTokenAccountCreateInfo *creation = NULL;
+    for (size_t i = 0; creation == NULL && i < instruction_count; i++) {
+        if (instruction_info[i].kind == ProgramIdSplAssociatedTokenAccount &&
+            pubkeys_equal(instruction_info[i].spl_associated_token_account.create.address,
+                          transfer->dest_account) &&
+            pubkeys_equal(instruction_info[i].spl_associated_token_account.create.mint,
+                          transfer->mint_account)) {
+            PRINTF("ATA creation of the destination found in instruction %u\n", i);
+            creation = &instruction_info[i].spl_associated_token_account.create;
+        }
+    }
+    if (creation == NULL) {
+        PRINTF("No ATA creation of the destination in the message\n");
+    }
+    return creation;
+}
+
+// Verifies and stores the owner of the transfer destination
+static int bind_transfer_destination_owner(SplTokenTransferInfo *transfer,
+                                           bool is_token2022_kind,
+                                           const InstructionInfo *instruction_info,
+                                           size_t instruction_count) {
+    if (is_trusted_info_received()) {
+        PRINTF("Bind the transfer destination with the trusted name\n");
+        if (!check_ata_against_trusted_info(transfer->src_account->data,
+                                            transfer->mint_account->data,
+                                            transfer->dest_account->data,
+                                            is_token2022_kind)) {
+            PRINTF("check_ata_against_trusted_info failed\n");
+            return -1;
+        }
+        if (get_trusted_owner(&transfer->destination_owner) != 0) {
+            PRINTF("get_trusted_owner failed\n");
+            return -1;
+        }
+        PRINTF("destination_owner=%.*H\n", PUBKEY_SIZE, transfer->destination_owner->data);
+        transfer->destination_owner_state = SplTokenDestinationOwnerKnown;
+    } else {
+        PRINTF("No trusted name, bind the transfer destination with an ATA creation\n");
+        const SplAssociatedTokenAccountCreateInfo *creation = find_destination_ata_creation(
+            transfer,
+            instruction_info,
+            instruction_count);
+        if (creation == NULL) {
+            PRINTF("No trusted name and no ATA creation, the destination owner is unknown\n");
+            transfer->destination_owner_state = SplTokenDestinationOwnerUnknown;
+        } else {
+            PRINTF("created_destination_owner=%.*H\n", PUBKEY_SIZE, creation->owner->data);
+            if (!validate_associated_token_address(creation->owner->data,
+                                                   transfer->mint_account->data,
+                                                   transfer->dest_account->data,
+                                                   is_token2022_kind)) {
+                PRINTF("The destination is not the ATA of the created account owner\n");
+                return -1;
+            }
+            transfer->destination_owner = creation->owner;
+            transfer->destination_owner_state = SplTokenDestinationOwnerKnown;
+        }
+    }
+    return 0;
+}
+
+static int bind_transfer_destination_owners(InstructionInfo *instruction_info,
+                                            size_t instruction_count) {
+    for (size_t i = 0; i < instruction_count; i++) {
+        if (instruction_info[i].kind == ProgramIdSplToken &&
+            instruction_info[i].spl_token.is_transfer) {
+            PRINTF("Bind the destination owner of the transfer in instruction %u\n", i);
+            if (bind_transfer_destination_owner(&instruction_info[i].spl_token.transfer,
+                                                instruction_info[i].spl_token.is_token2022_kind,
+                                                instruction_info,
+                                                instruction_count) != 0) {
+                PRINTF("bind_transfer_destination_owner failed for instruction %u\n", i);
+                return -1;
+            }
+        }
+    }
+    return 0;
 }
 
 // Inner worker: the instruction buffers are caller-owned (allocated and freed by
@@ -202,6 +288,11 @@ static int process_message_body_inner(const uint8_t *message_body,
             PRINTF("Unknown program id for instruction n %u\n", i);
             return -1;
         }
+    }
+
+    if (bind_transfer_destination_owners(instruction_info, header->instructions_length) != 0) {
+        PRINTF("bind_transfer_destination_owners failed\n");
+        return -1;
     }
 
     BAIL_IF(message_print_extension_warning());
