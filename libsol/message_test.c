@@ -227,6 +227,37 @@ static void assert_pubkey_text(const char *text, const Pubkey *expected) {
     assert_string_equal(text, expected_text);
 }
 
+// Compares the full pubkey shown by the only item of the finalized summary that carries this title
+static void assert_summary_item_shows_pubkey(const char *title, const Pubkey *expected) {
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds = 0;
+    size_t matches = 0;
+
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    for (size_t i = 0; i < num_kinds; i++) {
+        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys) == 0);
+        if (strcmp(G_transaction_summary_title, title) == 0) {
+            assert_pubkey_text(G_transaction_summary_text, expected);
+            matches++;
+        }
+    }
+    assert(matches == 1);
+}
+
+// Processes a message in expert mode with the first account as signer and fee payer
+static void process_message_body_in_expert_mode(const uint8_t *message,
+                                                size_t message_length,
+                                                PrintConfig *print_config) {
+    memset(print_config, 0, sizeof(*print_config));
+    print_config->expert_mode = true;
+    Parser parser = { message, message_length };
+    assert(parse_message_header(&parser, &print_config->header) == 0);
+    print_config->signer_pubkey = &print_config->header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, print_config) == 0);
+    transaction_summary_set_fee_payer_pubkey(&print_config->header.pubkeys[0]);
+}
+
 // Compares the only item that carries this title, in full, and its alternate
 static void assert_summary_item_with_alternate(const char *title,
                                                const Pubkey *expected_value,
@@ -1202,6 +1233,346 @@ void test_process_message_body_stake_authorize_both_checked_mismatched_accounts(
     };
 
     process_message_body_and_expect_refusal(message, sizeof(message));
+}
+
+static const Pubkey stake_test_user = {{BYTES32_BS58_2}};
+static const Pubkey stake_test_new_authority = {{BYTES32_BS58_3}};
+static const Pubkey stake_test_staker = {{BYTES32_BS58_6}};
+static const Pubkey stake_test_vote_account = {{BYTES32_BS58_7}};
+static const Pubkey stake_test_recipient = {{BYTES32_BS58_8}};
+
+void test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars() {
+    uint8_t message[] = {
+        2, 1, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, authority, new authority]
+            3,
+            3,
+                2, 0, 1,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert(count_summary_items_with_title("Custodian") == 0);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_unsigned_custodian() {
+    uint8_t message[] = {
+        2, 1, 2,
+        5,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_5, // custodian, not a signer
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, authority, new authority, custodian]
+            4,
+            4,
+                2, 0, 1, 3,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert(count_summary_items_with_title("Custodian") == 0);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_signing_custodian() {
+    uint8_t message[] = {
+        2, 1, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, authority, new authority, custodian = user]
+            3,
+            4,
+                2, 0, 1, 0,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert_summary_item_shows_pubkey("Custodian", &stake_test_user);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_checked_with_sysvars_unsigned_custodian() {
+    uint8_t message[] = {
+        2, 1, 3,
+        6,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            SYSVAR_CLOCK,
+            BYTES32_BS58_5, // custodian, not a signer
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, clock, authority, new authority, custodian]
+            5,
+            5,
+                2, 3, 0, 1, 4,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert(count_summary_items_with_title("Custodian") == 0);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        3,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize [stake, authority]
+            2,
+            2,
+                1, 0,
+            40,
+                1, 0, 0, 0,
+                BYTES32_BS58_3, // new authority
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_create_stake_account_checked_without_sysvars() {
+    uint8_t message[] = {
+        3, 1, 3,
+        6,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_3, // withdrawer
+            BYTES32_BS58_6, // staker
+            PROGRAM_ID_SYSTEM,
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        2,
+            // system - create account
+            4,
+            2,
+                0, 1,
+            52,
+                0, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0,
+                200, 0, 0, 0, 0, 0, 0, 0,
+                PROGRAM_ID_STAKE,
+            // stake - initialize checked [stake, staker, withdrawer]
+            5,
+            3,
+                1, 3, 2,
+            4,
+                9, 0, 0, 0,
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New stake auth", &stake_test_staker);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+}
+
+void test_process_message_body_create_stake_account_checked_without_sysvars_trailing_account() {
+    uint8_t message[] = {
+        3, 1, 3,
+        6,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_3, // withdrawer
+            BYTES32_BS58_6, // staker
+            PROGRAM_ID_SYSTEM,
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        2,
+            // system - create account
+            4,
+            2,
+                0, 1,
+            52,
+                0, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0,
+                200, 0, 0, 0, 0, 0, 0, 0,
+                PROGRAM_ID_STAKE,
+            // stake - initialize checked [stake, staker, withdrawer, trailing = user]
+            5,
+            4,
+                1, 3, 2, 0,
+            4,
+                9, 0, 0, 0,
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New stake auth", &stake_test_staker);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+}
+
+void test_process_message_body_create_stake_account_without_sysvars() {
+    uint8_t message[] = {
+        2, 0, 2,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_SYSTEM,
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        2,
+            // system - create account
+            2,
+            2,
+                0, 1,
+            52,
+                0, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0,
+                200, 0, 0, 0, 0, 0, 0, 0,
+                PROGRAM_ID_STAKE,
+            // stake - initialize [stake]
+            3,
+            1,
+                1,
+            116,
+                0, 0, 0, 0,
+                BYTES32_BS58_6, // staker
+                BYTES32_BS58_3, // withdrawer
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                BYTES32_BS58_1
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New stake auth", &stake_test_staker);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+}
+
+void test_process_message_body_stake_delegate_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 2,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_7, // vote account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - delegate [stake, vote, authority]
+            3,
+            3,
+                1, 2, 0,
+            4,
+                2, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("Vote account", &stake_test_vote_account);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_stake_withdraw_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_8, // recipient
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - withdraw [stake, recipient, authority]
+            3,
+            3,
+                1, 2, 0,
+            12,
+                4, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("To", &stake_test_recipient);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_stake_deactivate_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        3,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - deactivate [stake, authority]
+            2,
+            2,
+                1, 0,
+            4,
+                5, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_stake_merge_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // destination stake account
+            BYTES32_BS58_5, // source stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - merge [destination, source, authority]
+            3,
+            3,
+                1, 2, 0,
+            4,
+                7, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
 }
 
 void test_process_message_body_vote_authorize_voter() {
@@ -4489,6 +4860,22 @@ int main() {
     RUN_TEST(test_process_message_body_stake_authorize_both_checked);
     RUN_TEST(test_process_message_body_stake_authorize_both_mismatched_accounts);
     RUN_TEST(test_process_message_body_stake_authorize_both_checked_mismatched_accounts);
+    RUN_TEST(test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars);
+    RUN_TEST(
+        test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_unsigned_custodian);
+    RUN_TEST(
+        test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_signing_custodian);
+    RUN_TEST(
+        test_process_message_body_stake_authorize_withdrawer_checked_with_sysvars_unsigned_custodian);
+    RUN_TEST(test_process_message_body_stake_authorize_withdrawer_without_sysvars);
+    RUN_TEST(test_process_message_body_create_stake_account_checked_without_sysvars);
+    RUN_TEST(
+        test_process_message_body_create_stake_account_checked_without_sysvars_trailing_account);
+    RUN_TEST(test_process_message_body_create_stake_account_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_delegate_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_withdraw_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_deactivate_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_merge_without_sysvars);
     RUN_TEST(test_process_message_body_vote_authorize_voter);
     RUN_TEST(test_process_message_body_vote_authorize_withdrawer);
     RUN_TEST(test_process_message_body_vote_authorize_both);

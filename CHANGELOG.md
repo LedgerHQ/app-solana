@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stake instructions without sysvar accounts (Stake program v5) are clear signed with the correct authorities, and a custodian that does not sign is no longer displayed
 - Generic clear signing no longer refuses token amounts whose decimals come from the instruction data, as in SPL Token and Token-2022 `*Checked` instructions
 - The "Signing" spinner is replaced by a rejection screen when the host abandons a delayed signing
 
