@@ -7,6 +7,7 @@
 #include "handle_sign_message_preview.h"
 #include "trusted_info.h"
 #include "dynamic_token_info.h"
+#include "handle_provide_gating_descriptor.h"
 #ifdef HAVE_TRANSACTION_CHECKS
 #include "handle_provide_transaction_check.h"
 #endif
@@ -24,6 +25,7 @@ static void pre_send_teardown(uint16_t sw) {
 #ifdef HAVE_TRANSACTION_CHECKS
         clear_transaction_check();
 #endif
+        reset_gating_descriptor();
         abandon_delayed_signing();
     }
 }

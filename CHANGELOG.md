@@ -14,10 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Token transfers that create the destination associated token account are clear signed without a trusted name
 - Token transfers without trusted name or destination account creation are clear signed, with a warning that the owner of the token account is unknown
 - The token transfer destination is clickable and shows the other address: the token account for a wallet, the wallet for a token account
+- Gated signing: a CAL-signed gating descriptor (INS 0x2A) adds a "safer way to sign" screen with a QR code to the blind signing of a matching transaction
 
 ### Changed
 
 - Clearer display of the transaction fees
+- The blind signing warning of a transaction points to safer alternatives (ledger.com/integrated-apps)
 
 ### Removed
 

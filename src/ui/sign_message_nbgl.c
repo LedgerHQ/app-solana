@@ -6,6 +6,7 @@
 #include "handle_sign_message.h"
 #include "handle_sign_message_preview.h"
 #include "handle_sign_offchain_message.h"
+#include "handle_provide_gating_descriptor.h"
 #include "io.h"
 #include "reply.h"
 #include "main_std_app.h"
@@ -75,6 +76,8 @@ static dynamic_slot_t displayed_slots[MAX_SIMULTANEOUS_DISPLAYED_SLOTS];
 static size_t G_transaction_steps_number;
 
 static nbgl_warning_t G_warning;
+static nbgl_preludeDetails_t G_gating_prelude;
+static nbgl_genericDetails_t G_gating_details;
 
 // Returns true when the review flow can reach every part of the text.
 bool is_text_reviewable(const char *text) {
@@ -194,6 +197,7 @@ static void reset_signing_context(void) {
 #ifdef HAVE_TRANSACTION_CHECKS
     clear_transaction_check();
 #endif
+    reset_gating_descriptor();
 }
 
 void ui_signing_review_choice(bool confirm) {
@@ -272,8 +276,50 @@ static const char *maybe_warning_confirmation(const char *default_confirmation) 
     }
 }
 
+void ui_reset_gating_screen(void) {
+    PRINTF("ui_reset_gating_screen\n");
+    G_warning.prelude = NULL;
+    explicit_bzero(&G_gating_prelude, sizeof(G_gating_prelude));
+    explicit_bzero(&G_gating_details, sizeof(G_gating_details));
+}
+
+// Adds the gated signing warning, and the gating screen when the stored descriptor asks for it
+static void set_gating_warning(void) {
+    PRINTF("Adding the gated signing warning\n");
+    G_warning.predefinedSet |= SET_BIT(GATED_SIGNING_WARN);
+    if (G_gating_descriptor == NULL || !G_gating_descriptor->show_screen) {
+        PRINTF("No gating screen for this review\n");
+    } else {
+        PRINTF("Adding the gating screen\n");
+        ui_reset_gating_screen();
+        G_gating_details.title = "Discover safer signing";
+#ifdef SCREEN_SIZE_WALLET
+        G_gating_details.type = QRCODE_WARNING;
+        G_gating_details.qrCode.url = G_gating_descriptor->tiny_url;
+        G_gating_details.qrCode.text1 = G_gating_descriptor->tiny_url;
+        G_gating_details.qrCode.text2 = "Discover a safer way to sign your transactions";
+        G_gating_details.qrCode.centered = true;
+#endif
+        G_gating_prelude.icon = &LARGE_LEDGER_ICON;
+#ifdef SCREEN_SIZE_WALLET
+        G_gating_prelude.title = "There is a safer\nway to sign";
+        G_gating_prelude.description = G_gating_descriptor->intro_message;
+#else
+        G_gating_prelude.title = "\bA safer way exists:";
+        G_gating_prelude.description = G_gating_descriptor->tiny_url;
+#endif
+        G_gating_prelude.buttonText = "Learn more";
+        G_gating_prelude.footerText = "Continue to blind signing";
+        G_gating_prelude.details = &G_gating_details;
+        G_warning.prelude = &G_gating_prelude;
+    }
+}
+
 static void start_blind_signing_ui(const char *review_title, const char *confirmation_text) {
     G_warning.predefinedSet |= SET_BIT(BLIND_SIGNING_WARN);
+    if (G_operation_type == TYPE_TRANSACTION) {
+        set_gating_warning();
+    }
 #ifdef HAVE_TRANSACTION_CHECKS
     if (G_operation_type == TYPE_TRANSACTION) {
         PRINTF("Applying transaction check report to blind signing review\n");

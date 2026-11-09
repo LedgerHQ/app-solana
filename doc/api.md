@@ -4,6 +4,7 @@
 
 - Add support for V1 transaction messages (SIMD-0385)
 - Add status word 6A85, returned for an unsupported message version
+- Add PROVIDE GATING DESCRIPTOR and its status words 6D40 and 6D41
 
 ## 1.5.0
 
@@ -201,6 +202,60 @@ _This command provides a [Solana Trusted Name TLV descriptor](https://ledgerhq.a
 | --------------------------------------------------- | :------: |
 | Serialized signed TLV descriptor payload            | variable |
 
+
+##### Output data
+
+N/A
+
+### PROVIDE GATING DESCRIPTOR
+
+#### Description
+
+_This command provides a gating descriptor, signed by the CAL. The descriptor targets a program,
+and optionally one instruction of this program. It holds a provider message and a URL._
+
+The device keeps the descriptor until the end of the next signing request. A new descriptor
+replaces the previous one. The command is refused in swap context.
+
+The device uses the descriptor only when it blind signs a transaction:
+
+- At least one top-level instruction must call the program of the descriptor. If the descriptor
+  has a discriminator, the data of this instruction must also start with the discriminator.
+- If no instruction matches, the device returns `6D41`, shows no review and signs nothing.
+- If an instruction matches, the review shows a screen with the provider message and the URL,
+  once every 10 matching reviews.
+
+The device does not use the descriptor for a transaction that it clear signs, or for an
+off-chain message.
+
+##### Command
+
+| _CLA_ | _INS_ | _P1_ | _P2_ |   _Lc_   |     _Le_ |
+| ----- | :---: | ---: | ---- | :------: | -------: |
+| E0    |  2A   |   00 | 00   | F7 (max) | variable |
+
+##### Input data
+
+| _Description_                                       | _Length_ |
+| --------------------------------------------------- | :------: |
+| Serialized signed TLV descriptor payload            | variable |
+
+The descriptor uses the gating TLV format of the Ethereum application. All tags except
+`DISCRIMINATOR` are mandatory, and the device refuses other tags.
+
+| _Tag_ | _Name_           | _Value_                                                     |
+| ----- | ---------------- | ----------------------------------------------------------- |
+| 0x01  | STRUCTURE_TYPE   | `0x0D`                                                      |
+| 0x02  | VERSION          | `0x01`                                                      |
+| 0x22  | PROGRAM_ID       | Program ID, 32 bytes                                        |
+| 0x40  | DISCRIMINATOR    | Start of the instruction data, 1 to 32 bytes               |
+| 0x82  | INTRO_MESSAGE    | Provider message, 1 to 100 characters                       |
+| 0x83  | TINY_URL         | URL of the provider, 1 to 30 characters                     |
+| 0x84  | TRANSACTION_TYPE | `0x00` (transaction)                                        |
+| 0x15  | DER_SIGNATURE    | Signature of the SHA-256 of all the other fields            |
+
+The signature is checked with the PKI certificate of key usage `0x0F` (gated signing), on the
+secp256k1 curve.
 
 ##### Output data
 
@@ -774,6 +829,8 @@ device refused.
 | 6CF0 | Invalid token account state descriptor           |
 | 6D10 | Invalid ALT resolution descriptor                |
 | 6D30 | Invalid trusted name descriptor                  |
+| 6D40 | Invalid gating descriptor                        |
+| 6D41 | Gating descriptor matches no instruction         |
 
 ##### Generic Clear Signing Status Words
 

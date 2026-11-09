@@ -14,6 +14,7 @@ from .solana_signing_partners import (
     DYNAMIC_TOKEN_PARTNER,
     GENERIC_CLEAR_SIGNING_PARTNER,
     TRANSACTION_CHECK_PARTNER,
+    GATING_PARTNER,
 )
 
 from solders.hash import Hash
@@ -45,6 +46,7 @@ class INS(IntEnum):
     INS_TOKEN_ACCOUNT_STATE = 0x27
     INS_ALT_RESOLUTION = 0x28
     INS_PROVIDE_TRUSTED_NAME = 0x29
+    INS_PROVIDE_GATING_DESCRIPTOR = 0x2A
 
 
 CLA = 0xE0
@@ -67,6 +69,7 @@ STATUS_OK = 0x9000
 class STRUCTURE_TYPE(IntEnum):
     TRUSTED_NAME = 0x03
     TRANSACTION_CHECK = 0x09
+    GATED_SIGNING = 0x0D
     DYNAMIC_TOKEN = 0x90
 
 class ErrorType:
@@ -104,6 +107,8 @@ class ErrorType:
     INVALID_TOKEN_ACCOUNT_STATE = 0x6cf0
     INVALID_ALT_RESOLUTION = 0x6d10
     INVALID_TRUSTED_NAME = 0x6d30
+    INVALID_GATING_DESCRIPTOR = 0x6d40
+    GATING_DESCRIPTOR_MISMATCH = 0x6d41
     INVALID_GENERIC_PREVIEW = 0x6d20
     CLEAR_SIGNING_INCOMPLETE = 0x6d21
     CLEAR_SIGNING_INVALID_STATE = 0x6d22
@@ -188,6 +193,16 @@ class TransactionCheckTag(IntEnum):
     PROVIDER_MSG = 0x82
     TINY_URL = 0x83
     SIMULATION_TYPE = 0x84
+    DER_SIGNATURE = 0x15
+
+class GatingTag(IntEnum):
+    STRUCTURE_TYPE = 0x01
+    VERSION = 0x02
+    PROGRAM_ID = 0x22
+    DISCRIMINATOR = 0x40
+    INTRO_MESSAGE = 0x82
+    TINY_URL = 0x83
+    TRANSACTION_TYPE = 0x84
     DER_SIGNATURE = 0x15
 
 class TokenAccountStateTag(IntEnum):
@@ -434,6 +449,27 @@ class SolanaClient:
         self.send_pki_certificate(TRANSACTION_CHECK_PARTNER)
 
         self._exchange_split(CLA, INS.INS_TRANSACTION_CHECK, P1_NON_CONFIRM, payload)
+
+    def provide_gating_descriptor(self,
+                                  program_id: bytes,
+                                  intro_message: str,
+                                  tiny_url: str,
+                                  discriminator: Optional[bytes] = None,
+                                  signature: Optional[bytes] = None) -> RAPDU:
+        payload = format_tlv(GatingTag.STRUCTURE_TYPE, STRUCTURE_TYPE.GATED_SIGNING)
+        payload += format_tlv(GatingTag.VERSION, 1)
+        payload += format_tlv(GatingTag.TRANSACTION_TYPE, 0x00)  # TRANSACTION
+        payload += format_tlv(GatingTag.PROGRAM_ID, program_id)
+        payload += format_tlv(GatingTag.INTRO_MESSAGE, intro_message)
+        payload += format_tlv(GatingTag.TINY_URL, tiny_url)
+        if discriminator is not None:
+            payload += format_tlv(GatingTag.DISCRIMINATOR, discriminator)
+        if signature is None:
+            signature = GATING_PARTNER.sign(payload)
+        payload += format_tlv(GatingTag.DER_SIGNATURE, signature)
+
+        self.send_pki_certificate(GATING_PARTNER)
+        return self._exchange_split(CLA, INS.INS_PROVIDE_GATING_DESCRIPTOR, P1_NON_CONFIRM, payload)
 
     def send_async_transaction_check_opt_in(self):
         """Send a Transaction Check opt-in APDU (P1=0x01). Response is async (user interaction)."""

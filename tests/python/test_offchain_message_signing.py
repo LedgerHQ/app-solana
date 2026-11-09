@@ -110,7 +110,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -202,7 +202,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -219,7 +219,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -253,7 +253,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -283,7 +283,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -329,7 +329,7 @@ class TestOffchainMessageSigningV1:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -401,7 +401,7 @@ class TestOffchainMessageSigningV1:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
