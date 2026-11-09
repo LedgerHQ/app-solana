@@ -122,12 +122,29 @@ class TestStaking:
             data = struct.pack("<I", instruction) + bytes(self.payer_pubkey) + struct.pack("<I", stake_authorize)
 
         if with_custodian:
-            accounts.append(AccountMeta(pubkey=custodian_pubkey, is_signer=False, is_writable=False))
+            accounts.append(AccountMeta(pubkey=custodian_pubkey, is_signer=True, is_writable=False))
 
         tx = Instruction(
             program_id=STAKE_PROGRAM_ID,
             accounts=accounts,
             data=data,
+        )
+
+        self._send_and_validate_message(sol, [tx], scenario_navigator, root_pytest_dir)
+
+    def test_stake_authorize_checked_without_sysvars(self, sol, scenario_navigator, root_pytest_dir):
+        new_authority_pubkey = Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR)
+        custodian_pubkey = Pubkey.from_string(SOL.FOREIGN_ADDRESS_2_STR)
+
+        tx = Instruction(
+            program_id=STAKE_PROGRAM_ID,
+            accounts=[
+                AccountMeta(pubkey=self.stake_account, is_signer=False, is_writable=True),
+                AccountMeta(pubkey=self.payer_pubkey, is_signer=True, is_writable=False),
+                AccountMeta(pubkey=new_authority_pubkey, is_signer=True, is_writable=False),
+                AccountMeta(pubkey=custodian_pubkey, is_signer=False, is_writable=False),
+            ],
+            data=struct.pack("<II", StakeInstruction.StakeAuthorizeChecked, StakeAuthorize.StakeAuthorizeWithdrawer),
         )
 
         self._send_and_validate_message(sol, [tx], scenario_navigator, root_pytest_dir)
