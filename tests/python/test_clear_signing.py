@@ -1807,19 +1807,27 @@ def test_cs_hide_rule_not_triggered_shows_instruction(backend, sol, scenario_nav
 
 # ── Attested owner bindings and the canonical ATA requirement ─────────────────
 #
-# An attested OWNER says who owns a token account, not who may close it:
-# SetAuthority(CloseAccount) can leave a third party able to close an account the device
-# signer owns, and the close sends the lamports where that party wants. The device therefore
-# admits an attested binding only for the canonical ATA of the attested owner, which starts
-# with no close authority. See sRFC41 "Canonical-ATA requirement for attested bindings".
+# An attested OWNER says who owns a token account, not who may close it, so the device admits
+# an attested binding only for the canonical ATA of the attested owner.
+# The binding is observed through an ACTIVE_WHEN isSigner port: an admitted binding activates
+# the port, a dropped one leaves it unresolved, which pins the instruction to the review.
 
 
-def _provide_ata_hide_descriptor(sol: SolanaClient) -> None:
-    """The bridge descriptor with an isSigner HIDE_RULE aimed at the instruction's account 1,
-    which the messages below fill with the token account under test."""
+def _build_signer_owned_port(account_index: int) -> bytes:
+    """A native port on `account_index`, active only when that account belongs to the device
+    signer."""
+    return (_build_value_flow_port(account_index=account_index, amount_path=BRIDGE_PATH_U64)
+            + format_tlv(VFP_TAG_ACTIVE_WHEN, ACTIVE_WHEN_IS_SIGNER))
+
+
+def _provide_signer_owned_port_descriptor(sol: SolanaClient, **assoc_kwargs) -> None:
+    """The bridge descriptor with a signer-owned port on account 1, the account under test, and
+    an isSigner HIDE_RULE on account 0, the device signer, which always holds."""
     display_field = _build_display_field(BRIDGE_PATH_U32)
-    hide_rule = _build_hide_rule(target_account_index=1)
+    port = _build_signer_owned_port(1)
+    hide_rule = _build_hide_rule(target_account_index=0)
     substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port),
                                               (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)])
 
     sol.provide_instruction_info(
@@ -1830,12 +1838,14 @@ def _provide_ata_hide_descriptor(sol: SolanaClient) -> None:
         substructures_hash=substructures_hash,
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
+        **assoc_kwargs,
     )
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, port)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
 
 
-def _begin_ata_hide_session(sol: SolanaClient, token_account: bytes) -> None:
+def _begin_token_account_session(sol: SolanaClient, token_account: bytes) -> None:
     """Open a session on a one-instruction message whose account 1 is the token account."""
     message = _craft_instruction_with_accounts(sol,
                                                BRIDGE_PROGRAM_ID,
@@ -1846,16 +1856,17 @@ def _begin_ata_hide_session(sol: SolanaClient, token_account: bytes) -> None:
 
 def test_cs_attested_owner_canonical_ata_hides(backend, sol):
     """The attested account is the canonical ATA of the device signer for the attested mint,
-    so the binding is admitted, isSigner holds and the sole instruction is hidden."""
+    so the binding is admitted, the signer-owned port is active and the sole instruction is
+    hidden."""
     signer = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
     ata = bytes(get_associated_token_address(signer, Pubkey.from_bytes(CHAIN_MINT)))
-    _begin_ata_hide_session(sol, ata)
+    _begin_token_account_session(sol, ata)
     sol.provide_token_account_state(challenge=sol.get_challenge(),
                                     account_address=ata,
                                     mint=CHAIN_MINT,
                                     owner=bytes(signer),
                                     pre_balance=0)
-    _provide_ata_hide_descriptor(sol)
+    _provide_signer_owned_port_descriptor(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with pytest.raises(ExceptionRAPDU) as exc_info:
@@ -1870,13 +1881,13 @@ def test_cs_attested_owner_canonical_token_2022_ata_hides(backend, sol):
     signer = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
     ata = bytes(get_associated_token_address(signer, Pubkey.from_bytes(CHAIN_MINT),
                                              token_program_id=TOKEN_2022_PROGRAM_ID))
-    _begin_ata_hide_session(sol, ata)
+    _begin_token_account_session(sol, ata)
     sol.provide_token_account_state(challenge=sol.get_challenge(),
                                     account_address=ata,
                                     mint=CHAIN_MINT,
                                     owner=bytes(signer),
                                     pre_balance=0)
-    _provide_ata_hide_descriptor(sol)
+    _provide_signer_owned_port_descriptor(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with pytest.raises(ExceptionRAPDU) as exc_info:
@@ -1889,16 +1900,17 @@ def test_cs_attested_owner_non_ata_shows_instruction(backend, sol, scenario_navi
                                                      root_pytest_dir):
     """The attack case: a keypair token account the device signer genuinely owns, while a third
     party keeps its close authority. The address is not the canonical ATA of the attested
-    owner, so the binding is dropped, isSigner fails and the instruction stays on screen."""
+    owner, so the binding is dropped, the signer-owned port is unresolved and the instruction
+    stays on screen."""
     signer = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
     keypair_account = bytes(Pubkey.from_string("4K2V1kpVycZ6qSFsNdz2FtpNxnJs17eBNzf9rdCMcKoe"))
-    _begin_ata_hide_session(sol, keypair_account)
+    _begin_token_account_session(sol, keypair_account)
     sol.provide_token_account_state(challenge=sol.get_challenge(),
                                     account_address=keypair_account,
                                     mint=CHAIN_MINT,
                                     owner=signer,
                                     pre_balance=0)
-    _provide_ata_hide_descriptor(sol)
+    _provide_signer_owned_port_descriptor(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():
@@ -1914,12 +1926,12 @@ def test_cs_attested_owner_without_mint_shows_instruction(backend, sol, scenario
     instruction stays on screen."""
     signer = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
     ata = bytes(get_associated_token_address(signer, Pubkey.from_bytes(CHAIN_MINT)))
-    _begin_ata_hide_session(sol, ata)
+    _begin_token_account_session(sol, ata)
     sol.provide_token_account_state(challenge=sol.get_challenge(),
                                     account_address=ata,
                                     owner=bytes(signer),
                                     pre_balance=0)
-    _provide_ata_hide_descriptor(sol)
+    _provide_signer_owned_port_descriptor(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():
@@ -3114,12 +3126,13 @@ def test_cs_twenty_instructions_finalize(backend, sol):
     _wipe_session(sol)
 
 
-def test_owner_assoc_binding_applies_after_declaring_instruction(backend, sol,
-                                                                  scenario_navigator,
-                                                                  root_pytest_dir):
-    """Both instructions bind a token account to the device signer and hide on isSigner of
-    that account. The first instruction does not see its own binding and stays on screen.
-    The second sees the binding of the first and is hidden."""
+# OWNER_ASSOC_OWNER read from ACCOUNT_PATH slot 0, the device signer.
+DEVICE_SIGNER_OWNER_VALUE = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
+                             + format_tlv(ValueTag.PAYLOAD, bytes([0])))
+
+
+def _begin_two_instructions_on_token_account_session(sol: SolanaClient) -> None:
+    """Open a session on two instructions whose account 1 is the same keypair token account."""
     token_account = bytes(Pubkey.from_string("BmDpgEq8fViLCYVfrJFwsivyMfgGL7g95NivUWqJjAnz"))
     message = _craft_two_instructions_with_accounts(
         sol,
@@ -3130,14 +3143,18 @@ def test_owner_assoc_binding_applies_after_declaring_instruction(backend, sol,
     )
     _begin_session(sol, message)
 
+
+def test_owner_assoc_binding_does_not_satisfy_hide_is_signer(backend, sol, scenario_navigator,
+                                                             root_pytest_dir):
+    """Both instructions bind a token account to the device signer and hide on isSigner of
+    that account. A token account bound to the device signer is not its key, so the second
+    instruction is not hidden either and both stay on screen."""
+    _begin_two_instructions_on_token_account_session(sol)
+
     display_field = _build_display_field(BRIDGE_PATH_U32)
     hide_rule = _build_hide_rule(target_account_index=1)
     substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
                                               (SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)])
-
-    # OWNER_ASSOC_ACCOUNT = token account slot 1, OWNER = ACCOUNT_PATH slot 0, the device signer.
-    owner_value = (format_tlv(ValueTag.SOURCE, VALUE_SOURCE_ACCOUNT_PATH)
-                   + format_tlv(ValueTag.PAYLOAD, bytes([0])))
     sol.provide_instruction_info(
         program_id=BRIDGE_PROGRAM_ID,
         discriminator=BRIDGE_DISCRIMINATOR,
@@ -3147,10 +3164,29 @@ def test_owner_assoc_binding_applies_after_declaring_instruction(backend, sol,
         idl_type_pool=BRIDGE_POOL,
         idl_root_type=0,
         owner_assoc_account=1,
-        owner_assoc_owner_value=owner_value,
+        owner_assoc_owner_value=DEVICE_SIGNER_OWNER_VALUE,
     )
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_owner_assoc_binding_applies_after_declaring_instruction(backend, sol,
+                                                                  scenario_navigator,
+                                                                  root_pytest_dir):
+    """Both instructions bind a token account to the device signer and carry a signer-owned
+    port on it. The first instruction does not see its own binding, its port is unresolved and
+    it stays on screen. The second sees the binding of the first, its port is active and it is
+    hidden."""
+    _begin_two_instructions_on_token_account_session(sol)
+    _provide_signer_owned_port_descriptor(sol,
+                                          owner_assoc_account=1,
+                                          owner_assoc_owner_value=DEVICE_SIGNER_OWNER_VALUE)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():

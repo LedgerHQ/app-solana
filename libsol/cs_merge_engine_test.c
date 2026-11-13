@@ -4549,46 +4549,27 @@ static void test_hide_second_rule_set_survives_the_retract_pass(void) {
     assert(survivors[1] == false);
 }
 
-// isSigner hides a survivor whose target is a token account the device signer owns.
-static void test_hide_is_signer_via_owner_binding(void) {
-    printf("  test_hide_is_signer_via_owner_binding\n");
+// The isSigner hide condition holds on the device key only, while the ACTIVE_WHEN predicate
+// of the same name also accepts a token account bound to it.
+static void test_hide_is_signer_ignores_owner_binding(void) {
+    printf("  test_hide_is_signer_ignores_owner_binding\n");
     mock_mem_reset();
     test_context_t ctx;
     context_init(&ctx, SIGNER_DEVICE);
     context_add_owner_binding(&ctx, ACCT_DEST, SIGNER_DEVICE, 0);
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_IS_SIGNER};
 
     test_item_t candidate;
     item_init(&candidate);
     item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
+    item_add_port(&candidate, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_50);
+    item_set_port_active_when(&candidate, 1, stream, sizeof(stream));
     item_add_hide_rule(&candidate, 0, CS_HIDE_CONDITION_IS_SIGNER, ACCT_DEST);
 
     bool survivor = false;
     assert(cs_merge_engine_run(&candidate.result, 1, &ctx.context, &survivor) == 0);
-    assert(survivor == false);
-}
-
-// An owner binding hides only the instructions from its first one in effect on.
-static void test_hide_is_signer_owner_binding_not_yet_in_effect(void) {
-    printf("  test_hide_is_signer_owner_binding_not_yet_in_effect\n");
-    mock_mem_reset();
-    test_context_t ctx;
-    context_init(&ctx, SIGNER_DEVICE);
-    context_add_owner_binding(&ctx, ACCT_DEST, SIGNER_DEVICE, 1);
-
-    test_item_t earlier;
-    item_init(&earlier);
-    item_add_port(&earlier, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
-    item_add_hide_rule(&earlier, 0, CS_HIDE_CONDITION_IS_SIGNER, ACCT_DEST);
-    test_item_t later;
-    item_init(&later);
-    item_add_port(&later, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_50);
-    item_add_hide_rule(&later, 0, CS_HIDE_CONDITION_IS_SIGNER, ACCT_DEST);
-
-    cs_instruction_result_t items[2] = {earlier.result, later.result};
-    bool survivors[2] = {false, false};
-    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
-    assert(survivors[0] == true);
-    assert(survivors[1] == false);
+    assert(candidate.resolved_ports[1].activation == CS_PORT_ACTIVATION_ACTIVE);
+    assert(survivor == true);
 }
 
 // IS_SIGNER on an account whose owner binding is not in effect yet reports an unknown.
@@ -4640,6 +4621,31 @@ static void test_hide_is_another_signer(void) {
     item_add_hide_rule(&device, 0, CS_HIDE_CONDITION_IS_ANOTHER_SIGNER, SIGNER_DEVICE);
     assert(cs_merge_engine_run(&device.result, 1, &ctx.context, &survivor) == 0);
     assert(survivor == true);
+}
+
+// A co-signing token account bound to the device signer holds its own key, so it is another
+// signer for both the hide condition and the ACTIVE_WHEN predicate.
+static void test_is_another_signer_counts_bound_cosigner(void) {
+    printf("  test_is_another_signer_counts_bound_cosigner\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    context_add_signer(&ctx, SIGNER_DEVICE);
+    context_add_signer(&ctx, ACCT_DEST);
+    context_add_owner_binding(&ctx, ACCT_DEST, SIGNER_DEVICE, 0);
+    uint8_t stream[1] = {CS_ACTIVE_WHEN_IS_ANOTHER_SIGNER};
+
+    test_item_t candidate;
+    item_init(&candidate);
+    item_add_port(&candidate, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_50);
+    item_add_port(&candidate, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_50);
+    item_set_port_active_when(&candidate, 1, stream, sizeof(stream));
+    item_add_hide_rule(&candidate, 0, CS_HIDE_CONDITION_IS_ANOTHER_SIGNER, ACCT_DEST);
+
+    bool survivor = false;
+    assert(cs_merge_engine_run(&candidate.result, 1, &ctx.context, &survivor) == 0);
+    assert(candidate.resolved_ports[1].activation == CS_PORT_ACTIVATION_ACTIVE);
+    assert(survivor == false);
 }
 
 // Several ACTIVE_WHEN predicates on one port are ANDed: the port is excluded when any one
@@ -5304,10 +5310,10 @@ int main(void) {
     test_hide_survives_on_any_witness_still_standing();
     test_hide_second_rule_set_survives_the_retract_pass();
     test_retracted_hide_covers_the_instruction_below_it();
-    test_hide_is_signer_via_owner_binding();
-    test_hide_is_signer_owner_binding_not_yet_in_effect();
+    test_hide_is_signer_ignores_owner_binding();
     test_active_when_is_signer_owner_binding_not_yet_in_effect();
     test_hide_is_another_signer();
+    test_is_another_signer_counts_bound_cosigner();
 
     test_active_when_multiple_predicates_anded();
     test_hide_created_ignores_excluded_port();

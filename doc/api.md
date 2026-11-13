@@ -584,8 +584,8 @@ native domain has no mint, and an address holds lamports before it is a token ac
 pre-funded ATA being the ordinary case. A non-zero figure is read as it stands, which is what
 makes a `REQUIRE_NATIVE_PRE_BALANCE_ZERO` reset inapplicable on such an account.
 
-The owner binds the account to its owner for the `IS_SIGNER` and `IS_ANOTHER_SIGNER` hide
-conditions only when the account address is the canonical ATA of that owner:
+The owner binds the account to its owner for the `ACTIVE_WHEN` `IS_SIGNER` predicate only when
+the account address is the canonical ATA of that owner:
 
 ```
 ACCOUNT_ADDRESS == PDA([OWNER, token program, MINT], AssociatedTokenAccountProgram)
@@ -594,7 +594,11 @@ ACCOUNT_ADDRESS == PDA([OWNER, token program, MINT], AssociatedTokenAccountProgr
 The device derives the address itself and tries both the SPL Token and the Token-2022 program
 id, because this descriptor does not say which one holds the account. An owner sent without a
 mint cannot be checked and never binds. A binding that fails the check is dropped without an
-error: the other fields stay usable, and the account simply never satisfies the two conditions.
+error: the other fields stay usable, and the account never satisfies the predicate.
+
+The `IS_SIGNER` and `IS_ANOTHER_SIGNER` hide conditions and the `ACTIVE_WHEN`
+`IS_ANOTHER_SIGNER` predicate never read owner bindings. They compare the account with the
+device signer key only, because a token account bound to the device signer is not that key.
 
 ##### Command
 
