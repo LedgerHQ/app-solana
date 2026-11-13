@@ -2397,8 +2397,8 @@ static bool owner_binding_in_effect(const cs_owner_binding_t *binding, size_t in
     return in_effect;
 }
 
-// HOLDS when the target is the device signer or a token account it owns. Never matches the fee
-// payer or another signer. UNRESOLVED when no owner binding covers the target.
+// HOLDS when the target is the device signer or a token account bound to it. Never matches the
+// fee payer or another signer. UNRESOLVED when no owner binding covers the target.
 static enum cs_predicate_result condition_is_device_signer_result(
     const uint8_t *target,
     size_t instruction_index,
@@ -2434,15 +2434,17 @@ static enum cs_predicate_result condition_is_device_signer_result(
     return result;
 }
 
-// Whether the target is the device user's own signing key or a token account it owns.
-static bool condition_is_device_signer(const uint8_t *target,
-                                       size_t instruction_index,
-                                       const cs_merge_context_t *context) {
-    // Two-valued for the hide stage, as above: an unread owner does not pass the rule.
-    bool holds = (condition_is_device_signer_result(target, instruction_index, context) ==
-                  CS_PREDICATE_HOLDS);
-    PRINTF("condition_is_device_signer: holds=%d\n", holds);
-    return holds;
+// Whether the target is the device signer key itself, never a token account bound to it.
+static bool condition_is_device_key(const uint8_t *target, const cs_merge_context_t *context) {
+    if (target == NULL || context->device_signer == NULL) {
+        PRINTF("condition_is_device_key: no target or no device signer\n");
+        return false;
+    }
+    // A token account bound to the device signer has its own key, held by somebody else or by
+    // nobody, so owner bindings are not read.
+    bool is_device_key = (memcmp(target, context->device_signer, PUBKEY_SIZE) == 0);
+    PRINTF("condition_is_device_key: holds=%d\n", is_device_key);
+    return is_device_key;
 }
 
 // Whether the target is a transaction signer that the header declares. The first
@@ -2462,30 +2464,17 @@ static bool pubkey_is_transaction_signer(const MessageHeader *header, const uint
     return false;
 }
 
-// Whether the target is a transaction signer other than the device user, so a co-signer or
-// fee payer but neither the device signer nor a token account it owns.
-static bool condition_is_another_signer(const uint8_t *target,
-                                        size_t instruction_index,
-                                        const cs_merge_context_t *context) {
+// Whether the target is a transaction signer other than the device signer key, so a co-signer
+// or fee payer. Owner bindings are never read.
+static bool condition_is_another_signer(const uint8_t *target, const cs_merge_context_t *context) {
     if (target == NULL) {
         PRINTF("condition_is_another_signer: no target\n");
         return false;
     }
-    if (context->device_signer != NULL &&
-        memcmp(target, context->device_signer, PUBKEY_SIZE) == 0) {
-        PRINTF("condition_is_another_signer: target is the device signer\n");
-        return false;
-    }
-    for (size_t b = 0; b < context->owner_binding_count; b++) {
-        if (context->device_signer != NULL &&
-            memcmp(context->owner_bindings[b].token_account, target, PUBKEY_SIZE) == 0 &&
-            memcmp(context->owner_bindings[b].owner, context->device_signer, PUBKEY_SIZE) == 0 &&
-            owner_binding_in_effect(&context->owner_bindings[b], instruction_index)) {
-            PRINTF("condition_is_another_signer: target is an ATA the device signer owns\n");
-            return false;
-        }
-    }
-    return pubkey_is_transaction_signer(context->header, target);
+    bool is_another_signer = (!condition_is_device_key(target, context) &&
+                              pubkey_is_transaction_signer(context->header, target));
+    PRINTF("condition_is_another_signer: holds=%d\n", is_another_signer);
+    return is_another_signer;
 }
 
 // Whether the target appears outside its own instruction: in any other instruction's declared
@@ -3037,7 +3026,7 @@ static bool hide_condition_holds(uint8_t condition,
                                                      target);
             break;
         case CS_HIDE_CONDITION_IS_SIGNER:
-            holds = condition_is_device_signer(target, instruction_index, context);
+            holds = condition_is_device_key(target, context);
             break;
         case CS_HIDE_CONDITION_ACCOUNT_USED_ELSEWHERE:
             holds = condition_account_used_elsewhere(walked_instructions,
@@ -3046,7 +3035,7 @@ static bool hide_condition_holds(uint8_t condition,
                                                      target);
             break;
         case CS_HIDE_CONDITION_IS_ANOTHER_SIGNER:
-            holds = condition_is_another_signer(target, instruction_index, context);
+            holds = condition_is_another_signer(target, context);
             break;
         case CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE:
             holds = condition_account_effects_displayed_elsewhere(target,
@@ -3161,9 +3150,8 @@ static enum cs_predicate_result active_when_predicate_result(
             result = mint_predicate_result(resolved_port, mint);
             break;
         case CS_ACTIVE_WHEN_IS_ANOTHER_SIGNER:
-            // Decidable too: it reads the transaction's signer list. A token account is a
-            // program address and can never sign, so no owner binding changes the answer.
-            if (condition_is_another_signer(resolved_port->account, instruction_index, context)) {
+            // Decidable too: it reads the transaction's signer list.
+            if (condition_is_another_signer(resolved_port->account, context)) {
                 result = CS_PREDICATE_HOLDS;
             }
             break;
