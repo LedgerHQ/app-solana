@@ -47,7 +47,11 @@ void test_parse_stake_initialize_instruction() {
     };
     memcpy(&pubkeys[2], &stake_program_id, PUBKEY_SIZE);
     Blockhash blockhash = {{BYTES32_BS58_6}};
-    MessageHeader header = {false, 0, {1, 0, 1, ARRAY_LEN(pubkeys)}, pubkeys, &blockhash, 1};
+    MessageHeader header = {.version = MessageVersionLegacy,
+                            .pubkeys_header = {1, 0, 1, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .blockhash = &blockhash,
+                            .instructions_length = 1};
     uint8_t accounts[] = {0, 1};
     uint8_t ix_data[] = {/* kind */
                          0x00,
@@ -388,12 +392,130 @@ void test_parse_stake_lockup_checked_args() {
     assert(lockup.epoch == 5);
 }
 
+void test_parse_stake_authorize_instruction_without_custodian() {
+    Pubkey pubkeys[4] = {
+        {{BYTES32_BS58_2}},
+        {{BYTES32_BS58_3}},
+        {{BYTES32_BS58_4}},
+    };
+    memcpy(&pubkeys[3], &stake_program_id, PUBKEY_SIZE);
+    Blockhash blockhash = {{BYTES32_BS58_6}};
+    MessageHeader header = {.version = MessageVersionLegacy,
+                            .pubkeys_header = {1, 0, 2, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .blockhash = &blockhash,
+                            .instructions_length = 1};
+    uint8_t accounts[] = {0, 1, 2};
+    uint8_t ix_data[] = {/* kind */
+                         0x01,
+                         0x00,
+                         0x00,
+                         0x00,
+                         /* new authority */
+                         BYTES32_BS58_5,
+                         /* authorize */
+                         0x00,
+                         0x00,
+                         0x00,
+                         0x00};
+    Instruction instruction = {3, accounts, ARRAY_LEN(accounts), ix_data, sizeof(ix_data)};
+
+    StakeInfo info;
+    memset(&info, 0xA5, sizeof(info));
+    assert(parse_stake_instructions(&instruction, &header, &info) == 0);
+    assert(info.kind == StakeAuthorize);
+    assert(info.authorize.custodian == NULL);
+}
+
+void test_parse_stake_authorize_checked_instruction_without_custodian() {
+    Pubkey pubkeys[5] = {
+        {{BYTES32_BS58_2}},
+        {{BYTES32_BS58_3}},
+        {{BYTES32_BS58_4}},
+        {{BYTES32_BS58_5}},
+    };
+    memcpy(&pubkeys[4], &stake_program_id, PUBKEY_SIZE);
+    Blockhash blockhash = {{BYTES32_BS58_6}};
+    MessageHeader header = {.version = MessageVersionLegacy,
+                            .pubkeys_header = {2, 0, 2, ARRAY_LEN(pubkeys)},
+                            .pubkeys = pubkeys,
+                            .blockhash = &blockhash,
+                            .instructions_length = 1};
+    uint8_t accounts[] = {0, 1, 2, 3};
+    uint8_t ix_data[] = {/* kind */
+                         0x0a,
+                         0x00,
+                         0x00,
+                         0x00,
+                         /* authorize */
+                         0x01,
+                         0x00,
+                         0x00,
+                         0x00};
+    Instruction instruction = {4, accounts, ARRAY_LEN(accounts), ix_data, sizeof(ix_data)};
+
+    StakeInfo info;
+    memset(&info, 0xA5, sizeof(info));
+    assert(parse_stake_instructions(&instruction, &header, &info) == 0);
+    assert(info.kind == StakeAuthorizeChecked);
+    assert(info.authorize.custodian == NULL);
+}
+
+void test_print_stake_initialize_info_without_lockup() {
+    Pubkey account = {{BYTES32_BS58_2}};
+    Pubkey authority = {{BYTES32_BS58_3}};
+    Pubkey custodian = {{BYTES32_BS58_4}};
+    StakeInitializeInfo info;
+    memset(&info, 0xA5, sizeof(info));
+    info.account = &account;
+    info.stake_authority = &authority;
+    info.withdraw_authority = &authority;
+    info.lockup.present = StakeLockupHasNone;
+    info.lockup.unix_timestamp = 16;
+    info.lockup.epoch = 1;
+    info.lockup.custodian = &custodian;
+    PrintConfig print_config;
+    memset(&print_config, 0, sizeof(print_config));
+
+    transaction_summary_reset();
+    assert(print_stake_initialize_info("Init stake acct", &info, &print_config) == 0);
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds;
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    /* primary + new authority */
+    assert(num_kinds == 2);
+}
+
+void test_print_stake_initialize_info_lockup_without_custodian() {
+    Pubkey account = {{BYTES32_BS58_2}};
+    Pubkey authority = {{BYTES32_BS58_3}};
+    Pubkey custodian = {{BYTES32_BS58_4}};
+    StakeInitializeInfo info;
+    memset(&info, 0xA5, sizeof(info));
+    info.account = &account;
+    info.stake_authority = &authority;
+    info.withdraw_authority = &authority;
+    info.lockup.present = StakeLockupHasTimestamp;
+    info.lockup.unix_timestamp = 16;
+    info.lockup.epoch = 1;
+    info.lockup.custodian = &custodian;
+    PrintConfig print_config;
+    memset(&print_config, 0, sizeof(print_config));
+
+    transaction_summary_reset();
+    assert(print_stake_initialize_info("Init stake acct", &info, &print_config) != 0);
+}
+
 int main() {
     RUN_TEST(test_parse_delegate_stake_instructions);
     RUN_TEST(test_parse_stake_initialize_instruction);
     RUN_TEST(test_parse_stake_instruction_kind);
     RUN_TEST(test_parse_stake_authorize_enum);
     RUN_TEST(test_parse_stake_lockup_args);
+    RUN_TEST(test_parse_stake_authorize_instruction_without_custodian);
+    RUN_TEST(test_parse_stake_authorize_checked_instruction_without_custodian);
+    RUN_TEST(test_print_stake_initialize_info_without_lockup);
+    RUN_TEST(test_print_stake_initialize_info_lockup_without_custodian);
 
     printf("passed\n");
     return 0;

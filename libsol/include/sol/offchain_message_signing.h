@@ -50,5 +50,3 @@ typedef struct OffchainMessageHeader {
     const Pubkey *signers;
     size_t length;
 } OffchainMessageHeader;
-
-size_t get_offchain_message_header_length(const OffchainMessageHeader *header);

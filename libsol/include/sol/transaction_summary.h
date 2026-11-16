@@ -4,41 +4,17 @@
 #include "sol/printer.h"
 #include "spl/token.h"
 
-// TransactionSummary management
-//
-// TransactionSummary sits behind a singleton and is expected to be accessed
-// via the following methods
-//
-// A TransactionSummary consists of several SummaryItems.  If set previously,
-// they will be displayed in the following order:
-//
-// primary          -- Required
-// general[0..N]    -- Optional
-// nonce_account    -- Optional
-// nonce_authority  -- Optional
-// fee_payer        -- Required
-//
-// If all _Required_ `SummaryItem`s have not been set, finalization will fail.
+// Singleton summary of the transaction to display.
+// Items show in this order: primary (required), general, nonce_account, nonce_authority,
+// fee_payer (required). Finalization fails when a required item is not set.
 
-// Two composite printers compete for the worst case, the budget takes the larger one.
-//
-// print_create_stake_account_with_seed_and_delegate:                 11
-//   print_system_create_account_with_seed_info (display_owner=false): 4
-//     deposit + from + base + seed
-//   print_stake_initialize_info:                                      5
-//     new_stake_auth + new_withdraw_auth + lockup_time + lockup_epoch + lockup_authority
-//   print_delegate_stake_info:                                        2
-//     vote_account + authorized_by
-//
-// print_spl_token_create_multisig:                     Token_MAX_SIGNERS + 3
-//   one identity per signer:                           Token_MAX_SIGNERS
-//   required signers + funded by + funded with:                        3
-//
-// plus what the callers of the composite printers add on top of it:
-//   print_compute_budget_max_fee:                                     1
-//     max_fees
-//   print_spl_token_extension_warning:                                2
-//     warning + verify prompt
+// Largest general item count: the larger of two composite printers, plus the items its callers add.
+// print_create_stake_account_with_seed_and_delegate: 11 = create with seed, owner not shown
+// (deposit, from, base, seed) + initialize (stake auth, withdraw auth, lockup time, lockup epoch,
+// lockup authority) + delegate (vote account, authorized by).
+// print_spl_token_create_multisig: Token_MAX_SIGNERS + 3 = one identity per signer + required
+// signers, funded by, funded with.
+// Callers: priority fee (1), extension warning and verify prompt (2).
 #define NUM_GENERAL_ITEMS          (Token_MAX_SIGNERS + 3 + 1 + 2)
 #define DEFAULT_COMPUTE_UNIT_LIMIT 200000
 #define COMPUTE_UNIT_PRICE_DIVIDER 1000000
@@ -57,12 +33,13 @@ typedef struct TokenAmount {
 } TokenAmount;
 
 enum SummaryItemKind {
-    SummaryItemNone = 0,  // SummaryItemNone always zero
+    SummaryItemNone = 0,  // a zeroed item is unused
     SummaryItemAmount,
     SummaryItemTokenAmount,
     SummaryItemI64,
     SummaryItemU64,
     SummaryItemPubkey,
+    SummaryItemPubkeyWithAlternate,
     SummaryItemIndexedPubkey,
     SummaryItemHash,
     SummaryItemSizedString,
@@ -89,7 +66,17 @@ int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags)
 // Reads the lamports of an amount item, so a caller can add amounts instead of comparing the
 // strings they display as
 int transaction_summary_get_item_amount(size_t item_index, uint64_t *amount);
+// Reads the raw pubkey of a pubkey item, so a caller can compare bytes instead of base58 strings
+int transaction_summary_get_item_pubkey(size_t item_index, const Pubkey **pubkey);
+bool transaction_summary_item_has_alternate(size_t item_index);
+// Gives the title and the full base58 value of the alternate pubkey of an item
+int transaction_summary_get_item_alternate(size_t item_index,
+                                           const char **title,
+                                           char *text,
+                                           size_t text_size);
 int transaction_summary_finalize(enum SummaryItemKind *item_kinds, size_t *item_kinds_len);
+// Whether every one of the first item_count items fits the display buffers
+bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFlags flags);
 
 typedef enum transaction_type_e {
     // Default
@@ -123,6 +110,12 @@ void summary_item_set_token_amount(SummaryItem *item,
 void summary_item_set_i64(SummaryItem *item, const char *title, int64_t value);
 void summary_item_set_u64(SummaryItem *item, const char *title, uint64_t value);
 void summary_item_set_pubkey(SummaryItem *item, const char *title, const Pubkey *value);
+// Displays value, the review lets the user open alternate_value
+void summary_item_set_pubkey_with_alternate(SummaryItem *item,
+                                            const char *title,
+                                            const Pubkey *value,
+                                            const char *alternate_title,
+                                            const Pubkey *alternate_value);
 // Numbers the title at display time, so a list of pubkeys needs no title per position
 void summary_item_set_indexed_pubkey(SummaryItem *item,
                                      const char *title,
@@ -140,6 +133,9 @@ void transaction_summary_set_is_token_2022_transfer(bool is_token_2022_transfer)
 void transaction_summary_get_is_token_2022_transfer(bool *is_token_2022_transfer);
 void transaction_summary_set_transaction_type(transaction_type_t transaction_type);
 void transaction_summary_get_transaction_type(transaction_type_t *transaction_type);
+// Set when a token transfer destination has no known owner
+void transaction_summary_set_unknown_owner_warning(bool unknown_owner_warning);
+bool transaction_summary_has_unknown_owner_warning(void);
 void transaction_summary_set_blind_signing(bool is_blind_signing);
 bool transaction_summary_is_blind_signing();
 void summary_item_set_offchain_message_application_domain(

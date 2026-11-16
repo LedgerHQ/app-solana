@@ -12,6 +12,7 @@
 #include "io.h"
 #include "utils.h"
 #include "transaction_check_ui.h"
+#include "reply.h"
 
 typedef struct transaction_check_info_s {
     bool received;
@@ -107,24 +108,33 @@ int handle_provide_transaction_check(void) {
             // TX check data payload
             if (!N_storage.settings.tx_check_enable) {
                 PRINTF("Error: Transaction Check is disabled\n");
-                return io_send_sw(ApduReplySdkNotSupported);
+                return reply_sw(ApduReplySdkNotSupported);
             }
             if (handle_provide_transaction_check_internal() == 0) {
-                return io_send_sw(ApduReplySuccess);
+                return reply_sw(ApduReplySuccess);
             } else {
-                return io_send_sw(ApduReplySolanaInvalidTransactionCheck);
+                return reply_sw(ApduReplySolanaInvalidTransactionCheck);
             }
         case 0x01:
             // Opt-in request
             return handle_transaction_check_opt_in();
         default:
             PRINTF("Error: unknown P1 %d for Transaction Check\n", p1);
-            return io_send_sw(ApduReplySdkInvalidParameter);
+            return reply_sw(ApduReplySdkInvalidParameter);
     }
 }
 
 // Signing-time validation: compare TX check data against the actual transaction.
-static bool check_transaction_check_report_validity(void) {
+static bool check_transaction_check_report_validity(const uint8_t *message,
+                                                    size_t message_size,
+                                                    const uint32_t *derivation_path,
+                                                    uint32_t derivation_path_length) {
+    if (message == NULL || message_size == 0 || derivation_path == NULL ||
+        derivation_path_length == 0) {
+        PRINTF("[TX CHECK] No transaction to validate the report against\n");
+        return false;
+    }
+
     if (!G_transaction_check_info.received) {
         PRINTF("[TX CHECK] No transaction check data received, forcing W3C_ISSUE_WARN\n");
         return false;
@@ -150,7 +160,7 @@ static bool check_transaction_check_report_validity(void) {
 
     // Check tx_hash: SHA-256 of the raw transaction message
     uint8_t computed_hash[HASH_LENGTH];
-    cx_hash_sha256(G_command.message, G_command.message_length, computed_hash, HASH_LENGTH);
+    cx_hash_sha256(message, message_size, computed_hash, HASH_LENGTH);
     if (memcmp(G_transaction_check_info.tx_hash, computed_hash, HASH_LENGTH) != 0) {
         PRINTF("[TX CHECK] TX_HASH mismatch: %.*H != %.*H\n",
                HASH_LENGTH,
@@ -163,15 +173,13 @@ static bool check_transaction_check_report_validity(void) {
 
     // Check address: derive pubkey from derivation path and compare base58
     uint8_t signer_pubkey[PUBKEY_LENGTH];
-    cx_err_t cx_err = get_public_key(signer_pubkey,
-                                     G_command.derivation_path,
-                                     G_command.derivation_path_length);
+    cx_err_t cx_err = get_public_key(signer_pubkey, derivation_path, derivation_path_length);
     if (cx_err != CX_OK) {
         PRINTF("[TX CHECK] Unable to derive public key, err=%d\n", cx_err);
         return false;
     }
     char signer_base58[BASE58_PUBKEY_LENGTH];
-    if (encode_base58(signer_pubkey, PUBKEY_LENGTH, signer_base58, sizeof(signer_base58)) < 0) {
+    if (encode_base58(signer_pubkey, PUBKEY_LENGTH, signer_base58, sizeof(signer_base58)) != 0) {
         PRINTF("[TX CHECK] encode_base58 failed\n");
         return false;
     }
@@ -226,15 +234,26 @@ static const char *determine_tx_check_warning_text(transaction_check_risk_t risk
 }
 
 // Validate TX check data against the transaction and populate NBGL warning bits.
-// Must be called after the transaction message is fully received and parsed,
-// with the warning struct already zeroed (and blind signing bits set if applicable).
-void apply_transaction_check_report(nbgl_warning_t *warning) {
+// Must be called with the warning struct already zeroed (and blind signing bits set
+// if applicable).
+void apply_transaction_check_report(nbgl_warning_t *warning,
+                                    const uint8_t *message,
+                                    size_t message_size,
+                                    const uint32_t *derivation_path,
+                                    uint32_t derivation_path_length) {
+    PRINTF("[TX CHECK] apply report on %u-byte message, %u path elements\n",
+           message_size,
+           derivation_path_length);
+
     if (!N_storage.settings.tx_check_enable) {
         PRINTF("[TX CHECK] Transaction Checks are disabled, skipping with no effect\n");
         return;
     }
 
-    if (!check_transaction_check_report_validity()) {
+    if (!check_transaction_check_report_validity(message,
+                                                 message_size,
+                                                 derivation_path,
+                                                 derivation_path_length)) {
         PRINTF("[TX CHECK] Invalid transaction check data received, forcing W3C_ISSUE_WARN\n");
         warning->predefinedSet |= SET_BIT(W3C_ISSUE_WARN);
         return;
@@ -266,7 +285,7 @@ int handle_transaction_check_opt_in(void) {
         PRINTF("Transaction Checks already opted in\n");
         // Already opted-in, respond immediately with current enable state
         G_io_apdu_buffer[0] = N_storage.settings.tx_check_enable;
-        return io_send_response_pointer(G_io_apdu_buffer, 1, ApduReplySuccess);
+        return reply_data(G_io_apdu_buffer, 1, ApduReplySuccess);
     } else {
         PRINTF("Opting in to Transaction Checks\n");
         // Show opt-in UI, response will be sent asynchronously

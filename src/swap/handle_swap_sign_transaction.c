@@ -7,14 +7,11 @@
 #include "sol/printer.h"
 #include "swap_common.h"
 #include "util.h"
-#include "base58.h"
 
 typedef struct swap_validated_s {
     bool initialized;
     bool is_token;
-    swap_mode_t swap_mode;
-    uint32_t template_id;
-    uint8_t tx_hash[TX_HASH_SIZE];
+    bool extra_id_supported;
     uint8_t decimals;
     char ticker[MAX_SWAP_TOKEN_LENGTH];
     uint64_t amount;
@@ -31,39 +28,22 @@ bool swap_copy_transaction_parameters(create_transaction_parameters_t *params) {
     swap_validated_t swap_validated;
     memset(&swap_validated, 0, sizeof(swap_validated));
 
-    // destination_address_extra_id: a raw pointer into Exchange's memory with no length field.
-    //
-    // SIZE CONTRACT (enforced by Exchange, cannot be verified here):
-    //   EXTRA_ID_TYPE_NATIVE:          buffer must be >= EXTRA_ID_NATIVE_MIN_SIZE bytes
-    //   EXTRA_ID_TYPE_SOLANA_TEMPLATE: buffer must be >= EXTRA_ID_SOLANA_TEMPLATE_MIN_SIZE bytes
-    // See swap_common.h for the expected binary layout of each type.
+    // destination_address_extra_id has no length, only its type byte [0] is read
     if (params->destination_address_extra_id != NULL) {
-        switch (params->destination_address_extra_id[0]) {  // byte [0]: type
+        switch (params->destination_address_extra_id[0]) {
             case EXTRA_ID_TYPE_NATIVE:
-                swap_validated.swap_mode = SWAP_MODE_STANDARD;
                 PRINTF("Standard swap\n");
-                break;
-            case EXTRA_ID_TYPE_SOLANA_TEMPLATE:
-                swap_validated.swap_mode = SWAP_MODE_CROSSCHAIN;
-                // bytes [1..4]: template_id as big-endian uint32_t
-                swap_validated.template_id = U4BE(
-                    (uint8_t *) params->destination_address_extra_id + 1,
-                    0);
-                // bytes [5..36]: tx_hash (SHA256 of the transaction message)
-                memcpy(swap_validated.tx_hash,
-                       (uint8_t *) params->destination_address_extra_id + 1 + TEMPLATE_ID_SIZE,
-                       TX_HASH_SIZE);
-                PRINTF("Crosschain swap with template_id: %.*H\n",
-                       TEMPLATE_ID_SIZE,
-                       (uint8_t *) params->destination_address_extra_id + 1);
-                PRINTF("Crosschain swap tx_hash: %.*H\n", TX_HASH_SIZE, swap_validated.tx_hash);
+                swap_validated.extra_id_supported = true;
                 break;
             default:
-                PRINTF("Invalid or unknown swap protocol\n");
-                swap_validated.swap_mode = SWAP_MODE_ERROR;
+                PRINTF("Invalid or unknown swap protocol %.*H\n",
+                       1,
+                       params->destination_address_extra_id);
+                swap_validated.extra_id_supported = false;
         }
     } else {
-        swap_validated.swap_mode = SWAP_MODE_STANDARD;
+        PRINTF("No extra id, standard swap\n");
+        swap_validated.extra_id_supported = true;
     }
 
     // Exchange sends a sub coin configuration only for a token, so its presence gives the asset
@@ -100,7 +80,7 @@ bool swap_copy_transaction_parameters(create_transaction_parameters_t *params) {
         return false;
     }
 
-    // Save amount
+    // Save fee
     if (!swap_str_to_u64(params->fee_amount, params->fee_amount_length, &swap_validated.fee)) {
         return false;
     }
@@ -141,23 +121,6 @@ bool check_swap_amount(const char *text) {
     }
 }
 
-bool check_swap_amount_raw_less_or_equal(uint64_t amount) {
-    if (!G_swap_validated.initialized) {
-        PRINTF("check_swap_amount_raw_less_or_equal internal error\n");
-        return false;
-    }
-
-    debug_print_u64("Received amount", amount);
-    debug_print_u64("Validated G_swap_validated.amount", G_swap_validated.amount);
-    if (amount > G_swap_validated.amount) {
-        PRINTF("Amount exceeds the validated swap amount\n");
-        return false;
-    }
-
-    PRINTF("Amount validated\n");
-    return true;
-}
-
 bool check_swap_fee_raw_less_or_equal(uint64_t lamports) {
     if (!G_swap_validated.initialized) {
         PRINTF("check_swap_fee_raw_less_or_equal internal error\n");
@@ -173,23 +136,6 @@ bool check_swap_fee_raw_less_or_equal(uint64_t lamports) {
 
     PRINTF("Lamports validated\n");
     return true;
-}
-
-int get_swap_amount_raw(uint64_t *amount) {
-    if (!G_swap_validated.initialized) {
-        PRINTF("get_swap_amount_raw internal error\n");
-        return -1;
-    }
-    *amount = G_swap_validated.amount;
-    return 0;
-}
-
-const char *get_swap_ticker(void) {
-    if (!G_swap_validated.initialized) {
-        PRINTF("get_swap_ticker internal error, swap not initialized\n");
-        return NULL;
-    }
-    return G_swap_validated.ticker;
 }
 
 bool check_swap_fee(const char *text) {
@@ -229,26 +175,6 @@ bool check_swap_recipient(const char *text) {
     }
 }
 
-// Check that the recipient in parameter is the same as the previously saved recipient
-int get_swap_recipient(uint8_t recipient_address[PUBKEY_SIZE]) {
-    if (!G_swap_validated.initialized) {
-        PRINTF("Error get_swap_recipient !G_swap_validated.initialized\n");
-        return -1;
-    }
-    PRINTF("G_swap_validated.recipient = %s\n", G_swap_validated.recipient);
-    explicit_bzero(recipient_address, PUBKEY_SIZE);
-    int res = base58_decode(G_swap_validated.recipient,
-                            strlen(G_swap_validated.recipient),
-                            recipient_address,
-                            PUBKEY_SIZE);
-    if (res != PUBKEY_SIZE) {
-        PRINTF("base58_decode error, %d != PUBKEY_SIZE %d\n", res, PUBKEY_SIZE);
-        return -1;
-    }
-
-    return 0;
-}
-
 bool is_token_transaction(void) {
     if (!G_swap_validated.initialized) {
         PRINTF("is_token_transaction internal error, swap not initialized\n");
@@ -258,38 +184,11 @@ bool is_token_transaction(void) {
     return G_swap_validated.is_token;
 }
 
-swap_mode_t get_swap_mode(void) {
-    return G_swap_validated.swap_mode;
-}
-
-bool check_template_id(uint32_t template_id) {
+bool is_swap_extra_id_supported(void) {
     if (!G_swap_validated.initialized) {
-        PRINTF("check_template_id: swap not initialized\n");
+        PRINTF("is_swap_extra_id_supported internal error, swap not initialized\n");
         return false;
     }
-
-    if (G_swap_validated.template_id != template_id) {
-        PRINTF("check_template_id: mismatch - expected %u, got %u\n",
-               G_swap_validated.template_id,
-               template_id);
-        return false;
-    }
-
-    return true;
-}
-
-bool check_swap_tx_hash(const uint8_t *computed_hash) {
-    if (!G_swap_validated.initialized) {
-        PRINTF("check_swap_tx_hash: swap not initialized\n");
-        return false;
-    }
-
-    if (memcmp(G_swap_validated.tx_hash, computed_hash, TX_HASH_SIZE) != 0) {
-        PRINTF("check_swap_tx_hash: mismatch\n");
-        PRINTF("Expected: %.*H\n", TX_HASH_SIZE, G_swap_validated.tx_hash);
-        PRINTF("Got:      %.*H\n", TX_HASH_SIZE, computed_hash);
-        return false;
-    }
-
-    return true;
+    PRINTF("extra_id_supported=%d\n", G_swap_validated.extra_id_supported);
+    return G_swap_validated.extra_id_supported;
 }

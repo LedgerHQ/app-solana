@@ -18,7 +18,7 @@ void test_process_message_body_ok() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0};
 
     transaction_summary_reset();
@@ -37,7 +37,7 @@ void test_process_message_body_xfer_w_nonce_ok() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 2}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 2}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 3, 0, 1, 0, 4, 4, 0, 0, 0, // Nonce
         2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0
@@ -52,10 +52,12 @@ void test_process_message_body_xfer_w_nonce_ok() {
 }
 
 void test_process_message_body_too_few_ix_fail() {
-    PrintConfig print_config = { .header = {false, 0, {0, 0, 0, 0}, NULL, NULL, 0}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 0}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 0}, .expert_mode = true };
     assert(process_message_body(NULL, 0, &print_config) == 1);
 }
 
+// A batch of transfers larger than any supported display combination is refused by the
+// display layer, not by a count guard, returning -1 and parsing no instruction.
 void test_process_message_body_too_many_ix_fail() {
     Pubkey accounts[] = {
         {{171, 88, 202, 32, 185, 160, 182, 116, 130, 185, 73, 48, 13, 216, 170, 71, 172, 195, 165, 123, 87, 70, 130, 219, 5, 157, 240, 187, 26, 191, 158, 218}},
@@ -65,7 +67,7 @@ void test_process_message_body_too_many_ix_fail() {
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
     uint8_t xfer_ix[] = {2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0};
 
-#define TOO_MANY_IX (MAX_INSTRUCTIONS + 1)
+#define TOO_MANY_IX 7
 #define XFER_IX_LEN ARRAY_LEN(xfer_ix)
 
     uint8_t msg_body[TOO_MANY_IX * XFER_IX_LEN];
@@ -73,12 +75,12 @@ void test_process_message_body_too_many_ix_fail() {
         uint8_t* start = msg_body + (i * XFER_IX_LEN);
         memcpy(start, xfer_ix, XFER_IX_LEN);
     }
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, TOO_MANY_IX}, .expert_mode = true };
-    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == 1);
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = TOO_MANY_IX}, .expert_mode = true };
+    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
 void test_process_message_body_data_too_short_fail() {
-    PrintConfig print_config = { .header = {false, 0, {0, 0, 0, 0}, NULL, NULL, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 0}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1}, .expert_mode = true };
     assert(process_message_body(NULL, 0, &print_config) == -1);
 }
 
@@ -89,16 +91,16 @@ void test_process_message_body_data_too_long_fail() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0,
         0
     };
-    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == 1);
+    assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
 void test_process_message_body_bad_ix_account_index_fail() {
-    PrintConfig print_config = { .header = {false, 0, {0, 0, 0, 1}, NULL, NULL, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {0, 0, 0, 1}, .pubkeys = NULL, .blockhash = NULL, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {1, 0, 0};
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
@@ -110,7 +112,7 @@ void test_process_message_body_unknown_ix_enum_fail() {
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 2, 0, 1, 12, 255, 255, 255, 255, 42, 0, 0, 0, 0, 0, 0, 0,
     };
@@ -124,14 +126,17 @@ void test_process_message_body_ix_with_unknown_program_id_fail() {
         {{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}},
     };
     Blockhash blockhash = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
-    PrintConfig print_config = { .header = {false, 0, {1, 0, 1, 3}, accounts, &blockhash, 1}, .expert_mode = true };
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 1, 3}, .pubkeys = accounts, .blockhash = &blockhash, .instructions_length = 1}, .expert_mode = true };
     uint8_t msg_body[] = {
         2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0,
     };
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == -1);
 }
 
-static void process_message_body_and_sanity_check(const uint8_t* message, size_t message_length, size_t expected_fields) {
+static void process_message_body_and_sanity_check_with_title(const uint8_t *message,
+                                                             size_t message_length,
+                                                             size_t expected_fields,
+                                                             const char *expected_title) {
     PrintConfig print_config = {0};
     print_config.expert_mode = true;
     Parser parser = { message, message_length };
@@ -143,11 +148,27 @@ static void process_message_body_and_sanity_check(const uint8_t* message, size_t
 
     enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
+    bool title_found = false;
     assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
     assert(num_kinds == expected_fields);
     for (size_t i = 0; i < num_kinds; i++) {
         assert(transaction_summary_display_item(i, DisplayFlagNone) == 0);
+        if (expected_title != NULL && strcmp(G_transaction_summary_title, expected_title) == 0) {
+            title_found = true;
+        }
     }
+    if (expected_title != NULL) {
+        assert(title_found);
+    }
+}
+
+static void process_message_body_and_sanity_check(const uint8_t *message,
+                                                  size_t message_length,
+                                                  size_t expected_fields) {
+    process_message_body_and_sanity_check_with_title(message,
+                                                     message_length,
+                                                     expected_fields,
+                                                     NULL);
 }
 
 // Compares the value shown by the only item of the finalized summary that carries this title
@@ -181,6 +202,142 @@ static size_t count_summary_items_with_title(const char *title) {
         }
     }
     return matches;
+}
+
+// Processes a message with the destination format of the host and the full print of the swap
+static void process_message_body_with_destination_config(const uint8_t *message,
+                                                         size_t message_length,
+                                                         bool user_input_is_ata_or_token_account,
+                                                         bool force_full_print,
+                                                         PrintConfig *print_config) {
+    memset(print_config, 0, sizeof(*print_config));
+    print_config->user_input_is_ata_or_token_account = user_input_is_ata_or_token_account;
+    print_config->force_full_print = force_full_print;
+    Parser parser = { message, message_length };
+    assert(parse_message_header(&parser, &print_config->header) == 0);
+    print_config->signer_pubkey = &print_config->header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, print_config) == 0);
+    transaction_summary_set_fee_payer_pubkey(&print_config->header.pubkeys[0]);
+}
+
+static void assert_pubkey_text(const char *text, const Pubkey *expected) {
+    char expected_text[BASE58_PUBKEY_LENGTH];
+    assert(encode_base58(expected, PUBKEY_SIZE, expected_text, sizeof(expected_text)) == 0);
+    assert_string_equal(text, expected_text);
+}
+
+// Compares the full pubkey shown by the only item of the finalized summary that carries this title
+static void assert_summary_item_shows_pubkey(const char *title, const Pubkey *expected) {
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds = 0;
+    size_t matches = 0;
+
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    for (size_t i = 0; i < num_kinds; i++) {
+        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys) == 0);
+        if (strcmp(G_transaction_summary_title, title) == 0) {
+            assert_pubkey_text(G_transaction_summary_text, expected);
+            matches++;
+        }
+    }
+    assert(matches == 1);
+}
+
+// Processes a message in expert mode with the first account as signer and fee payer
+static void process_message_body_in_expert_mode(const uint8_t *message,
+                                                size_t message_length,
+                                                PrintConfig *print_config) {
+    memset(print_config, 0, sizeof(*print_config));
+    print_config->expert_mode = true;
+    Parser parser = { message, message_length };
+    assert(parse_message_header(&parser, &print_config->header) == 0);
+    print_config->signer_pubkey = &print_config->header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, print_config) == 0);
+    transaction_summary_set_fee_payer_pubkey(&print_config->header.pubkeys[0]);
+}
+
+// Compares the only item that carries this title, in full, and its alternate
+static void assert_summary_item_with_alternate(const char *title,
+                                               const Pubkey *expected_value,
+                                               const char *expected_alternate_title,
+                                               const Pubkey *expected_alternate_value) {
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds = 0;
+    size_t matches = 0;
+
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_can_display_all_items(num_kinds, DisplayFlagLongPubkeys));
+    for (size_t i = 0; i < num_kinds; i++) {
+        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys) == 0);
+        if (strcmp(G_transaction_summary_title, title) == 0) {
+            assert_pubkey_text(G_transaction_summary_text, expected_value);
+            const char *alternate_title;
+            char alternate_text[BASE58_PUBKEY_LENGTH];
+            assert(transaction_summary_item_has_alternate(i));
+            assert(transaction_summary_get_item_alternate(i,
+                                                          &alternate_title,
+                                                          alternate_text,
+                                                          sizeof(alternate_text)) == 0);
+            assert_string_equal(alternate_title, expected_alternate_title);
+            assert_pubkey_text(alternate_text, expected_alternate_value);
+            matches++;
+        }
+    }
+    assert(matches == 1);
+}
+
+static size_t count_summary_items_with_alternate(void) {
+    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+    size_t num_kinds = 0;
+    size_t matches = 0;
+
+    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    for (size_t i = 0; i < num_kinds; i++) {
+        if (transaction_summary_item_has_alternate(i)) {
+            matches++;
+        }
+    }
+    return matches;
+}
+
+// Checks the display of a transfer whose destination owner is unknown, for both host formats
+static void assert_destination_owner_unknown(const uint8_t *message,
+                                             size_t message_length,
+                                             size_t destination_index) {
+    PrintConfig print_config;
+    bool user_input_is_ata_or_token_account = false;
+
+    for (size_t i = 0; i < 2; i++) {
+        process_message_body_with_destination_config(message,
+                                                     message_length,
+                                                     user_input_is_ata_or_token_account,
+                                                     false,
+                                                     &print_config);
+        enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
+        size_t num_kinds = 0;
+        size_t destination_matches = 0;
+        size_t owner_matches = 0;
+        assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+        for (size_t item = 0; item < num_kinds; item++) {
+            assert(transaction_summary_display_item(item, DisplayFlagLongPubkeys) == 0);
+            if (strcmp(G_transaction_summary_title, TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0) {
+                assert_pubkey_text(G_transaction_summary_text,
+                                   &print_config.header.pubkeys[destination_index]);
+                destination_matches++;
+            } else if (strcmp(G_transaction_summary_title, "To (wallet)") == 0) {
+                assert_string_equal(G_transaction_summary_text, "Unknown");
+                owner_matches++;
+            }
+            assert(strcmp(G_transaction_summary_title, "To") != 0);
+            assert(!transaction_summary_item_has_alternate(item));
+        }
+        assert(destination_matches == 1);
+        assert(owner_matches == 1);
+        assert(transaction_summary_has_unknown_owner_warning());
+        user_input_is_ata_or_token_account = true;
+    }
 }
 
 static void process_message_body_and_expect_refusal(const uint8_t* message, size_t message_length) {
@@ -220,11 +377,9 @@ static void process_message_body_and_expect_refusal_for_signer(const uint8_t* me
 }
 
 /**
- * A refused message falls back to blind signing, which builds its screen on top of whatever
- * is already in the summary. Check that the refused printer left the primary item free and
- * added nothing of its own: `expected_blind_sign_fields` counts the blind signing primary
- * item plus the items set before the printer ran, which for a nonced message are the two
- * nonce items written by the nonce sentinel.
+ * Checks that the printer of a refused message leaves the primary item free and adds no item.
+ * `expected_blind_sign_fields` counts the primary item and the items set before the printer runs:
+ * the two nonce items of the nonce sentinel for a nonced message.
  */
 static void process_message_body_and_expect_refusal_without_leak(const uint8_t* message, size_t message_length, size_t expected_blind_sign_fields) {
     PrintConfig print_config = {0};
@@ -235,6 +390,7 @@ static void process_message_body_and_expect_refusal_without_leak(const uint8_t* 
     transaction_summary_reset();
     assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == -1);
 
+    // Blind signing builds its screen on top of the summary of the refused message
     SummaryItem *item = transaction_summary_primary_item();
     assert(item != NULL);
     summary_item_set_string(item, "Unrecognized", "format");
@@ -264,7 +420,8 @@ void test_process_message_body_transfer_with_compute_budget_limit(){
     0, 0, 0, 0, 0, 0, 0
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 5);
+    // A unit limit without a unit price sets no priority fee, so no fee item is shown
+    process_message_body_and_sanity_check(message, sizeof(message), 4);
 }
 
 /**
@@ -280,7 +437,7 @@ void test_process_message_body_transfer_with_compute_budget_limit_and_unit_price
         4, 0, 5, 2,
         205, 171, 0, 0, // New compute budget limit
         4, 0, 9, 3,
-        16, 0, 0, 0, 0, 0, 0, 0, // Unit price 16 lamports
+        16, 0, 0, 0, 0, 0, 0, 0, // Unit price 16 micro-lamports
         //system - transfer
         3, 2, 1, 2, 12, 2, 0, 0, 0,
         6, // Transfer 6 lamports
@@ -301,10 +458,10 @@ void test_process_message_body_transfer_with_request_units(){
         2, 0, 2,
         5, 21, 114, 229, 47, 44, 94, 126, 102, 188, 25, 172, 108, 211, 11, 109, 105, 110, 167, 153, 207, 230, 215, 132, 84, 42, 183, 216, 183, 254, 49, 91, 92, 151, 92, 21, 68, 212, 0, 50, 152, 29, 184, 10, 237, 93, 26, 195, 28, 41, 242, 83, 160, 179, 163, 125, 22, 218, 2, 189, 250, 180, 15, 129, 237, 190, 59, 47, 250, 178, 1, 186, 135, 5, 102, 210, 129, 210, 83, 78, 169, 121, 6, 224, 25, 147, 92, 26, 51, 146, 176, 173, 69, 99, 246, 206, 134, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0, 250, 188, 80, 35, 70, 214, 185, 174, 0, 85, 72, 57, 132, 27, 182, 217, 110, 155, 200, 108, 152, 84, 26, 168, 236, 225, 222, 143, 69, 140, 60, 201, 2,
-        //compute budget - unit limit
+        //compute budget - request units
         4, 0, 9, 0,
-        2, 0, 0, 0, // Units (lamports) = 2
-        1, 0, 0, 0, // Additional fee = 1,
+        2, 0, 0, 0, // Units = 2
+        1, 0, 0, 0, // Additional fee = 1 lamport
         //system - transfer
         3, 2, 1, 2, 12, 2, 0, 0, 0,
         5, // Transfer 5 lamports
@@ -326,7 +483,7 @@ void test_process_message_body_transfer_with_heap_frame(){
     2, 0, 2,
     5, 21, 114, 229, 47, 44, 94, 126, 102, 188, 25, 172, 108, 211, 11, 109, 105, 110, 167, 153, 207, 230, 215, 132, 84, 42, 183, 216, 183, 254, 49, 91, 92, 151, 92, 21, 68, 212, 0, 50, 152, 29, 184, 10, 237, 93, 26, 195, 28, 41, 242, 83, 160, 179, 163, 125, 22, 218, 2, 189, 250, 180, 15, 129, 237, 85, 241, 243, 183, 151, 207, 142, 210, 108, 198, 224, 74, 55, 239, 133, 160, 214, 5, 194, 146, 151, 245, 221, 22, 236, 240, 44, 213, 111, 1, 175, 209, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0, 8, 142, 237, 31, 151, 51, 227, 223, 112, 195, 240, 42, 185, 66, 83, 129, 10, 87, 175, 124, 84, 108, 23, 194, 79, 130, 56, 226, 197, 55, 25, 151, 2,
-    //compute budget - unit limit
+    //compute budget - request heap frame
     4, 0, 5, 1,
     204, 214, 90, 29,  // Bytes 0x1D 0x5A 0xD6 0xCC
     //system - transfer
@@ -492,10 +649,13 @@ void test_process_message_body_create_stake_account_no_lockup() {
                 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
                 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                BYTES32_BS58_5
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 7);
+    process_message_body_and_sanity_check_with_title(message,
+                                                     sizeof(message),
+                                                     7,
+                                                     "Lockup authority");
 }
 
 void test_process_message_body_nonced_stake_create_with_seed_checked() {
@@ -1009,10 +1169,8 @@ void test_process_message_body_stake_authorize_both_checked() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
-// Two stake authorize instructions targeting DIFFERENT stake accounts must not
-// be collapsed into the composite "Set stake auth" screen, which would only
-// show the first account and hide the second target. The composite printer
-// must refuse to render and the message must be rejected.
+// Two stake authorize instructions on different stake accounts are refused: the composite
+// "Set stake auth" screen would show only the first account and hide the second target.
 void test_process_message_body_stake_authorize_both_mismatched_accounts() {
     uint8_t message[] = {
         1, 1, 2,
@@ -1075,6 +1233,346 @@ void test_process_message_body_stake_authorize_both_checked_mismatched_accounts(
     };
 
     process_message_body_and_expect_refusal(message, sizeof(message));
+}
+
+static const Pubkey stake_test_user = {{BYTES32_BS58_2}};
+static const Pubkey stake_test_new_authority = {{BYTES32_BS58_3}};
+static const Pubkey stake_test_staker = {{BYTES32_BS58_6}};
+static const Pubkey stake_test_vote_account = {{BYTES32_BS58_7}};
+static const Pubkey stake_test_recipient = {{BYTES32_BS58_8}};
+
+void test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars() {
+    uint8_t message[] = {
+        2, 1, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, authority, new authority]
+            3,
+            3,
+                2, 0, 1,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert(count_summary_items_with_title("Custodian") == 0);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_unsigned_custodian() {
+    uint8_t message[] = {
+        2, 1, 2,
+        5,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_5, // custodian, not a signer
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, authority, new authority, custodian]
+            4,
+            4,
+                2, 0, 1, 3,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert(count_summary_items_with_title("Custodian") == 0);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_signing_custodian() {
+    uint8_t message[] = {
+        2, 1, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, authority, new authority, custodian = user]
+            3,
+            4,
+                2, 0, 1, 0,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert_summary_item_shows_pubkey("Custodian", &stake_test_user);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_checked_with_sysvars_unsigned_custodian() {
+    uint8_t message[] = {
+        2, 1, 3,
+        6,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_3, // new authority
+            BYTES32_BS58_4, // stake account
+            SYSVAR_CLOCK,
+            BYTES32_BS58_5, // custodian, not a signer
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize checked [stake, clock, authority, new authority, custodian]
+            5,
+            5,
+                2, 3, 0, 1, 4,
+            8,
+                10, 0, 0, 0,
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+    assert(count_summary_items_with_title("Custodian") == 0);
+}
+
+void test_process_message_body_stake_authorize_withdrawer_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        3,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - authorize [stake, authority]
+            2,
+            2,
+                1, 0,
+            40,
+                1, 0, 0, 0,
+                BYTES32_BS58_3, // new authority
+                1, 0, 0, 0 // withdrawer
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_create_stake_account_checked_without_sysvars() {
+    uint8_t message[] = {
+        3, 1, 3,
+        6,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_3, // withdrawer
+            BYTES32_BS58_6, // staker
+            PROGRAM_ID_SYSTEM,
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        2,
+            // system - create account
+            4,
+            2,
+                0, 1,
+            52,
+                0, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0,
+                200, 0, 0, 0, 0, 0, 0, 0,
+                PROGRAM_ID_STAKE,
+            // stake - initialize checked [stake, staker, withdrawer]
+            5,
+            3,
+                1, 3, 2,
+            4,
+                9, 0, 0, 0,
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New stake auth", &stake_test_staker);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+}
+
+void test_process_message_body_create_stake_account_checked_without_sysvars_trailing_account() {
+    uint8_t message[] = {
+        3, 1, 3,
+        6,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_3, // withdrawer
+            BYTES32_BS58_6, // staker
+            PROGRAM_ID_SYSTEM,
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        2,
+            // system - create account
+            4,
+            2,
+                0, 1,
+            52,
+                0, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0,
+                200, 0, 0, 0, 0, 0, 0, 0,
+                PROGRAM_ID_STAKE,
+            // stake - initialize checked [stake, staker, withdrawer, trailing = user]
+            5,
+            4,
+                1, 3, 2, 0,
+            4,
+                9, 0, 0, 0,
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New stake auth", &stake_test_staker);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+}
+
+void test_process_message_body_create_stake_account_without_sysvars() {
+    uint8_t message[] = {
+        2, 0, 2,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_SYSTEM,
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        2,
+            // system - create account
+            2,
+            2,
+                0, 1,
+            52,
+                0, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0,
+                200, 0, 0, 0, 0, 0, 0, 0,
+                PROGRAM_ID_STAKE,
+            // stake - initialize [stake]
+            3,
+            1,
+                1,
+            116,
+                0, 0, 0, 0,
+                BYTES32_BS58_6, // staker
+                BYTES32_BS58_3, // withdrawer
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                BYTES32_BS58_1
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("New stake auth", &stake_test_staker);
+    assert_summary_item_shows_pubkey("New withdraw auth", &stake_test_new_authority);
+}
+
+void test_process_message_body_stake_delegate_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 2,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_7, // vote account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - delegate [stake, vote, authority]
+            3,
+            3,
+                1, 2, 0,
+            4,
+                2, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("Vote account", &stake_test_vote_account);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_stake_withdraw_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            BYTES32_BS58_8, // recipient
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - withdraw [stake, recipient, authority]
+            3,
+            3,
+                1, 2, 0,
+            12,
+                4, 0, 0, 0,
+                42, 0, 0, 0, 0, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("To", &stake_test_recipient);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_stake_deactivate_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        3,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - deactivate [stake, authority]
+            2,
+            2,
+                1, 0,
+            4,
+                5, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
+}
+
+void test_process_message_body_stake_merge_without_sysvars() {
+    uint8_t message[] = {
+        1, 0, 1,
+        4,
+            BYTES32_BS58_2, // user
+            BYTES32_BS58_4, // destination stake account
+            BYTES32_BS58_5, // source stake account
+            PROGRAM_ID_STAKE,
+        BYTES32_BS58_1,
+        1,
+            // stake - merge [destination, source, authority]
+            3,
+            3,
+                1, 2, 0,
+            4,
+                7, 0, 0, 0
+    };
+    PrintConfig print_config;
+
+    process_message_body_in_expert_mode(message, sizeof(message), &print_config);
+    assert_summary_item_shows_pubkey("Authorized by", &stake_test_user);
 }
 
 void test_process_message_body_vote_authorize_voter() {
@@ -1231,9 +1729,8 @@ void test_process_message_body_vote_authorize_both_checked() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
-// Two vote authorize instructions targeting DIFFERENT vote accounts must not be
-// collapsed into the composite "Set vote auth" screen, which would only show
-// the first account and hide the second target.
+// Two vote authorize instructions on different vote accounts are refused: the composite
+// "Set vote auth" screen would show only the first account and hide the second target.
 void test_process_message_body_vote_authorize_both_mismatched_accounts() {
     uint8_t message[] = {
         1, 1, 2,
@@ -1298,7 +1795,7 @@ void test_process_message_body_vote_authorize_both_checked_mismatched_accounts()
     process_message_body_and_expect_refusal(message, sizeof(message));
 }
 
-void test_process_message_body_vote_update_node_v1_0_7() {
+void test_process_message_body_vote_update_validator_id_with_trailing_data() {
     uint8_t message[] = {
         1, 1, 2,
         4,
@@ -1317,19 +1814,7 @@ void test_process_message_body_vote_update_node_v1_0_7() {
                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
     };
 
-    process_message_body_and_sanity_check(message, sizeof(message), 4);
-
-    Pubkey expected_node = {{
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
-    }};
-    char bs58_expected[BASE58_PUBKEY_LENGTH];
-    encode_base58(&expected_node, sizeof(expected_node), bs58_expected, sizeof(bs58_expected));
-    char expected[SUMMARY_LENGTH + 2 + SUMMARY_LENGTH + 1];
-    print_summary(bs58_expected, expected, sizeof(expected), SUMMARY_LENGTH, SUMMARY_LENGTH);
-
-    transaction_summary_display_item(1, DisplayFlagNone); // node id
-    assert_string_equal(G_transaction_summary_text, expected);
+    process_message_body_and_expect_refusal(message, sizeof(message));
 }
 
 void test_process_message_body_vote_update_node_v1_0_8() {
@@ -1537,7 +2022,7 @@ void test_process_message_body_create_stake_with_seed_account_and_delegate() {
 }
 
 /**
- * The composite fills every general summary item on its own, so the max fee item the
+ * The composite fills every general summary item on its own, so the priority fee item the
  * dispatcher appends afterwards needs a slot of its own.
  */
 void test_process_message_body_create_stake_with_seed_account_and_delegate_and_compute_budget() {
@@ -1557,12 +2042,12 @@ void test_process_message_body_create_stake_with_seed_account_and_delegate_and_c
             3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, 197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         4,
-            // compute budget - unit limit
+            // compute budget - unit price
             10,
             0,
-            5,
-                2,
-                205, 171, 0, 0,
+            9,
+                3,
+                16, 0, 0, 0, 0, 0, 0, 0,
             // system create account with seed
             8,
             3,
@@ -3338,6 +3823,88 @@ void test_process_message_body_spl_token_transfer() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
+static const uint8_t G_spl_token_transfer_message[] = {
+    1, 0, 2,
+    5,
+        OWNER_ACCOUNT,
+        TOKEN_ACCOUNT,
+        DEST_ACCOUNT,
+        MINT_ACCOUNT,
+        PROGRAM_ID_SPL_TOKEN,
+    BLOCKHASH,
+    1,
+        4,
+        4,
+            1, 3, 2, 0,
+        10,
+            12,
+            42, 0, 0, 0, 0, 0, 0, 0,
+            9
+};
+#define SPL_TOKEN_TRANSFER_DESTINATION_INDEX 2
+
+void test_process_message_body_spl_token_transfer_owner_with_token_account_alternate() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 false,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        "To",
+        &G_mock_trusted_owner,
+        "Token account",
+        &print_config.header.pubkeys[SPL_TOKEN_TRANSFER_DESTINATION_INDEX]);
+    assert(count_summary_items_with_title(TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0);
+}
+
+void test_process_message_body_spl_token_transfer_token_account_with_owner_alternate() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 true,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        TRANSFER_DESTINATION_ACCOUNT_TITLE,
+        &print_config.header.pubkeys[SPL_TOKEN_TRANSFER_DESTINATION_INDEX],
+        "Account owner",
+        &G_mock_trusted_owner);
+    assert(count_summary_items_with_title("To") == 0);
+}
+
+// The swap flow compares each destination address with Exchange, so they stay two items
+void test_process_message_body_spl_token_transfer_full_print_has_no_alternate() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 false,
+                                                 true,
+                                                 &print_config);
+    assert(count_summary_items_with_title("To") == 1);
+    assert(count_summary_items_with_title(TRANSFER_DESTINATION_ACCOUNT_TITLE) == 1);
+    assert(count_summary_items_with_alternate() == 0);
+}
+
+void test_process_message_body_spl_token_transfer_without_trusted_name_unknown_owner() {
+    G_mock_trusted_info_received = false;
+    assert_destination_owner_unknown(G_spl_token_transfer_message,
+                                     sizeof(G_spl_token_transfer_message),
+                                     SPL_TOKEN_TRANSFER_DESTINATION_INDEX);
+    G_mock_trusted_info_received = true;
+}
+
+void test_process_message_body_spl_token_transfer_with_trusted_name_has_no_unknown_owner_warning() {
+    PrintConfig print_config;
+    process_message_body_with_destination_config(G_spl_token_transfer_message,
+                                                 sizeof(G_spl_token_transfer_message),
+                                                 false,
+                                                 false,
+                                                 &print_config);
+    assert(!transaction_summary_has_unknown_owner_warning());
+    assert(count_summary_items_with_title("To (wallet)") == 0);
+}
+
 void test_process_message_body_spl_token_approve() {
     uint8_t message[] = {
         1, 0, 2,
@@ -3510,7 +4077,7 @@ void test_process_message_body_spl_associated_token_create() {
             0x8c, 0x97, 0x25, 0x8f, 0x4e, 0x24, 0x89, 0xf1, 0xbb, 0x3d, 0x10, 0x29, 0x14, 0x8e, 0x0d, 0x83, 0x0b, 0x5a, 0x13, 0x99, 0xda, 0xff, 0x10, 0x84, 0x04, 0x8e, 0x7b, 0xd8, 0xdb, 0xe9, 0xf8, 0x59,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x01,
-            // SPL Associate Token Account -- Create
+            // SPL Associated Token Account -- Create
             0x05,
             0x06,
                 0x00, 0x01, 0x00, 0x02, 0x03, 0x04,
@@ -3629,7 +4196,7 @@ void test_process_message_body_spl_associated_token_create_deprecated() {
             0x8c, 0x97, 0x25, 0x8f, 0x4e, 0x24, 0x89, 0xf1, 0xbb, 0x3d, 0x10, 0x29, 0x14, 0x8e, 0x0d, 0x83, 0x0b, 0x5a, 0x13, 0x99, 0xda, 0xff, 0x10, 0x84, 0x04, 0x8e, 0x7b, 0xd8, 0xdb, 0xe9, 0xf8, 0x59,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x01,
-            // SPL Associate Token Account -- Create
+            // SPL Associated Token Account -- Create
             0x06,
             0x07,
                 0x00, 0x01, 0x00, 0x02, 0x03, 0x04, 0x05,
@@ -3638,8 +4205,7 @@ void test_process_message_body_spl_associated_token_create_deprecated() {
     process_message_body_and_sanity_check(message, sizeof(message), 5);
 }
 
-void test_process_message_body_spl_associated_token_create_with_transfer() {
-    uint8_t message[] = {
+static const uint8_t G_ata_create_with_transfer_message[] = {
         0x02, 0x00, 0x05,
         0x09,
             0x0a, 0xc5, 0x47, 0xa6, 0x54, 0x8f, 0xee, 0x6a, 0x3c, 0x47, 0xd2, 0x8c, 0x32, 0x2e, 0x05, 0x40, 0xc5, 0xe9, 0xb8, 0xb9, 0xf0, 0x01, 0xbd, 0x3c, 0x55, 0xd0, 0xff, 0xff, 0x17, 0xc1, 0x80, 0xde,
@@ -3665,17 +4231,20 @@ void test_process_message_body_spl_associated_token_create_with_transfer() {
                 0x0c,
                 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x09
-    };
-    process_message_body_and_sanity_check(message, sizeof(message), 9);
+};
+
+void test_process_message_body_spl_associated_token_create_with_transfer() {
+    process_message_body_and_sanity_check(G_ata_create_with_transfer_message,
+                                          sizeof(G_ata_create_with_transfer_message),
+                                          9);
 
     // The rent of the created account is named as such, and it is not counted as a fee
     assert_summary_item_shows("Funded with min", "0.00203928 SOL");
-    assert(count_summary_items_with_title("Max fees") == 0);
+    assert(count_summary_items_with_title("Max priority fees") == 0);
 }
 
 // A message may create the account it sends from rather than the one it sends to
-void test_process_message_body_spl_associated_token_create_source_account_with_transfer() {
-    uint8_t message[] = {
+static const uint8_t G_ata_create_source_with_transfer_message[] = {
         0x02, 0x00, 0x05,
         0x09,
             0x0a, 0xc5, 0x47, 0xa6, 0x54, 0x8f, 0xee, 0x6a, 0x3c, 0x47, 0xd2, 0x8c, 0x32, 0x2e, 0x05, 0x40, 0xc5, 0xe9, 0xb8, 0xb9, 0xf0, 0x01, 0xbd, 0x3c, 0x55, 0xd0, 0xff, 0xff, 0x17, 0xc1, 0x80, 0xde,
@@ -3702,8 +4271,74 @@ void test_process_message_body_spl_associated_token_create_source_account_with_t
                 0x0c,
                 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x09
-    };
-    process_message_body_and_sanity_check(message, sizeof(message), 9);
+};
+
+void test_process_message_body_spl_associated_token_create_source_account_with_transfer() {
+    process_message_body_and_sanity_check(G_ata_create_source_with_transfer_message,
+                                          sizeof(G_ata_create_source_with_transfer_message),
+                                          9);
+}
+
+// The created account binds the destination to its owner when no trusted name is received
+void test_process_message_body_spl_associated_token_create_with_transfer_without_trusted_name() {
+    G_mock_trusted_info_received = false;
+    process_message_body_and_sanity_check(G_ata_create_with_transfer_message,
+                                          sizeof(G_ata_create_with_transfer_message),
+                                          9);
+    assert_summary_item_shows("To", "j3Z2xMf..qivNnDT");
+    G_mock_trusted_info_received = true;
+}
+
+#define ATA_CREATE_WITH_TRANSFER_OWNER_INDEX       0
+#define ATA_CREATE_WITH_TRANSFER_DESTINATION_INDEX 3
+
+void test_process_message_body_spl_associated_token_create_with_transfer_owner_alternates() {
+    PrintConfig print_config;
+    G_mock_trusted_info_received = false;
+
+    process_message_body_with_destination_config(G_ata_create_with_transfer_message,
+                                                 sizeof(G_ata_create_with_transfer_message),
+                                                 false,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        "To",
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_OWNER_INDEX],
+        "Token account",
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_DESTINATION_INDEX]);
+
+    process_message_body_with_destination_config(G_ata_create_with_transfer_message,
+                                                 sizeof(G_ata_create_with_transfer_message),
+                                                 true,
+                                                 false,
+                                                 &print_config);
+    assert_summary_item_with_alternate(
+        TRANSFER_DESTINATION_ACCOUNT_TITLE,
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_DESTINATION_INDEX],
+        "Account owner",
+        &print_config.header.pubkeys[ATA_CREATE_WITH_TRANSFER_OWNER_INDEX]);
+
+    G_mock_trusted_info_received = true;
+}
+
+#define ATA_CREATE_SOURCE_WITH_TRANSFER_DESTINATION_INDEX 3
+
+// The created account is the source, so it does not give the owner of the destination
+void test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_unknown_owner() {
+    G_mock_trusted_info_received = false;
+    assert_destination_owner_unknown(G_ata_create_source_with_transfer_message,
+                                     sizeof(G_ata_create_source_with_transfer_message),
+                                     ATA_CREATE_SOURCE_WITH_TRANSFER_DESTINATION_INDEX);
+    G_mock_trusted_info_received = true;
+}
+
+void test_process_message_body_spl_associated_token_create_with_transfer_ata_mismatch_fail() {
+    G_mock_trusted_info_received = false;
+    G_mock_associated_token_address_valid = false;
+    process_message_body_and_expect_refusal(G_ata_create_with_transfer_message,
+                                            sizeof(G_ata_create_with_transfer_message));
+    G_mock_associated_token_address_valid = true;
+    G_mock_trusted_info_received = true;
 }
 
 void test_process_message_body_spl_associated_token_create_with_transfer_mint_mismatch_fail() {
@@ -3779,12 +4414,383 @@ void test_process_message_body_spl_associated_token_create_with_transfer_and_ass
 
 /* clang-format on */
 
+#define TEST_PAYER                                                                                \
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,     \
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, \
+        0x11, 0x11
+#define TEST_RECIPIENT                                                                            \
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,     \
+        0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, \
+        0x22, 0x22
+#define TEST_SYSTEM_PROGRAM \
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#define TEST_COMPUTE_BUDGET                                                                     \
+    3, 6, 70, 111, 229, 33, 23, 50, 255, 236, 173, 186, 114, 195, 155, 231, 188, 140, 229, 187, \
+        197, 247, 18, 107, 44, 67, 155, 58, 64, 0, 0, 0
+#define TEST_BLOCKHASH                                                                            \
+    0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE,     \
+        0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, \
+        0xEE, 0xEE
+#define TEST_SPL_MEMO                                                                             \
+    0x05, 0x4a, 0x53, 0x5a, 0x99, 0x29, 0x21, 0x06, 0x4d, 0x24, 0xe8, 0x71, 0x60, 0xda, 0x38,     \
+        0x7c, 0x7c, 0x35, 0xb5, 0xdd, 0xbc, 0x92, 0xbb, 0x81, 0xe4, 0x1f, 0xa8, 0x40, 0x41, 0x05, \
+        0x44, 0x8d
+
+// V1 transfer of 6 lamports with a priority fee of 1000000 lamports in the message config
+void test_process_message_body_v1_transfer_with_priority_fee() {
+    uint8_t message[] = {
+        0x81,
+        1,
+        0,
+        1,
+        3,
+        0,
+        0,
+        0,  // config mask: priority fee
+        TEST_BLOCKHASH,
+        1,  // instructions
+        3,  // addresses
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        0x40,
+        0x42,
+        0x0F,
+        0,
+        0,
+        0,
+        0,
+        0,  // priority fee 1000000 lamports
+        2,
+        2,
+        12,
+        0,  // system program, 2 accounts, 12 data bytes
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0  // transfer 6 lamports
+    };
+
+    process_message_body_and_sanity_check_with_title(message, sizeof(message), 5, "Priority fees");
+    transaction_summary_reset();
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = {message, sizeof(message)};
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    assert_summary_item_shows("Priority fees", "0.001 SOL");
+}
+
+// V1 transfer without a priority fee shows no priority fee
+void test_process_message_body_v1_transfer_without_priority_fee() {
+    uint8_t message[] = {
+        0x81,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,  // config mask: none
+        TEST_BLOCKHASH,
+        1,  // instructions
+        3,  // addresses
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        2,
+        2,
+        12,
+        0,  // system program, 2 accounts, 12 data bytes
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0  // transfer 6 lamports
+    };
+
+    process_message_body_and_sanity_check(message, sizeof(message), 4);
+}
+
+// V1 ComputeBudget unit price and limit instructions have no effect: they are not shown and give
+// no priority fee
+void test_process_message_body_v1_compute_budget_instructions_have_no_effect() {
+    uint8_t message[] = {
+        0x81,
+        1,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,  // config mask: none
+        TEST_BLOCKHASH,
+        3,  // instructions
+        4,  // addresses
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        TEST_COMPUTE_BUDGET,
+        3,
+        0,
+        5,
+        0,  // ComputeBudget, 0 accounts, 5 data bytes
+        3,
+        0,
+        9,
+        0,  // ComputeBudget, 0 accounts, 9 data bytes
+        2,
+        2,
+        12,
+        0,  // system program, 2 accounts, 12 data bytes
+        2,
+        0x40,
+        0x0D,
+        0x03,
+        0,  // unit limit 200000
+        3,
+        0x40,
+        0x42,
+        0x0F,
+        0,
+        0,
+        0,
+        0,
+        0,  // unit price 1000000 micro-lamports
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0  // transfer 6 lamports
+    };
+
+    process_message_body_and_sanity_check(message, sizeof(message), 4);
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = {message, sizeof(message)};
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    assert(count_summary_items_with_title("Priority fees") == 0);
+}
+
+// V1 ComputeBudget instruction with invalid data is accepted, the priority fee comes from the
+// config
+void test_process_message_body_v1_invalid_compute_budget_data_accepted() {
+    uint8_t message[] = {
+        0x81,
+        1,
+        0,
+        2,
+        3,
+        0,
+        0,
+        0,  // config mask: priority fee
+        TEST_BLOCKHASH,
+        2,  // instructions
+        4,  // addresses
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        TEST_COMPUTE_BUDGET,
+        0x40,
+        0x42,
+        0x0F,
+        0,
+        0,
+        0,
+        0,
+        0,  // priority fee 1000000 lamports
+        3,
+        0,
+        1,
+        0,  // ComputeBudget, 0 accounts, 1 data byte
+        2,
+        2,
+        12,
+        0,     // system program, 2 accounts, 12 data bytes
+        0xFF,  // no ComputeBudget instruction has this kind
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0  // transfer 6 lamports
+    };
+
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = {message, sizeof(message)};
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    assert_summary_item_shows("Priority fees", "0.001 SOL");
+}
+
+// V1 instruction account index past the address list is refused
+void test_process_message_body_v1_account_index_out_of_range_fail() {
+    uint8_t message[] = {
+        0x81,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,  // config mask: none
+        TEST_BLOCKHASH,
+        1,  // instructions
+        3,  // addresses
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        2,
+        2,
+        12,
+        0,  // system program, 2 accounts, 12 data bytes
+        0,
+        3,  // index 3 is past the 3 addresses
+        2,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0  // transfer 6 lamports
+    };
+
+    process_message_body_and_expect_refusal(message, sizeof(message));
+}
+
+// Legacy transfer with a unit price and 4 memos: without a unit limit, the estimated limit counts
+// every instruction of the message, also the memos that are not shown
+void test_process_message_body_priority_fee_counts_every_instruction() {
+    uint8_t message[] = {
+        1,
+        0,
+        3,
+        5,  // addresses
+        TEST_PAYER,
+        TEST_RECIPIENT,
+        TEST_SYSTEM_PROGRAM,
+        TEST_COMPUTE_BUDGET,
+        TEST_SPL_MEMO,
+        TEST_BLOCKHASH,
+        6,  // instructions
+        3,
+        0,
+        9,  // ComputeBudget, 0 accounts, 9 data bytes
+        3,
+        0x40,
+        0x42,
+        0x0F,
+        0,
+        0,
+        0,
+        0,
+        0,  // unit price 1000000 micro-lamports
+        2,
+        2,
+        0,
+        1,
+        12,  // system program, 2 accounts, 12 data bytes
+        2,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,  // transfer 6 lamports
+        4,
+        0,
+        1,
+        'a',  // memo
+        4,
+        0,
+        1,
+        'b',  // memo
+        4,
+        0,
+        1,
+        'c',  // memo
+        4,
+        0,
+        1,
+        'd',  // memo
+    };
+
+    PrintConfig print_config = {0};
+    print_config.expert_mode = true;
+    Parser parser = {message, sizeof(message)};
+    assert(parse_message_header(&parser, &print_config.header) == 0);
+    print_config.signer_pubkey = &print_config.header.pubkeys[0];
+    transaction_summary_reset();
+    assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
+    // 6 instructions x 200000 compute units x 1000000 micro-lamports
+    assert_summary_item_shows("Max priority fees", "0.0012 SOL");
+}
+
 int main() {
     RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_and_assert_owner);
     RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer);
     RUN_TEST(test_process_message_body_spl_associated_token_create_source_account_with_transfer);
     RUN_TEST(
         test_process_message_body_spl_associated_token_create_with_transfer_mint_mismatch_fail);
+    RUN_TEST(
+        test_process_message_body_spl_associated_token_create_with_transfer_without_trusted_name);
+    RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_owner_alternates);
+    RUN_TEST(
+        test_process_message_body_spl_associated_token_create_source_with_transfer_without_trusted_name_unknown_owner);
+    RUN_TEST(test_process_message_body_spl_associated_token_create_with_transfer_ata_mismatch_fail);
     RUN_TEST(test_process_message_body_spl_associated_token_create);
     RUN_TEST(test_process_message_body_spl_associated_token_create_explicit);
     RUN_TEST(test_process_message_body_spl_associated_token_create_idempotent);
@@ -3807,6 +4813,12 @@ int main() {
     RUN_TEST(test_process_message_body_spl_token_create_account_foreign_owner_fail);
     RUN_TEST(test_process_message_body_spl_token_create_multisig_foreign_owner_fail);
     RUN_TEST(test_process_message_body_spl_token_transfer);
+    RUN_TEST(test_process_message_body_spl_token_transfer_owner_with_token_account_alternate);
+    RUN_TEST(test_process_message_body_spl_token_transfer_token_account_with_owner_alternate);
+    RUN_TEST(test_process_message_body_spl_token_transfer_full_print_has_no_alternate);
+    RUN_TEST(test_process_message_body_spl_token_transfer_without_trusted_name_unknown_owner);
+    RUN_TEST(
+        test_process_message_body_spl_token_transfer_with_trusted_name_has_no_unknown_owner_warning);
     RUN_TEST(test_process_message_body_spl_token_approve);
     RUN_TEST(test_process_message_body_spl_token_revoke);
     RUN_TEST(test_process_message_body_spl_token_set_authority);
@@ -3848,6 +4860,22 @@ int main() {
     RUN_TEST(test_process_message_body_stake_authorize_both_checked);
     RUN_TEST(test_process_message_body_stake_authorize_both_mismatched_accounts);
     RUN_TEST(test_process_message_body_stake_authorize_both_checked_mismatched_accounts);
+    RUN_TEST(test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars);
+    RUN_TEST(
+        test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_unsigned_custodian);
+    RUN_TEST(
+        test_process_message_body_stake_authorize_withdrawer_checked_without_sysvars_signing_custodian);
+    RUN_TEST(
+        test_process_message_body_stake_authorize_withdrawer_checked_with_sysvars_unsigned_custodian);
+    RUN_TEST(test_process_message_body_stake_authorize_withdrawer_without_sysvars);
+    RUN_TEST(test_process_message_body_create_stake_account_checked_without_sysvars);
+    RUN_TEST(
+        test_process_message_body_create_stake_account_checked_without_sysvars_trailing_account);
+    RUN_TEST(test_process_message_body_create_stake_account_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_delegate_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_withdraw_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_deactivate_without_sysvars);
+    RUN_TEST(test_process_message_body_stake_merge_without_sysvars);
     RUN_TEST(test_process_message_body_vote_authorize_voter);
     RUN_TEST(test_process_message_body_vote_authorize_withdrawer);
     RUN_TEST(test_process_message_body_vote_authorize_both);
@@ -3857,7 +4885,7 @@ int main() {
     RUN_TEST(test_process_message_body_vote_authorize_both_mismatched_accounts);
     RUN_TEST(test_process_message_body_vote_authorize_both_checked_mismatched_accounts);
     RUN_TEST(test_process_message_body_vote_update_commission);
-    RUN_TEST(test_process_message_body_vote_update_node_v1_0_7);
+    RUN_TEST(test_process_message_body_vote_update_validator_id_with_trailing_data);
     RUN_TEST(test_process_message_body_vote_update_node_v1_0_8);
     RUN_TEST(test_process_message_body_stake_delegate);
     RUN_TEST(test_process_message_body_stake_delegate_with_nonce);
@@ -3903,6 +4931,12 @@ int main() {
     RUN_TEST(test_process_message_body_transfer_with_compute_budget_limit_and_unit_price);
     RUN_TEST(test_process_message_body_transfer_with_request_units);
     RUN_TEST(test_process_message_body_transfer_with_heap_frame);
+    RUN_TEST(test_process_message_body_v1_transfer_with_priority_fee);
+    RUN_TEST(test_process_message_body_v1_transfer_without_priority_fee);
+    RUN_TEST(test_process_message_body_v1_compute_budget_instructions_have_no_effect);
+    RUN_TEST(test_process_message_body_v1_invalid_compute_budget_data_accepted);
+    RUN_TEST(test_process_message_body_v1_account_index_out_of_range_fail);
+    RUN_TEST(test_process_message_body_priority_fee_counts_every_instruction);
 
     printf("passed\n");
     return 0;

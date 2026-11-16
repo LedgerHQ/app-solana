@@ -6,6 +6,9 @@ from application_client.solana_cmd_builder import SystemInstructionTransfer, Mes
 from application_client import solana_utils as SOL
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavInsID
+from solders.hash import Hash
+from solders.pubkey import Pubkey
+from solders.system_program import transfer, TransferParams
 
 from time import sleep
 
@@ -14,10 +17,8 @@ class TestDelayedSigning:
 
     def test_delayed_signing_valid_flow(self, sol, backend, scenario_navigator, navigator, root_pytest_dir, test_name):
         """Test valid delayed signing: preview with zero blockhash, then sign with real blockhash"""
-        # Get public key
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
-        # Create instruction
         instruction = SystemInstructionTransfer(from_public_key, SOL.FOREIGN_PUBLIC_KEY, SOL.AMOUNT)
 
         # Step 1: Preview transaction with ZERO blockhash (INS 0x08)
@@ -37,6 +38,31 @@ class TestDelayedSigning:
         # Delayed sign - instant, no UI
         signature = sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, final_tx).data
         verify_signature(from_public_key, final_tx, signature)
+
+        if backend.device.is_nano:
+            validation_instructions = [NavInsID.BOTH_CLICK]
+        else:
+            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+        navigator.navigate_and_compare(path=root_pytest_dir,
+                                       instructions=validation_instructions,
+                                       test_case_name="delayed_signing_common_success_status",
+                                       screen_change_before_first_instruction=False)
+
+    def test_delayed_signing_v1_valid_flow(self, sol, backend, scenario_navigator, navigator, root_pytest_dir, test_name):
+        """Test valid delayed signing of a V1 message, whose blockhash is at a fixed offset"""
+        from_pubkey = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        to_pubkey = Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR)
+        instruction = transfer(TransferParams(from_pubkey=from_pubkey, to_pubkey=to_pubkey, lamports=SOL.AMOUNT))
+
+        preview_tx = sol.craft_v1_tx([instruction], from_pubkey, blockhash=Hash(bytes(32)))
+        with sol.send_async_sign_message_preview(SOL.SOL_PACKED_DERIVATION_PATH, preview_tx):
+            scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+        assert len(sol.get_async_response().data) == 0
+
+        final_tx = sol.craft_v1_tx([instruction], from_pubkey, blockhash=Hash(bytes([1] * 32)))
+        assert final_tx != preview_tx
+        signature = sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, final_tx).data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, final_tx, signature)
 
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
@@ -123,6 +149,34 @@ class TestDelayedSigning:
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_error_status",
                                        screen_change_before_first_instruction=False)
+
+    def test_delayed_signing_abandoned(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+        """Test that another APDU after an approved preview replaces the spinner with a rejection"""
+        from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+
+        instruction = SystemInstructionTransfer(from_public_key, SOL.FOREIGN_PUBLIC_KEY, SOL.AMOUNT)
+        preview_tx = Message([instruction], recent_blockhash=bytes(32)).serialize()
+
+        with sol.send_async_sign_message_preview(SOL.SOL_PACKED_DERIVATION_PATH, preview_tx):
+            scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+        assert len(sol.get_async_response().data) == 0
+
+        # Any APDU other than the delayed sign abandons the delayed signing
+        sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+
+        if backend.device.is_nano:
+            validation_instructions = [NavInsID.BOTH_CLICK]
+        else:
+            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+        navigator.navigate_and_compare(path=root_pytest_dir,
+                                       instructions=validation_instructions,
+                                       test_case_name="delayed_signing_common_error_status",
+                                       screen_change_before_first_instruction=False)
+
+        final_tx = Message([instruction], recent_blockhash=bytes([1] * 32)).serialize()
+        with pytest.raises(ExceptionRAPDU) as e:
+            sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, final_tx)
+        assert e.value.status == ErrorType.SOLANA_DELAYED_PREVIEW_NOT_FOUND
 
     def test_delayed_signing_no_preview(self, sol):
         """Test delayed signing fails when no preview was done"""

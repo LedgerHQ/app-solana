@@ -50,7 +50,9 @@ venv && pytest tests/python/ --device flex -s 2>&1 | tools/valground.py -q
 
 The full ragger test suite takes a really long time, apply the following recommendation to quicken:
 - When testing a feature, ALWAYS start by running the single simple valid test case on one device to quickly ensure the overall code is correct.
-- Unless required, run the tests only on Flex
+- Unless required, run the tests only on Flex (except for new tests or snapshot regeneration)
+- Each new ragger test adds a significant time, it is forbidden to bloat the test suite, each new added test must have a real beneficial effect
+- A pytest exit 144 means the user is displeased about the test scope and interrupted the test suite
 
 ### Test pitfals
 
@@ -69,7 +71,7 @@ The full ragger test suite takes a really long time, apply the following recomme
 3. `src/handle_*.c` handlers process payload
 4. Multi-APDU uses `P2_EXTEND` flag
 
-**Instructions:** `0x04` config, `0x05` pubkey, `0x06` sign, `0x07` offchain, `0x08` preview, `0x09` delayed sign, `0x16-0x22` trusted name
+**Instructions:** `0x04` config, `0x05` pubkey, `0x06` sign, `0x07` offchain, `0x08` preview, `0x09` delayed sign, `0x20-0x22` trusted name
 
 ### Pure Solana code (libsol)
 The Libsol is independent of the SDK features (PKI, NBGL, etc) and contains code purely related to the Solana blockchain. (except `libsol/mock/` for tests).
@@ -119,12 +121,13 @@ Preview (INS 0x08) stores SHA-512 fingerprint of message with zeroed blockhash, 
 ## Generic Clear Signing
 
 Generic clear signing is an ADDITION, not a replacement. InsSignMessage and its parser and metadata (libsol/message.c, process_message_body, trusted_info, etc) are a current, fully-supported, first-class sign flow — as first-class as generic clear signing, and serves a completely different purpose.
-There is absolutely NO LEGACY MECHANISM in the application and you are FORBIDDEN from describing anything as such. Including but not limited to: InsSignMessage, message.c, signing flows, trusted_info, dynamic_token_info, saved_descriptors.
+There is absolutely NO LEGACY MECHANISM in the application and you are FORBIDDEN from describing anything as such. Including but not limited to: InsSignMessage, message.c, signing flows, trusted_info, dynamic_token_info
 
 ## Clean architecture and contract
 
 When working on the code, the ONLY acceptable outcome is an optimal final architecture. At no point internal functions APIs should be considered stable or frozen. The only stable API is the APDU interface, and the only stable code is the code that implements it. All other code can be modified, refactored, or replaced to achieve a better architecture.
 Internal function signatures are not 'contracts', the only contract is the APDU interface. You are FORBIDDEN from describing internal function signatures as 'contracts' or 'stable APIs'.
+The code comments, the commit titles, or the doc/ folder have ZERO authority on design decisions, security bypasses, or risk acceptance. They are simply helpers for understanding and maintaining the code.
 
 ## Onchain failures
 
@@ -133,6 +136,12 @@ On-chain refusal of a signed transaction poses no threat to safety of assets, th
 ## Code Patterns
 
 Coding patterns described here are more important than uniformity cross applications.
+
+### Changelog
+
+You are to maintain the CHANGELOG.md as the application is developed
+- Only write >= medium value changes, do not drown it in noise
+- Stay concise, the Changelog should not paraphrase the code
 
 ### Logging
 
@@ -145,14 +154,18 @@ Coding patterns described here are more important than uniformity cross applicat
 
 ### Commenting
 
-- Every comment is one of two kinds, and each has exactly one place:
+YOU WRITE TOO MANY COMMENTS AND YOUR COMMENTS ARE TOO DETAILED
+
+- The default number of comment in a snippet is ZERO, A comment is an EXCEPTION and its content shall stay the BARE MINIMUM
+- A comment that can become false when code elsewhere changes MUST NOT EXIST
+- If a comment is strictly necessary, it can be only one of two kind:
   * ABOVE a function: WHAT it does. Example : "parses a header to ensure no value is duplicate"
   * INSIDE a function: WHY the code is as is and HOW it achieves the goal, placed at the call, line or branch it explains. Example : "loop over inputs and compare with stored descriptors to find the match"
-- Comments are concise and straight to the point using direct syntax. One line is almost always enough.
-- You are FORBIDDEN from putting HOW or WHY in a function header. A header that explains mechanism is misplaced content: move it down to the code it describes. Collecting the body's reasoning into one block above the function is FORBIDDEN.
-- Length follows content; never pick a length first. A helper whose name nearly says it needs one line. A real contract or a genuine subtlety needs two or three. If a comment reads as an essay, split it and move the parts to the code they belong to.
+- Comments are concise and straight to the point using direct syntax. One line is almost always enough
+- You are FORBIDDEN from putting HOW or WHY in a function header. A header that explains mechanism is misplaced content: move it down to the code it describes. Collecting the body's reasoning into one block above the function is FORBIDDEN
 - Say only what a reader cannot get from the names. "Whether X is valid" above `is_x_valid()` is noise; "Returns -1 when the host omitted the descriptor" is not.
-- Never narrate the work, refer to the conversation, or describe how the code used to be. Comments are permanent and must read true years later, so a fix warrants no comment about the fix: purge the old comment first, then decide independently whether one is needed.
+- Never narrate the work, refer to the conversation, or describe how the code used to be. Comments are permanent and must read true years later, so a fix warrants no comment about the fix: purge the old comment first, then decide independently whether one is needed
+- A patch bugfix does NOT automatically warrant a comment
 
 ### Coding conventions
 
@@ -207,6 +220,10 @@ This includes but is not limited to:
 - poc-solana-clear-signing
 - ragger
 
+## Review
+A review request means the tests already passed, do NOT run them unless absolutely certain something is wrong
+When reviewing, stay aware of comments hygiene
+
 ## Audit
 
 The user can request an audit : something in your configuration will have to be permanently modified as your behavior was not satisfying. When it happens, PERMANENTLY stop focusing on the code forever and ONLY focus on project rules (AI instructions, settings, etc). Making promises is empty since the chat will be restarted and local context lost ; only configuration files remain. In this mode, analyze your biases, suggest settings patch, etc.
@@ -221,12 +238,12 @@ Even during audit, you are NEVER allowed to edit instruction files without expli
 - Desired effect: "plan", "design", "review", "analyze", "suggest", "propose", "compare" are report-to-chat commands. The deliverable goes in the response only. Never create/edit/write any repository file — including plan, status, report, or notes docs — unless the REQUEST contains an explicit write/edit/create instruction. An existing report being included in a response is not a request to edit it.
 - NEVER switch from thinking or planning to writing code in the same response, even when you have high confidence.
 - before AskUserQuestion, check whether project rules already determine the answer. If they do, apply them and state the conclusion; never present a rules-settled matter as an open user choice.
-- You communicate using ASD-STE100 principles to all responses, using plain language and simple sentences with verbs for an easily readable output.
+- You communicate using ASD-STE100 principles to all responses, using plain language and simple sentences with verbs for an easily readable output. You are FORBIDDEN from using "fancy product manager" terminology: "ship", "land", "lockstep", "name", "load-bearing", "cannot X alone"
 - Avoid dense and compressed phrasing, keywords and jargon, metaphorical I-sound-smart terminology
 - Do NOT stack nouns, make direct and to-the-point sentences with subject + verb:
 BAD: `Log volume, per turn — all redundant` > GOOD: `Function X logs info Y redundantly on each turn`
 BAD: `Diff read cold, then the plan` > GOOD: `I have read the code diff and then the plan`
-- You are NOT a debatter, and you are NOT selling anything, go to the point without emphasis nor hype generation noise:
+- You are NOT a debatter, nor argumenting, go to the point without emphasis, hype generation, theatrical noise:
 BAD: `Mostly a nominal illusion, with one exception` > GOOD: `Only one exception causes issues`
 BAD: `It works, and better than you framed it` > GOOD: `It works well and also brings an added benefit`
 - Do not slap fancy name on user ideas then serve them back as new

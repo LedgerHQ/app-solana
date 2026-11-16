@@ -47,13 +47,10 @@ sdk_files = ${FLEX_SDK}/src/os_printf.c ${FLEX_SDK}/lib_standard_app/base58.c
 all: $(test_oks) $(test_exes) $o/libsol.a
 
 #
-# Report tests that are already up-to-date and will therefore not be re-run.
-# report_skipped is an order-only prerequisite of every .ok target (see below),
-# so it runs after the test executables are (re)built but before any test is
-# executed. A test's .ok sentinel being newer than its executable means the
-# test will not be re-run this invocation, so we print SKIPPED for it. This
-# prints all SKIPPED lines as one block first, then the per-suite pass/fail
-# output follows as the out-of-date tests actually run.
+# Print SKIPPED for each test whose .ok sentinel is newer than its executable: it does not run
+# again. report_skipped is an order-only prerequisite of every .ok target, so it runs after the
+# test executables are (re)built and before any test runs. The SKIPPED lines come first as one
+# block, then the results of the out-of-date tests that run.
 .PHONY: report_skipped
 report_skipped: $(test_exes)
 	@for test_exe in $(test_exes); do \
@@ -74,7 +71,7 @@ ifeq ($(COVERAGE),1)
 	CFLAGS += --coverage
 endif
 
-debug_CFLAGS = -g
+debug_CFLAGS = -g -fsanitize=undefined -fno-sanitize-recover=undefined
 release_CFLAGS = -O2
 
 libsol_source_files = $(filter-out %_test.c,$(shell find . -name "*.c"))

@@ -97,9 +97,98 @@ void test_parse_vote_authorize_enum() {
     assert(parse_vote_authorize(&parser, &authorize) == 1);
 }
 
+void test_parse_vote_update_validator_id_uses_account() {
+    PRINTF("Test vote update validator ID uses account\n");
+    Pubkey pubkeys[] = {
+        {{1}},
+        {{2}},
+        {{3}},
+    };
+    uint8_t accounts[] = {0, 1, 2};
+    uint8_t data[] = {VoteUpdateValidatorId, 0, 0, 0};
+    Instruction instruction = {
+        .accounts = accounts,
+        .accounts_length = ARRAY_LEN(accounts),
+        .data = data,
+        .data_length = ARRAY_LEN(data),
+    };
+    MessageHeader header = {
+        .pubkeys = pubkeys,
+    };
+    VoteInfo info = {0};
+
+    assert(parse_vote_instructions(&instruction, &header, &info) == 0);
+    assert(info.kind == VoteUpdateValidatorId);
+    assert(info.update_validator_id.account == &pubkeys[0]);
+    assert(info.update_validator_id.new_validator_id == &pubkeys[1]);
+    assert(info.update_validator_id.authority == &pubkeys[2]);
+}
+
+void test_parse_vote_update_validator_id_rejects_missing_accounts() {
+    PRINTF("Test vote update validator ID rejects missing accounts\n");
+    Pubkey pubkeys[] = {
+        {{1}},
+        {{2}},
+        {{3}},
+    };
+    uint8_t accounts[] = {0, 1, 2};
+    uint8_t data[] = {VoteUpdateValidatorId, 0, 0, 0};
+    Instruction instruction = {
+        .accounts = accounts,
+        .data = data,
+        .data_length = ARRAY_LEN(data),
+    };
+    MessageHeader header = {
+        .pubkeys = pubkeys,
+    };
+    VoteInfo info = {0};
+
+    for (size_t accounts_length = 0; accounts_length < ARRAY_LEN(accounts); accounts_length++) {
+        instruction.accounts_length = accounts_length;
+        assert(parse_vote_instructions(&instruction, &header, &info) == 1);
+    }
+}
+
+void test_parse_vote_update_validator_id_rejects_trailing_data() {
+    PRINTF("Test vote update validator ID rejects trailing data\n");
+    Pubkey pubkeys[] = {
+        {{1}},
+        {{2}},
+        {{3}},
+    };
+    uint8_t accounts[] = {0, 1, 2};
+    uint8_t data_with_pubkey[sizeof(uint32_t) + sizeof(Pubkey)] = {
+        VoteUpdateValidatorId,
+        0,
+        0,
+        0,
+    };
+    uint8_t data_with_one_trailing_byte[] = {VoteUpdateValidatorId, 0, 0, 0, 4};
+    Instruction instruction = {
+        .accounts = accounts,
+        .accounts_length = ARRAY_LEN(accounts),
+        .data = data_with_pubkey,
+        .data_length = ARRAY_LEN(data_with_pubkey),
+    };
+    MessageHeader header = {
+        .pubkeys = pubkeys,
+    };
+    VoteInfo info = {0};
+
+    memset(&data_with_pubkey[sizeof(uint32_t)], 4, sizeof(Pubkey));
+    assert(parse_vote_instructions(&instruction, &header, &info) == 1);
+
+    instruction.data = data_with_one_trailing_byte;
+    instruction.data_length = ARRAY_LEN(data_with_one_trailing_byte);
+    assert(parse_vote_instructions(&instruction, &header, &info) == 1);
+}
+
 int main() {
     RUN_TEST(test_parse_vote_instruction_kind);
     RUN_TEST(test_parse_vote_authorize_enum);
+    RUN_TEST(test_parse_vote_update_validator_id_uses_account);
+    RUN_TEST(test_parse_vote_update_validator_id_rejects_missing_accounts);
+    RUN_TEST(test_parse_vote_update_validator_id_rejects_trailing_data);
 
     printf("passed\n");
     return 0;

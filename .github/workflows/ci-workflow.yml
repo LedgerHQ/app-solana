@@ -21,6 +21,7 @@ permissions:
   contents: write       # Needed for snapshot PR creation in ragger/swap tests
   actions: write        # Needed for upload-artifact in build and test workflows
   pull-requests: write  # Needed for PR comments and snapshot PR creation
+  packages: read
 
 # Cancel previous runs on this reference
 concurrency:
@@ -54,6 +55,8 @@ jobs:
     with:
       download_app_binaries_artifact: compiled_app_binaries
       regenerate_snapshots: ${{ github.event_name == 'workflow_dispatch' && inputs.golden_run == 'Open a PR' }}
+    secrets:
+      token: ${{ secrets.CI_BOT_TOKEN }}
 
   job_C_test:
     name: C tests

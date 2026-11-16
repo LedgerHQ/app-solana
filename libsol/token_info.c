@@ -2,13 +2,10 @@
 #include "token_info.h"
 #include "util.h"
 #include "macros.h"
+#include "common_byte_strings.h"
 
 const TokenInfo TOKEN_REGISTRY[] = {
-    // So11111111111111111111111111111111111111112
-    {{{0x06, 0x9b, 0x88, 0x57, 0xfe, 0xab, 0x81, 0x84, 0xfb, 0x68, 0x7f,
-       0x63, 0x46, 0x18, 0xc0, 0x35, 0xda, 0xc4, 0x39, 0xdc, 0x1a, 0xeb,
-       0x3b, 0x55, 0x98, 0xa0, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x01}},
-     "SOL"},
+    {{{MINT_WRAPPED_SOL}}, "SOL"},
 
     // JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN
     {{{0x04, 0x79, 0xd9, 0xc7, 0xcc, 0x10, 0x35, 0xde, 0x72, 0x11, 0xf9,
@@ -832,23 +829,4 @@ const char *get_hardcoded_token_symbol(const uint8_t *mint_address) {
            PUBKEY_SIZE,
            mint_address);
     return "???";
-}
-
-const uint8_t *get_hardcoded_token_mint_address(const char *ticker, bool *is_token_2022_kind) {
-    if (ticker == NULL || is_token_2022_kind == NULL) {
-        PRINTF("get_hardcoded_token_mint_address received NULL parameter\n");
-        return NULL;
-    }
-
-    // No 2022 tokens are hardcoded in the application and will ever be
-    *is_token_2022_kind = false;
-
-    for (size_t i = 0; i < ARRAY_LENGTH(TOKEN_REGISTRY); i++) {
-        if (strcmp(ticker, TOKEN_REGISTRY[i].symbol) == 0) {
-            return TOKEN_REGISTRY[i].mint_address.data;
-        }
-    }
-
-    PRINTF("get_hardcoded_token_mint_address could not find ticker: %s\n", ticker);
-    return NULL;
 }

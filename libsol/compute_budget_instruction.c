@@ -47,61 +47,88 @@ static int parse_loaded_accounts_data_size_limit(
     return 0;
 }
 
-int calculate_max_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_fee) {
-    uint64_t compute_fee = 0;
-    uint64_t base_fee = (uint64_t) FEE_LAMPORTS_PER_SIGNATURE * info->signatures_count;
-    PRINTF("Base fee from signatures: %llu\n", base_fee);
-
-    if (info == NULL || max_fee == NULL) {
-        PRINTF("calculate_max_fee invalid argument\n");
+int calculate_max_priority_fee(const ComputeBudgetFeeInfo *info, uint64_t *max_priority_fee) {
+    if (info == NULL || max_priority_fee == NULL) {
+        PRINTF("calculate_max_priority_fee invalid argument\n");
+        return -1;
+    }
+    if (info->change_unit_price == NULL) {
+        PRINTF("calculate_max_priority_fee: no unit price\n");
         return -1;
     }
 
-    if (info->change_unit_price != NULL) {
-        uint64_t max_compute = 0;
-        if (info->change_unit_limit != NULL) {
-            max_compute = info->change_unit_limit->units;
-        } else {
-            max_compute = MIN(info->instructions_count * MAX_CU_PER_INSTRUCTION,
-                              MAX_CU_PER_TRANSACTION);
-        }
-        if (max_compute != 0 && info->change_unit_price->units > UINT64_MAX / max_compute) {
-            PRINTF("Overflow in compute fee calculation, rejecting\n");
-            return -1;
-        }
-        compute_fee = (info->change_unit_price->units * max_compute) / MICRO_LAMPORT_MULTIPLIER;
-        PRINTF("Fees from ComputeBudget: %llu\n", compute_fee);
+    uint64_t max_compute = 0;
+    if (info->change_unit_limit != NULL) {
+        PRINTF("calculate_max_priority_fee: requested unit limit\n");
+        max_compute = info->change_unit_limit->units;
+    } else {
+        PRINTF("calculate_max_priority_fee: estimated unit limit\n");
+        max_compute = MIN(info->instructions_count * MAX_CU_PER_INSTRUCTION,
+                          MAX_CU_PER_TRANSACTION);
     }
-
-    if (base_fee > UINT64_MAX - compute_fee) {
-        PRINTF("Overflow in total fee calculation, rejecting\n");
+    PRINTF("max_compute=%llu unit_price=%llu\n", max_compute, info->change_unit_price->units);
+    if (max_compute != 0 && info->change_unit_price->units > UINT64_MAX / max_compute) {
+        PRINTF("Overflow in priority fee calculation, rejecting\n");
         return -1;
     }
-
-    *max_fee = base_fee + compute_fee;
-    PRINTF("Total fee: %llu\n", *max_fee);
+    uint64_t micro_lamport_fee = info->change_unit_price->units * max_compute;
+    PRINTF("micro_lamport_fee=%llu\n", micro_lamport_fee);
+    *max_priority_fee = micro_lamport_fee / MICRO_LAMPORT_MULTIPLIER;
+    // the runtime charges a partial lamport as a full lamport
+    if (micro_lamport_fee % MICRO_LAMPORT_MULTIPLIER != 0) {
+        PRINTF("Priority fee rounded up to the next lamport\n");
+        (*max_priority_fee)++;
+    }
+    PRINTF("max_priority_fee=%llu\n", *max_priority_fee);
     return 0;
 }
 
-int print_compute_budget_max_fee(uint64_t max_fee, const PrintConfig *print_config) {
-    UNUSED(print_config);
+const char *priority_fee_title(const MessageHeader *header) {
+    const char *title;
+    // The V1 priority fee is read from the message, the legacy and v0 one can use an estimated
+    // compute limit
+    if (header->version == MessageVersion1) {
+        PRINTF("priority_fee_title: V1 priority fee is exact\n");
+        title = PRIORITY_FEE_TITLE_EXACT;
+    } else {
+        PRINTF("priority_fee_title: legacy or v0 priority fee is an upper bound\n");
+        title = PRIORITY_FEE_TITLE_MAXIMUM;
+    }
+    return title;
+}
 
-    SummaryItem *item;
+void print_priority_fee(uint64_t priority_fee, const PrintConfig *print_config) {
+    PRINTF("print_priority_fee: priority_fee=%llu\n", priority_fee);
+    SummaryItem *item = transaction_summary_general_item();
+    summary_item_set_amount(item, priority_fee_title(&print_config->header), priority_fee);
+}
 
-    item = transaction_summary_general_item();
-    summary_item_set_amount(item, "Max fees", max_fee);
-
+int priority_fee_compute(const MessageHeader *header,
+                         const ComputeBudgetFeeInfo *compute_budget,
+                         bool *fee_is_set,
+                         uint64_t *fee) {
+    if (header->version == MessageVersion1) {
+        PRINTF("priority_fee_compute: priority fee from the V1 message config\n");
+        *fee_is_set = header->config.has_priority_fee;
+        if (*fee_is_set) {
+            *fee = header->config.priority_fee_lamports;
+        }
+    } else {
+        PRINTF("priority_fee_compute: priority fee from the ComputeBudget instructions\n");
+        *fee_is_set = (compute_budget->change_unit_price != NULL);
+        if (*fee_is_set) {
+            BAIL_IF(calculate_max_priority_fee(compute_budget, fee));
+        }
+    }
+    PRINTF("priority_fee_compute: fee_is_set=%d\n", *fee_is_set);
     return 0;
 }
 
-int parse_compute_budget_instructions(const Instruction *instruction,
-                                      const MessageHeader *header,
-                                      ComputeBudgetInfo *info) {
+int parse_compute_budget_instructions(const Instruction *instruction, ComputeBudgetInfo *info) {
     Parser parser = {instruction->data, instruction->data_length};
 
     BAIL_IF(parse_compute_budget_instruction_kind(&parser, &info->kind));
-
-    info->signatures_count = header->pubkeys_header.num_required_signatures;
+    PRINTF("parse_compute_budget_instructions: kind=%d\n", info->kind);
 
     switch (info->kind) {
         case ComputeBudgetRequestHeapFrame:

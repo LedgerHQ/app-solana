@@ -105,7 +105,7 @@ def test_blind_signing_enabled_navigate_warnings(sol, backend, scenario_navigato
                                                       test_case_name=test_name + "_warning_info")
             navigator.navigate_until_text_and_compare(navigate_instruction=None,
                                                       validation_instructions=[NavInsID.USE_CASE_CHOICE_REJECT],
-                                                      text="Continue anyway",
+                                                      text="Accept risk and continue",
                                                       path=root_pytest_dir,
                                                       test_case_name=test_name + "_warning_accept",
                                                       screen_change_before_first_instruction=False)

@@ -19,6 +19,7 @@
 #include "handle_provide_trusted_info.h"
 #include "io.h"
 #include "app_mem_utils.h"
+#include "reply.h"
 
 trusted_info_t *g_trusted_info;
 
@@ -47,6 +48,15 @@ static int handle_provide_trusted_info_internal(void) {
         return -1;
     }
 
+    if (!tlv_output.not_valid_after_received) {
+        PRINTF("Trusted info has no expiry\n");
+    } else if (is_expired(tlv_output.not_valid_after.major,
+                          tlv_output.not_valid_after.minor,
+                          tlv_output.not_valid_after.patch)) {
+        PRINTF("Error: expired trusted info\n");
+        return -1;
+    }
+
     // Check solana specific required tags
     if (!tlv_output.source_contract_received || !tlv_output.challenge_received) {
         PRINTF("Error: missing Solana required fields\n");
@@ -71,13 +81,10 @@ static int handle_provide_trusted_info_internal(void) {
         return -1;
     }
 
-    // We have received 3 addresses in string base58 format.
-    // We will save this decode them and save both the encoded and decoded format.
-    // We could save just one but as we need to decode them to ensure they are valid we save both
-
+    // Decode the 3 base58 addresses to validate them, and keep both forms
     if (copy_and_decode_pubkey(tlv_output.address,
                                g_trusted_info->encoded_owner_address,
-                               g_trusted_info->owner_address) != 0) {
+                               g_trusted_info->owner_address.data) != 0) {
         PRINTF("copy_and_decode_pubkey error for encoded_owner_address\n");
         return -1;
     }
@@ -100,7 +107,7 @@ static int handle_provide_trusted_info_internal(void) {
 
     PRINTF("=== TRUSTED INFO ===\n");
     PRINTF("encoded_owner_address = %s\n", g_trusted_info->encoded_owner_address);
-    PRINTF("owner_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->owner_address);
+    PRINTF("owner_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->owner_address.data);
     PRINTF("encoded_token_address = %s\n", g_trusted_info->encoded_token_address);
     PRINTF("token_address         = %.*H\n", PUBKEY_LENGTH, g_trusted_info->token_address);
     PRINTF("encoded_mint_address  = %s\n", g_trusted_info->encoded_mint_address);
@@ -115,10 +122,8 @@ int handle_provide_trusted_info(void) {
     // prevent brute-force guesses
     roll_challenge();
     if (ret == 0) {
-        return io_send_sw(ApduReplySuccess);
+        return reply_sw(ApduReplySuccess);
     } else {
-        // Free the partially filled struct on failure to avoid leaking memory
-        reset_trusted_info();
-        return io_send_sw(ApduReplySolanaInvalidTrustedInfo);
+        return reply_sw(ApduReplySolanaInvalidTrustedInfo);
     }
 }

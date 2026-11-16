@@ -4,6 +4,7 @@
 #include "apdu.h"
 #include "handle_get_challenge.h"
 #include "io.h"
+#include "reply.h"
 
 static uint32_t challenge;
 
@@ -18,11 +19,6 @@ void roll_challenge(void) {
 #endif
 }
 
-/**
- * Get the current challenge
- *
- * @return challenge
- */
 uint32_t get_challenge(void) {
     return challenge;
 }
@@ -33,5 +29,5 @@ uint32_t get_challenge(void) {
 int handle_get_challenge(void) {
     PRINTF("New challenge -> %u\n", challenge);
     U4BE_ENCODE(G_io_apdu_buffer, 0, challenge);
-    return io_send_response_pointer(G_io_apdu_buffer, 4, ApduReplySuccess);
+    return reply_data(G_io_apdu_buffer, 4, ApduReplySuccess);
 }

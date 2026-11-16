@@ -8,6 +8,62 @@
 #include <string.h>
 
 const Pubkey stake_program_id = {{PROGRAM_ID_STAKE}};
+static const Pubkey default_pubkey = {{0}};
+static const Pubkey sysvar_clock_id = {{SYSVAR_CLOCK}};
+static const Pubkey sysvar_rent_id = {{SYSVAR_RENT}};
+
+// Reads the authority that the sysvar layout puts after its sysvar accounts and the layout
+// without sysvars puts at the first sysvar slot
+static int parse_authority_after_optional_sysvars(InstructionAccountsIterator *it,
+                                                  const Pubkey *first_sysvar_id,
+                                                  size_t following_sysvars_count,
+                                                  const Pubkey **authority) {
+    const Pubkey *first_sysvar_slot_account = NULL;
+    if (instruction_accounts_iterator_next(it, &first_sysvar_slot_account) != 0) {
+        PRINTF("Missing account at the first sysvar slot\n");
+        return -1;
+    }
+    // The stake program selects the layout from this account only
+    if (pubkeys_equal(first_sysvar_slot_account, first_sysvar_id)) {
+        PRINTF("Sysvar layout, %u following sysvar accounts\n", following_sysvars_count);
+        // The stake program does not check the IDs of the following sysvars either
+        for (size_t i = 0; i < following_sysvars_count; i++) {
+            if (instruction_accounts_iterator_next(it, NULL) != 0) {
+                PRINTF("Missing sysvar account %u\n", i);
+                return -1;
+            }
+        }
+        if (instruction_accounts_iterator_next(it, authority) != 0) {
+            PRINTF("Missing authority after the sysvar accounts\n");
+            return -1;
+        }
+    } else {
+        PRINTF("Layout without sysvars\n");
+        *authority = first_sysvar_slot_account;
+    }
+    return 0;
+}
+
+// Reads the optional custodian when it signs
+static int parse_optional_custodian(InstructionAccountsIterator *it,
+                                    const MessageHeader *header,
+                                    const Pubkey **custodian) {
+    int custodian_index = instruction_accounts_iterator_get_current_account_index(it);
+    *custodian = NULL;
+    if (custodian_index < 0) {
+        PRINTF("No custodian account\n");
+    } else if (pubkey_index_is_signer(header, custodian_index)) {
+        PRINTF("Signing custodian at index %d\n", custodian_index);
+        if (instruction_accounts_iterator_next(it, custodian) != 0) {
+            PRINTF("Custodian read failed\n");
+            return -1;
+        }
+    } else {
+        // The stake program ignores a custodian that does not sign
+        PRINTF("Custodian at index %d does not sign, ignored\n", custodian_index);
+    }
+    return 0;
+}
 
 static int parse_stake_instruction_kind(Parser *parser, enum StakeInstructionKind *kind) {
     uint32_t maybe_kind;
@@ -54,13 +110,9 @@ static int parse_delegate_stake_instruction(const Instruction *instruction,
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->stake_pubkey));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->vote_pubkey));
-    // Skip clock sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    // Skip stake history sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    // Skip stake config account
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->authorized_pubkey));
+    // Clock, stake history and stake config
+    BAIL_IF(
+        parse_authority_after_optional_sysvars(&it, &sysvar_clock_id, 2, &info->authorized_pubkey));
 
     transaction_summary_set_transaction_type(TRANSACTION_TYPE_SOL_ACTIVATE_STAKE);
     return 0;
@@ -73,9 +125,8 @@ static int parse_stake_initialize_instruction(Parser *parser,
     InstructionAccountsIterator it;
     instruction_accounts_iterator_init(&it, header, instruction);
 
+    // The stake program reads no account after the stake account
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
-    // Skip rent sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
 
     BAIL_IF(parse_pubkey(parser, &info->stake_authority));
     BAIL_IF(parse_pubkey(parser, &info->withdraw_authority));
@@ -98,9 +149,8 @@ static int parse_stake_initialize_checked_instruction(Parser *parser,
     instruction_accounts_iterator_init(&it, header, instruction);
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
-    // Skip rent sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->stake_authority));
+    BAIL_IF(
+        parse_authority_after_optional_sysvars(&it, &sysvar_rent_id, 0, &info->stake_authority));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->withdraw_authority));
 
     // No lockup on checked instructions
@@ -118,11 +168,8 @@ static int parse_stake_withdraw_instruction(Parser *parser,
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->to));
-    // Skip clock sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    // Skip stake history sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
+    // Clock and stake history
+    BAIL_IF(parse_authority_after_optional_sysvars(&it, &sysvar_clock_id, 1, &info->authority));
 
     BAIL_IF(parse_u64(parser, &info->lamports));
 
@@ -138,11 +185,8 @@ static int parse_stake_authorize_instruction(Parser *parser,
     instruction_accounts_iterator_init(&it, header, instruction);
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
-    // Skip clock sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
-    // Custodian is optional, don't BAIL_IF()
-    instruction_accounts_iterator_next(&it, &info->custodian);
+    BAIL_IF(parse_authority_after_optional_sysvars(&it, &sysvar_clock_id, 0, &info->authority));
+    BAIL_IF(parse_optional_custodian(&it, header, &info->custodian));
 
     BAIL_IF(parse_pubkey(parser, &info->new_authority));
     BAIL_IF(parse_stake_authorize(parser, &info->authorize));
@@ -158,12 +202,9 @@ static int parse_stake_authorize_checked_instruction(Parser *parser,
     instruction_accounts_iterator_init(&it, header, instruction);
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
-    // Skip clock sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
+    BAIL_IF(parse_authority_after_optional_sysvars(&it, &sysvar_clock_id, 0, &info->authority));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->new_authority));
-    // Custodian is optional, don't BAIL_IF()
-    instruction_accounts_iterator_next(&it, &info->custodian);
+    BAIL_IF(parse_optional_custodian(&it, header, &info->custodian));
 
     BAIL_IF(parse_stake_authorize(parser, &info->authorize));
 
@@ -180,9 +221,7 @@ static int parse_stake_deactivate_instruction(Parser *parser,
     instruction_accounts_iterator_init(&it, header, instruction);
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->account));
-    // Skip clock sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
+    BAIL_IF(parse_authority_after_optional_sysvars(&it, &sysvar_clock_id, 0, &info->authority));
 
     transaction_summary_set_transaction_type(TRANSACTION_TYPE_SOL_DEACTIVATE_STAKE);
     return 0;
@@ -272,11 +311,8 @@ static int parse_stake_merge_instruction(const Instruction *instruction,
 
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->destination));
     BAIL_IF(instruction_accounts_iterator_next(&it, &info->source));
-    // Skip clock sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    // Skip stake history sysvar
-    BAIL_IF(instruction_accounts_iterator_next(&it, NULL));
-    BAIL_IF(instruction_accounts_iterator_next(&it, &info->authority));
+    // Clock and stake history
+    BAIL_IF(parse_authority_after_optional_sysvars(&it, &sysvar_clock_id, 1, &info->authority));
 
     return 0;
 }
@@ -578,9 +614,33 @@ int print_stake_initialize_info(const char *primary_title,
         summary_item_set_pubkey(item, "New withdraw auth", info->withdraw_authority);
     }
 
-    int64_t lockup_time = info->lockup.unix_timestamp;
-    uint64_t lockup_epoch = info->lockup.epoch;
-    if (lockup_time > 0 || lockup_epoch > 0) {
+    int64_t lockup_time = 0;
+    uint64_t lockup_epoch = 0;
+    bool has_custodian = false;
+    if (info->lockup.present & StakeLockupHasTimestamp) {
+        lockup_time = info->lockup.unix_timestamp;
+        PRINTF("lockup_time=%lld\n", lockup_time);
+    } else {
+        PRINTF("No lockup timestamp\n");
+    }
+    if (info->lockup.present & StakeLockupHasEpoch) {
+        lockup_epoch = info->lockup.epoch;
+        PRINTF("lockup_epoch=%llu\n", lockup_epoch);
+    } else {
+        PRINTF("No lockup epoch\n");
+    }
+    if (info->lockup.present & StakeLockupHasCustodian) {
+        has_custodian = !pubkeys_equal(info->lockup.custodian, &default_pubkey);
+        PRINTF("has_custodian=%d\n", has_custodian);
+    } else {
+        PRINTF("No lockup custodian\n");
+    }
+    bool has_lockup = lockup_time > 0 || lockup_epoch > 0;
+    if (has_lockup && !(info->lockup.present & StakeLockupHasCustodian)) {
+        PRINTF("Lockup without custodian\n");
+        return 1;
+    }
+    if (has_lockup) {
         if (lockup_time > 0) {
             item = transaction_summary_general_item();
             BAIL_IF(summary_item_set_timestamp(item, "Lockup time", lockup_time));
@@ -590,10 +650,14 @@ int print_stake_initialize_info(const char *primary_title,
             item = transaction_summary_general_item();
             summary_item_set_u64(item, "Lockup epoch", lockup_epoch);
         }
+    }
 
+    if (has_lockup || has_custodian) {
+        PRINTF("Display lockup authority\n");
         item = transaction_summary_general_item();
         summary_item_set_pubkey(item, "Lockup authority", info->lockup.custodian);
     } else if (print_config->expert_mode) {
+        PRINTF("Display no lockup\n");
         item = transaction_summary_general_item();
         summary_item_set_string(item, "Lockup", "None");
     }

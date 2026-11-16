@@ -20,13 +20,23 @@
 #include "handle_sign_message.h"
 #include "handle_sign_offchain_message.h"
 #include "handle_sign_message_preview.h"
-#include "handle_provide_instruction_descriptor.h"
 #include "handle_get_challenge.h"
 #include "handle_provide_trusted_info.h"
 #include "handle_provide_dynamic_descriptor.h"
+#include "handle_provide_gating_descriptor.h"
 #ifdef HAVE_TRANSACTION_CHECKS
 #include "handle_provide_transaction_check.h"
 #endif
+#include "clear_signing/handle_provide_instruction_info.h"
+#include "clear_signing/handle_provide_instruction_substructure.h"
+#include "clear_signing/handle_provide_enum_variant.h"
+#include "clear_signing/handle_provide_token_account_state.h"
+#include "clear_signing/handle_provide_alt_resolution.h"
+#include "clear_signing/handle_provide_trusted_name.h"
+#include "clear_signing/handle_start_generic_clear_signing_session.h"
+#include "clear_signing/handle_finalize_generic_clear_signing.h"
+#include "clear_signing/handle_prompt_ui_display.h"
+#include "clear_signing/cs_transaction.h"
 #include "apdu.h"
 #include "ui_api.h"
 #include "nbgl_use_case.h"
@@ -39,36 +49,65 @@
 #include "handle_swap_sign_transaction.h"
 #include "handle_get_printable_amount.h"
 #include "handle_check_address.h"
+#include "reply.h"
 
 apdu_command_t G_command;
+cs_session_state_t G_cs_session_state;
 
 const internalStorage_t N_storage_real;
 
 static void reset_main_globals(void) {
-    MEMCLEAR(G_command);
+    apdu_reset_command(&G_command);
     MEMCLEAR(G_io_seproxyhal_spi_buffer);
+    G_cs_session_state = CS_SESSION_IDLE;
+}
+
+void reset_unrelated_sessions(uint8_t instruction) {
+    if (instruction != InsSignMessageDelayed) {
+        abandon_delayed_signing();
+    }
+
+    // Any non-CS, non-stateless APDU resets an active CS session.
+    // The delayed signing instruction DOES reset the CS session: InsPromptUiDisplay already stored
+    // the validated fingerprint in the delayed signing storage, so the CS session is over.
+    if (G_cs_session_state != CS_SESSION_IDLE
+        // CS instructions
+        && instruction != InsStartGenericClearSigningSession &&
+        instruction != InsProvideInstructionInfo &&
+        instruction != InsProvideInstructionSubstructure && instruction != InsProvideEnumVariant &&
+        instruction != InsProvideTokenAccountState && instruction != InsProvideAltResolution &&
+        instruction != InsProvideTrustedName && instruction != InsFinalizeGenericClearSigning &&
+        instruction != InsPromptUiDisplay
+
+        // Token CAL info
+        && instruction != InsTrustedInfoGetChallenge && instruction != InsTrustedInfoProvideInfo &&
+        instruction != InsTrustedInfoProvideDynamicDescriptor
+
+        // Stateless queries: they answer from the seed or from settings and touch no
+        // signing state, so a session parked mid-stream survives them untouched.
+        && instruction != InsGetPubkey && instruction != InsDeprecatedGetPubkey &&
+        instruction != InsGetAppConfiguration && instruction != InsDeprecatedGetAppConfiguration) {
+        PRINTF("Instruction 0x%02x is unrelated to the active clear signing session\n",
+               instruction);
+        cs_session_abandon(CS_ABANDON_CANCEL);
+    }
 }
 
 static int handle_apdu(int rx) {
     if (rx < 0) {
-        return io_send_sw(ApduReplySdkExceptionIoOverflow);
+        return reply_sw(ApduReplySdkExceptionIoOverflow);
     }
 
     const int ret = apdu_handle_message(G_io_apdu_buffer, rx, &G_command);
     if (ret != 0) {
         PRINTF("Clear received invalid command\n");
-        MEMCLEAR(G_command);
-        return io_send_sw(ret);
+        apdu_reset_command(&G_command);
+        return reply_sw(ret);
     }
 
     if (G_command.state == ApduStatePayloadInProgress) {
         PRINTF("Received first chunk of split payload\n");
-        return io_send_sw(ApduReplySuccess);
-    }
-
-    if (G_command.instruction != InsSignMessageDelayed) {
-        PRINTF("Clearing preview state for non-delayed sign instruction\n");
-        clear_preview_state();
+        return reply_sw(ApduReplySuccess);
     }
 
     switch (G_command.instruction) {
@@ -84,7 +123,7 @@ static int handle_apdu(int rx) {
             G_io_apdu_buffer[offset++] = N_storage.settings.tx_check_opt_in;
             G_io_apdu_buffer[offset++] = N_storage.settings.tx_check_enable;
 #endif
-            return io_send_response_pointer(G_io_apdu_buffer, offset, ApduReplySuccess);
+            return reply_data(G_io_apdu_buffer, offset, ApduReplySuccess);
         }
 
         case InsDeprecatedGetPubkey:
@@ -98,20 +137,26 @@ static int handle_apdu(int rx) {
         case InsSignMessagePreview:
             if (G_called_from_swap) {
                 PRINTF("Preview mode not supported in swap context\n");
+                // Temp workaround of DMK sending a MessagePreview signature in swap mode
+                // TODO: remove the workaround (keeping the signing session data in memory) when
+                // DMK stops
+                // return reply_sw(ApduReplySdkNotSupported);
+                apdu_free_message(&G_command);
                 return io_send_sw(ApduReplySdkNotSupported);
             }
-            // Set preview flag and call same handler as message signing
             G_command.is_preview_mode = true;
             return handle_sign_message_parse_message();
 
         case InsSignMessageDelayed:
+            // This instruction is called after both InsSignMessagePreview and InsPromptUiDisplay
+            if (G_called_from_swap) {
+                PRINTF("Delayed signing is not supported in swap context\n");
+                return reply_sw(ApduReplySdkNotSupported);
+            }
             return handle_sign_message_delayed();
 
         case InsSignOffchainMessage:
             return handle_sign_offchain_message();
-
-        case InsTrustedInfoProvideInstructionDescriptor:
-            return handle_provide_instruction_descriptor();
 
         case InsTrustedInfoGetChallenge:
             return handle_get_challenge();
@@ -126,15 +171,60 @@ static int handle_apdu(int rx) {
         case InsProvideTransactionCheck:
             if (G_called_from_swap) {
                 PRINTF("Transaction check mode not supported in swap context\n");
-                return io_send_sw(ApduReplySdkNotSupported);
+                return reply_sw(ApduReplySdkNotSupported);
             }
             return handle_provide_transaction_check();
 #endif
 
+        case InsStartGenericClearSigningSession:
+            if (G_called_from_swap) {
+                PRINTF("Start generic clear signing session not supported in swap context\n");
+                return reply_sw(ApduReplySdkNotSupported);
+            }
+            return handle_start_generic_clear_signing_session();
+        case InsProvideInstructionInfo:
+            return handle_provide_instruction_info();
+
+        case InsProvideInstructionSubstructure:
+            return handle_provide_instruction_substructure();
+
+        case InsProvideEnumVariant:
+            return handle_provide_enum_variant();
+
+        case InsProvideTokenAccountState:
+            return handle_provide_token_account_state();
+
+        case InsProvideAltResolution:
+            return handle_provide_alt_resolution();
+
+        case InsProvideTrustedName:
+            return handle_provide_trusted_name();
+
+        case InsProvideGatingDescriptor:
+            if (G_called_from_swap) {
+                PRINTF("Gating descriptor not supported in swap context\n");
+                return reply_sw(ApduReplySdkNotSupported);
+            }
+            return handle_provide_gating_descriptor();
+
+        case InsPromptUiDisplay:
+            if (G_called_from_swap) {
+                PRINTF("Prompt UI display not supported in swap context\n");
+                return reply_sw(ApduReplySdkNotSupported);
+            }
+            return handle_prompt_ui_display();
+
+        case InsFinalizeGenericClearSigning:
+            if (G_called_from_swap) {
+                PRINTF("Finalize generic clear signing not supported in swap context\n");
+                return reply_sw(ApduReplySdkNotSupported);
+            }
+            return handle_finalize_generic_clear_signing();
+
         default:
             // Should have been caught by apdu_handle_message
             PRINTF("Received unknown instruction %d\n", G_command.instruction);
-            return io_send_sw(ApduReplyUnimplementedInstruction);
+            return reply_sw(ApduReplyUnimplementedInstruction);
     }
 }
 
@@ -148,6 +238,8 @@ void nv_app_state_init() {
         storage.settings.tx_check_enable = 0;
         storage.settings.tx_check_opt_in = 0;
 #endif
+        storage.settings.full_instruction_display = FullInstructionDisplayDisabled;
+        storage.gating_counter = 0;
         storage.initialized = 0x01;
         nvm_write((void *) &N_storage, (void *) &storage, sizeof(internalStorage_t));
     }
@@ -192,7 +284,7 @@ void app_main(void) {
         }
 
         if (input_len == 0) {
-            io_send_sw(ApduReplyNoApduReceived);
+            reply_sw(ApduReplyNoApduReceived);
             continue;
         }
 

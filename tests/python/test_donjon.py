@@ -1,261 +1,84 @@
-# import pytest
-# from solders.pubkey import Pubkey
-# from solders.hash import Hash
-# from solders.message import Message as MessageSolders
-# from solders.transaction import Transaction
-# from ragger.utils import RAPDU
-# from ragger.error import ExceptionRAPDU
+"""Ledger Donjon security suite for Solana clear signing.
 
-# from .apps.solana import SolanaClient, ErrorType
-# from .apps.solana_cmd_builder import verify_signature
-# from .apps import solana_utils as SOL
-# from spl.token.instructions import TransferCheckedParams, transfer_checked, get_associated_token_address, burn_checked, BurnCheckedParams
-# from spl.token.constants import TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID
+App-local, Speculos-only device-integrity checks (no independent oracle needed - the
+property is about the app binary itself). The display-vs-independent-decode differential
+lives in the registry oracle (clear-signing-solana-registry/tests/clear-signing-attacks-checker).
 
+Tests here:
+  test_no_trusted_name_unknown_owner - a transfer to an ATA with no trusted name warns that
+                                       the owner of the token account is unknown.
+  test_paging_material_fields_survive - T8-28: expert mode renders full addresses, so the
+                                       review spans several pages; golden snapshots pin every
+                                       page, so any truncation fails the test.
 
-# CHAIN_ID = 101
+Other Speculos-only checks are covered elsewhere: T1-1 reviewed==signed and T4-18 signature
+binding by test_delayed_signing.py.
 
+BUILD REQUIREMENT: the trusted-name tests inject TEST-key-signed descriptors, so build with
+`TRUSTED_NAME_TEST_KEY=1` (as CI does). A default build rejects them at provisioning with
+`ApduReplySolanaInvalidTrustedInfo (0x6c00)` - an environment error, not a real failure.
+"""
+from solders.pubkey import Pubkey
+from spl.token.constants import TOKEN_PROGRAM_ID
+from spl.token.instructions import transfer_checked, get_associated_token_address
+try:
+    from spl.token.models import TransferCheckedParams
+except ImportError:  # older spl layout keeps the Params in .instructions
+    from spl.token.instructions import TransferCheckedParams
 
-# class TestSPLDonjon:
-#     def test_send_spl_trusted_name(self, backend, scenario_navigator):
-#         # Get the sender public key
-#         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
-
-#         # Get the associated token addresses for the sender
-#         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
-# # TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
-#         destination = str(get_associated_token_address(
-#             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-#             Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
-#         ))
-
-#         # Create the transaction
-#         transfer_instruction = transfer_checked(
-#             TransferCheckedParams(
-#                 program_id=TOKEN_PROGRAM_ID,
-#                 source=sender_ata,
-#                 mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-#                 dest=Pubkey.from_string(destination),
-#                 owner=sender_public_key,
-#                 amount=1,
-#                 decimals=6  # Number of decimals for JUP token
-#             )
-#         )
-
-#         blockhash = Hash.default()
-#         message = MessageSolders.new_with_blockhash([transfer_instruction], sender_public_key, blockhash)
-#         tx = Transaction.new_unsigned(message)
-
-#         # Dump the message embedded in the transaction
-#         message = tx.message_data()
-
-#         sol = SolanaClient(backend)
-
-#         challenge = sol.get_challenge()
+from application_client import solana_utils as SOL
+from application_client.solana_cmd_builder import verify_signature
 
 
-#         sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
-#                                  destination.encode('utf-8'),
-#                                  SOL.FOREIGN_ADDRESS_STR.encode('utf-8'),
-#                                  CHAIN_ID,
-#                                  challenge=challenge)
-
-#         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-#             scenario_navigator.review_approve(path=root_pytest_dir)
-
-#         signature: bytes = sol.get_async_response().data
-#         verify_signature(SOL.OWNED_PUBLIC_KEY, message, signature)
-
-#     def test_send_spl_trusted_name_transfer_with_hidden_burn(self, backend, scenario_navigator):
-#         # Get the sender public key
-#         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
-
-#         # Get the associated token addresses for the sender
-#         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
-# # TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
-#         destination = str(get_associated_token_address(
-#             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-#             Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
-#         ))
-
-#         # Create the transaction
-#         transfer_instruction = transfer_checked(
-#             TransferCheckedParams(
-#                 program_id=TOKEN_PROGRAM_ID,
-#                 source=sender_ata,
-#                 mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-#                 dest=Pubkey.from_string(destination),
-#                 owner=sender_public_key,
-#                 amount=1,
-#                 decimals=6  # Number of decimals for JUP token
-#             )
-#         )
-#         burn_ins = burn_checked(
-#             BurnCheckedParams(
-#                 program_id=TOKEN_PROGRAM_ID,
-#                 mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-#                 account=sender_ata,
-#                 owner=sender_public_key,
-#                 amount=10000,
-#                 decimals=6,
-#             )
-#         )
-
-#         blockhash = Hash.default()
-#         message = MessageSolders.new_with_blockhash([transfer_instruction, burn_ins], sender_public_key, blockhash)
-#         tx = Transaction.new_unsigned(message)
-
-#         # Dump the message embedded in the transaction
-#         message = tx.message_data()
-
-#         sol = SolanaClient(backend)
-
-#         challenge = sol.get_challenge()
+def _accounts():
+    sender = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+    mint = Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
+    sender_ata = get_associated_token_address(sender, mint)
+    dest_ata = str(get_associated_token_address(
+        Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR), mint))
+    return sender, mint, sender_ata, dest_ata
 
 
-#         sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
-#                                  destination.encode('utf-8'),
-#                                  SOL.FOREIGN_ADDRESS_STR.encode('utf-8'),
-#                                  CHAIN_ID,
-#                                  challenge=challenge)
-
-#         with pytest.raises(ExceptionRAPDU) as e:
-#             with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-#                 pass
-#         assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
-
-#     def test_send_spl_trusted_name_token_2022(self, backend, scenario_navigator):
-#         # Get the sender public key
-#         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
-
-#         # Get the associated token addresses for the sender
-#         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
-# # TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
-#         destination = str(get_associated_token_address(
-#             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-#             Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
-#         ))
-
-#         # Create the transaction
-#         transfer_instruction = transfer_checked(
-#             TransferCheckedParams(
-#                 program_id=TOKEN_2022_PROGRAM_ID,
-#                 source=sender_ata,
-#                 mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-#                 dest=Pubkey.from_string(destination),
-#                 owner=sender_public_key,
-#                 amount=1,
-#                 decimals=6  # Number of decimals for JUP token
-#             )
-#         )
-
-#         blockhash = Hash.default()
-#         message = MessageSolders.new_with_blockhash([transfer_instruction], sender_public_key, blockhash)
-#         tx = Transaction.new_unsigned(message)
-
-#         # Dump the message embedded in the transaction
-#         message = tx.message_data()
-
-#         sol = SolanaClient(backend)
-
-#         challenge = sol.get_challenge()
+def _transfer_checked(sender, mint, sender_ata, dest_ata, amount=1, decimals=6):
+    return transfer_checked(TransferCheckedParams(
+        program_id=TOKEN_PROGRAM_ID, source=sender_ata, mint=mint,
+        dest=Pubkey.from_string(dest_ata), owner=sender,
+        amount=amount, decimals=decimals))
 
 
-#         sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
-#                                  destination.encode('utf-8'),
-#                                  SOL.FOREIGN_ADDRESS_STR.encode('utf-8'),
-#                                  CHAIN_ID,
-#                                  challenge=challenge)
+class TestSPLDonjon:
 
-#         with pytest.raises(ExceptionRAPDU) as e:
-#             with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-#                 pass
-#         assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
+    def test_no_trusted_name_unknown_owner(self, sol, navigation_helper):
+        """Name binding. An SPL transfer to an ATA with NO trusted name at all. The app
+        warns that the owner of the token account is unknown, and shows it as such."""
+        sender, mint, sender_ata, dest_ata = _accounts()
+        message = sol.craft_tx([_transfer_checked(sender, mint, sender_ata, dest_ata)],
+                               sender)
 
-#     def test_send_spl_trusted_name_wrong_ata(self, backend, scenario_navigator):
-#         # Get the sender public key
-#         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+            navigation_helper.navigate_with_warning_and_accept()
+        signature = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message, signature)
 
-#         # Get the associated token addresses for the sender
-#         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
-# # TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
-#         destination = str(get_associated_token_address(
-#             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-#             Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
-#         ))
+    def test_paging_material_fields_survive(self, sol, scenario_navigator, navigator,
+                                            test_name, navigation_helper, root_pytest_dir):
+        """T8-28 paging. In expert mode the app renders the FULL raw account addresses
+        (sender, recipient ATA, mint) as long base58 fields, so a single trusted-name SPL
+        transfer review spans several pages. scenario_navigator walks every page and the
+        golden snapshots pin each one, so a truncation - a field wrapped onto Sign, a
+        page-count overflow (IR-F08/F09/F50) - changes the snapshots and fails.
+        verify_signature over the exact signed bytes re-asserts the display/signature
+        binding for the paged transaction."""
+        navigation_helper.enable_expert_mode()
 
-#         # Create the transaction
-#         transfer_instruction = transfer_checked(
-#             TransferCheckedParams(
-#                 program_id=TOKEN_PROGRAM_ID,
-#                 source=sender_ata,
-#                 mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-#                 dest=Pubkey.from_string(destination),
-#                 owner=sender_public_key,
-#                 amount=1,
-#                 decimals=6  # Number of decimals for JUP token
-#             )
-#         )
+        sender, mint, sender_ata, dest_ata = _accounts()
+        message = sol.craft_tx(
+            [_transfer_checked(sender, mint, sender_ata, dest_ata, amount=123_456)], sender)
+        sol.enroll_ata(SOL.JUP_MINT_ADDRESS, dest_ata.encode('utf-8'),
+                       SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
 
-#         blockhash = Hash.default()
-#         message = MessageSolders.new_with_blockhash([transfer_instruction], sender_public_key, blockhash)
-#         tx = Transaction.new_unsigned(message)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+            scenario_navigator.review_approve(path=root_pytest_dir)
 
-#         # Dump the message embedded in the transaction
-#         message = tx.message_data()
-
-#         sol = SolanaClient(backend)
-
-#         challenge = sol.get_challenge()
-
-
-#         sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
-#                                  destination.encode('utf-8'),
-#                                  SOL.FOREIGN_ADDRESS_STR.replace('A', 'B').encode('utf-8'), # simulation of a compromised backend
-#                                  CHAIN_ID,
-#                                  challenge=challenge)
-
-#         with pytest.raises(ExceptionRAPDU) as e:
-#             with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-#                 pass
-#         assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
-
-
-#     def test_send_spl_no_trusted_name(self, backend, scenario_navigator):
-#         # Get the sender public key
-#         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
-
-#         # Get the associated token addresses for the sender
-#         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
-# # TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
-#         destination = str(get_associated_token_address(
-#             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-#             Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
-#         ))
-
-#         # Create the transaction
-#         transfer_instruction = transfer_checked(
-#             TransferCheckedParams(
-#                 program_id=TOKEN_PROGRAM_ID,
-#                 source=sender_ata,
-#                 mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-#                 dest=Pubkey.from_string(destination),
-#                 owner=sender_public_key,
-#                 amount=1,
-#                 decimals=6  # Number of decimals for JUP token
-#             )
-#         )
-
-#         blockhash = Hash.default()
-#         message = MessageSolders.new_with_blockhash([transfer_instruction], sender_public_key, blockhash)
-#         tx = Transaction.new_unsigned(message)
-
-#         # Dump the message embedded in the transaction
-#         message = tx.message_data()
-
-#         sol = SolanaClient(backend)
-
-#         with pytest.raises(ExceptionRAPDU) as e:
-#             with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-#                 pass
-#         assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
+        signature = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message, signature)

@@ -110,7 +110,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -202,7 +202,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -213,14 +213,13 @@ class TestOffchainMessageSigningV0:
 
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
-        # Decode to a UTF-8 string, ignoring invalid characters
         VALID_LONG_MESSAGE = SOL.LONG_VALID_UTF8.encode("utf-8")
 
         offchain_message: V0OffchainMessage = V0OffchainMessage(VALID_LONG_MESSAGE, from_public_key)
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -229,7 +228,6 @@ class TestOffchainMessageSigningV0:
     def test_sign_offchain_message_v0_utf8_too_long(self, sol, scenario_navigator, root_pytest_dir):
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
-        # Generate 2048 random bytes
         random_bytes = bytes(random.randint(0, 255) for _ in range(32*1024))
 
         # Decode to a UTF-8 string, ignoring invalid characters
@@ -255,7 +253,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -285,7 +283,7 @@ class TestOffchainMessageSigningV0:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -310,7 +308,6 @@ class TestOffchainMessageSigningV1:
     """Tests for V1 offchain message signing (SRFC #3 simplified format)."""
 
     def test_sign_offchain_message_v1_ascii_ok(self, sol, scenario_navigator, root_pytest_dir):
-        """Test signing a simple ASCII message with V1 format."""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
         offchain_message = V1OffchainMessage(b"Test message", from_public_key)
@@ -332,7 +329,7 @@ class TestOffchainMessageSigningV1:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -352,7 +349,6 @@ class TestOffchainMessageSigningV1:
         assert e.value.status == ErrorType.USER_CANCEL
 
     def test_sign_offchain_message_v1_refused(self, sol, scenario_navigator, root_pytest_dir):
-        """Test rejecting a V1 message."""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
         offchain_message = V1OffchainMessage(b"Test message", from_public_key)
@@ -381,7 +377,6 @@ class TestOffchainMessageSigningV1:
         verify_signature(from_public_key, message, signature)
 
     def test_sign_offchain_message_v1_ascii_expert_refused(self, sol, scenario_navigator, navigator, test_name, navigation_helper, root_pytest_dir):
-        """Test rejecting ASCII V1 message in expert mode."""
         navigation_helper.enable_expert_mode()
 
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
@@ -406,7 +401,7 @@ class TestOffchainMessageSigningV1:
         message: bytes = offchain_message.serialize()
 
         with sol.send_async_sign_offchain_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
-            navigation_helper.navigate_with_blind_signing_and_accept()
+            navigation_helper.navigate_with_blind_signing_and_accept(is_offchain_message=True)
 
         signature: bytes = sol.get_async_response().data
         verify_signature(from_public_key, message, signature)
@@ -427,11 +422,7 @@ class TestOffchainMessageSigningV1:
         assert e.value.status == ErrorType.USER_CANCEL
 
     def test_sign_offchain_message_v1_duplicate_signers_rejected(self, sol):
-        """V1 messages with duplicate signers must be rejected.
-
-        Strict ascending lexicographic ordering on pubkeys implies uniqueness.
-        Sending the same pubkey twice violates this invariant.
-        """
+        """Duplicate signers break the strict ascending order of V1 signers and are refused."""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
         offchain_message = V1OffchainMessage(b"Test message", [from_public_key, from_public_key])
@@ -462,14 +453,11 @@ class TestOffchainMessageSigningV1:
         """V1 messages with three signers where ordering breaks in the middle must be rejected."""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
-        # Build three signers: low < high but device_pubkey placed after high
-        # to ensure device key is present, then create disorder
         low_pubkey = b'\x00' * 32
         high_pubkey = b'\xff' * 32
 
-        # Order: low, high, device_pubkey => high > device_pubkey for most real keys => misordered
-        # But to be safe, just force disorder: low, device_pubkey, low_pubkey_bis
-        # Simplest: put device key in the middle and have last < middle
+        # Order: low_after, device key, low_pubkey. To be safe, force disorder with a last signer
+        # lower than the device key, because high > device_pubkey only holds for most real keys.
         low_after = b'\x00' * 31 + b'\x01'  # very low, certainly < from_public_key
 
         offchain_message = V1OffchainMessage(b"Test message", [low_after, from_public_key, low_pubkey])

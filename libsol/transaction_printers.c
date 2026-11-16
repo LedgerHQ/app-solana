@@ -855,9 +855,7 @@ static int print_spl_associated_token_account_create_with_transfer(const PrintCo
 
     BAIL_IF(print_spl_token_transfer_info(t_info, print_config, spl_token.is_token2022_kind, true));
 
-    // The created account is deliberately not bound to the transfer destination: a message may
-    // create the source account and send from it. Name it instead, so the rent it costs is not
-    // spent on an account the user never sees.
+    // A message can create the source account, so the created account is always shown
     SummaryItem *item = transaction_summary_general_item();
     summary_item_set_pubkey(item, "Create token acct", c_info->address);
 
@@ -888,6 +886,7 @@ int print_spl_token_extension_warning() {
 }
 
 InstructionInfo *const *preprocess_compute_budget_instructions(
+    const MessageHeader *header,
     InstructionInfo *const *infos,
     size_t *infos_length,
     ComputeBudgetFeeInfo *compute_budget_fee_info) {
@@ -900,15 +899,14 @@ InstructionInfo *const *preprocess_compute_budget_instructions(
         // single transaction, so we are not able to handle it in a static switch case.
         compute_budget_fee_info->change_unit_limit = NULL;
         compute_budget_fee_info->change_unit_price = NULL;
-        compute_budget_fee_info->instructions_count = infos_length_initial;
-        compute_budget_fee_info->signatures_count = 0;
+        // The estimated compute limit counts every instruction, also the ones that are not shown
+        compute_budget_fee_info->instructions_count = header->instructions_length;
+        PRINTF("instructions_count=%u\n", compute_budget_fee_info->instructions_count);
         for (size_t info_idx = 0; info_idx < infos_length_initial; ++info_idx) {
             InstructionInfo *instruction_info = infos[0];
             if (instruction_info->kind == ProgramIdComputeBudget) {
-                compute_budget_fee_info->signatures_count = instruction_info->compute_budget
-                                                                .signatures_count;
                 // Unit limit and unit price needs to be aggregated
-                // before displaying as this is needed for calculating max fee properly
+                // before displaying as this is needed for calculating max priority fee properly
                 if (instruction_info->compute_budget.kind == ComputeBudgetChangeUnitLimit) {
                     compute_budget_fee_info->change_unit_limit = &instruction_info->compute_budget
                                                                       .change_unit_limit;
@@ -929,22 +927,27 @@ static int print_transaction_nonce_processed(const PrintConfig *print_config,
                                              InstructionInfo *const *infos,
                                              size_t infos_length) {
     int print_ret = -1;
-    uint64_t transaction_max_fee = 0;
+    uint64_t priority_fee = 0;
 
     // Extract compute budget from infos but don't print yet
     ComputeBudgetFeeInfo compute_budget_fee_info;
-    infos = preprocess_compute_budget_instructions(infos, &infos_length, &compute_budget_fee_info);
-    if (compute_budget_fee_info.change_unit_limit || compute_budget_fee_info.change_unit_price) {
-        PRINTF("Compute budget set, calculating max fees\n");
-        if (calculate_max_fee(&compute_budget_fee_info, &transaction_max_fee) != 0) {
-            PRINTF("Fee calculation overflow, rejecting transaction\n");
-            return -1;
-        }
+    infos = preprocess_compute_budget_instructions(&print_config->header,
+                                                   infos,
+                                                   &infos_length,
+                                                   &compute_budget_fee_info);
+    bool fee_is_set = false;
+    if (priority_fee_compute(&print_config->header,
+                             &compute_budget_fee_info,
+                             &fee_is_set,
+                             &priority_fee) != 0) {
+        PRINTF("Priority fee calculation overflow, rejecting transaction\n");
+        return -1;
     }
+    PRINTF("fee_is_set=%d priority_fee=%llu\n", fee_is_set, priority_fee);
 
-    PRINTF("infos_length = %d\n", infos_length);
-    for (uint8_t i = 0; i < infos_length; ++i) {
-        PRINTF("infos[%d]->kind = %d\n", i, infos[i]->kind);
+    PRINTF("infos_length = %d\n", (int) infos_length);
+    for (size_t i = 0; i < infos_length; ++i) {
+        PRINTF("infos[%d]->kind = %d\n", (int) i, infos[i]->kind);
     }
     switch (infos_length) {
         case 1:
@@ -1087,9 +1090,9 @@ static int print_transaction_nonce_processed(const PrintConfig *print_config,
         return print_ret;
     }
 
-    if (transaction_max_fee != 0) {
-        PRINTF("Printing max fees\n");
-        print_compute_budget_max_fee(transaction_max_fee, print_config);
+    if (fee_is_set) {
+        PRINTF("Printing priority fee\n");
+        print_priority_fee(priority_fee, print_config);
     }
 
     return 0;

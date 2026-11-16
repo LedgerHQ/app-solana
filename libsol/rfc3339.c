@@ -103,7 +103,7 @@ int rfc3339_format(char *dst, size_t len, int64_t seconds) {
     /*
      *           1
      * 0123456789012345678
-     * YYYY-MM-DDThh:mm:ss
+     * YYYY-MM-DD hh:mm:ss
      */
     p = (unsigned char *) dst;
     v = sec % 86400;

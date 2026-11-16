@@ -7,8 +7,8 @@ from solders.transaction import Transaction
 from solders.hash import Hash
 from solders.message import Message
 from spl.token.constants import TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID
-from spl.token.instructions import transfer_checked, get_associated_token_address, create_associated_token_account
-from spl.token.models import TransferCheckedParams
+from spl.token.instructions import transfer_checked, get_associated_token_address, create_associated_token_account, freeze_account, thaw_account
+from spl.token.models import TransferCheckedParams, FreezeAccountParams, ThawAccountParams
 from solders.instruction import Instruction, AccountMeta
 from solders.system_program import create_account, CreateAccountParams
 from solders.sysvar import RENT
@@ -30,13 +30,13 @@ ACCOUNT_STATE_FROZEN = 2
 
 SYSTEM_TRANSFER = 2
 
+ATA_CREATE_OWNER_ACCOUNT_INDEX = 2
+
 class TestSPL:
 
     def test_solana_create_account(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
 
         create_instruction = create_associated_token_account(
@@ -53,11 +53,9 @@ class TestSPL:
 
 class TestTrustedName:
 
-    def test_solana_trusted_name(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
+    def test_solana_trusted_name(self, sol, navigation_helper):
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -80,28 +78,69 @@ class TestTrustedName:
         sol.enroll_ata(SOL.JUP_MINT_ADDRESS, destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
-            scenario_navigator.review_approve(path=root_pytest_dir)
+            navigation_helper.open_token_destination_alias_and_approve()
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
 
-    def test_solana_trusted_name_create(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
+    @pytest.mark.parametrize("minor_offset, expired", [(-1, True), (0, False)])
+    def test_solana_trusted_name_not_valid_after(self, sol, scenario_navigator, root_pytest_dir, minor_offset, expired):
+        """A trusted info is refused once the application version is higher than NOT_VALID_AFTER."""
+        major, minor, patch = sol.get_app_configuration()[2:5]
+        not_valid_after = (major, minor + minor_offset, patch)
+        sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
+        destination_ata = str(get_associated_token_address(
+            Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
+            Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
+        ))
+        challenge = sol.get_challenge()
+
+        if expired:
+            with pytest.raises(ExceptionRAPDU) as e:
+                sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
+                                         destination_ata.encode('utf-8'),
+                                         SOL.FOREIGN_ADDRESS_STR.encode('utf-8'),
+                                         101,
+                                         challenge=challenge,
+                                         not_valid_after=not_valid_after)
+            assert e.value.status == ErrorType.INVALID_TRUSTED_INFO
+        else:
+            sol.provide_trusted_name(SOL.JUP_MINT_ADDRESS,
+                                     destination_ata.encode('utf-8'),
+                                     SOL.FOREIGN_ADDRESS_STR.encode('utf-8'),
+                                     101,
+                                     challenge=challenge,
+                                     not_valid_after=not_valid_after)
+
+            transfer_instruction = transfer_checked(
+                TransferCheckedParams(
+                    program_id=TOKEN_PROGRAM_ID,
+                    source=sender_ata,
+                    mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
+                    dest=Pubkey.from_string(destination_ata),
+                    owner=sender_public_key,
+                    amount=1,
+                    decimals=6
+                )
+            )
+            message_data = sol.craft_tx([transfer_instruction], sender_public_key)
+            with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+                scenario_navigator.review_approve(path=root_pytest_dir)
+            signature: bytes = sol.get_async_response().data
+            verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+
+    def test_solana_trusted_name_undisplayable_decimals(self, sol):
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
-
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
             Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
         ))
 
-        create_instruction = create_associated_token_account(
-            payer=sender_ata,
-            owner=Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
-            mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
-        )
+        # A decimal count this large makes an amount too long for the display buffer
         transfer_instruction = transfer_checked(
             TransferCheckedParams(
                 program_id=TOKEN_PROGRAM_ID,
@@ -110,23 +149,83 @@ class TestTrustedName:
                 dest=Pubkey.from_string(destination_ata),
                 owner=sender_public_key,
                 amount=1,
-                decimals=6
+                decimals=200
             )
         )
 
-        message_data = sol.craft_tx([create_instruction, transfer_instruction], sender_public_key)
+        message_data = sol.craft_tx([transfer_instruction], sender_public_key)
         sol.enroll_ata(SOL.JUP_MINT_ADDRESS, destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
+
+        # The application refuses the transaction instead of exiting during the review
+        with pytest.raises(ExceptionRAPDU) as e:
+            with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+                pass
+        assert e.value.status == ErrorType.SOLANA_SUMMARY_FINALIZE_FAILED
+
+
+    # Creates the foreign ATA with `declared_owner` as owner and sends JUP from the sender ATA to it,
+    # returns the message and the foreign ATA
+    def _create_ata_and_transfer_message(self, sol, declared_owner):
+        sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+        mint = Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR)
+
+        sender_ata = get_associated_token_address(sender_public_key, mint)
+        destination_ata = get_associated_token_address(Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR), mint)
+
+        valid_create_instruction = create_associated_token_account(
+            payer=sender_ata,
+            owner=Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
+            mint=mint,
+        )
+        create_accounts = list(valid_create_instruction.accounts)
+        create_accounts[ATA_CREATE_OWNER_ACCOUNT_INDEX] = AccountMeta(pubkey=declared_owner, is_signer=False, is_writable=False)
+        create_instruction = Instruction(
+            program_id=valid_create_instruction.program_id,
+            data=valid_create_instruction.data,
+            accounts=create_accounts,
+        )
+        transfer_instruction = transfer_checked(
+            TransferCheckedParams(
+                program_id=TOKEN_PROGRAM_ID,
+                source=sender_ata,
+                mint=mint,
+                dest=destination_ata,
+                owner=sender_public_key,
+                amount=1,
+                decimals=6
+            )
+        )
+        message_data = sol.craft_tx([create_instruction, transfer_instruction], sender_public_key)
+        return message_data, destination_ata
+
+    def test_solana_trusted_name_create(self, sol, scenario_navigator, root_pytest_dir):
+        message_data, destination_ata = self._create_ata_and_transfer_message(sol, Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR))
+        sol.enroll_ata(SOL.JUP_MINT_ADDRESS, str(destination_ata).encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
             scenario_navigator.review_approve(path=root_pytest_dir)
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
+    def test_solana_create_ata_without_trusted_name(self, sol, scenario_navigator, root_pytest_dir):
+        message_data, _ = self._create_ata_and_transfer_message(sol, Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR))
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            scenario_navigator.review_approve(path=root_pytest_dir)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
-    def test_solana_trusted_name_ata_input(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
+    def test_solana_create_ata_owner_mismatch_without_trusted_name(self, sol):
+        # The declared owner does not derive the destination, so the message can only be blind
+        # signed, which is disabled by default
+        message_data, _ = self._create_ata_and_transfer_message(sol, Pubkey.from_string(SOL.OWNED_ADDRESS_STR))
+        with pytest.raises(ExceptionRAPDU) as e:
+            with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+                pass
+        assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
+
+
+    def test_solana_trusted_name_ata_input(self, sol, navigation_helper):
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -149,7 +248,7 @@ class TestTrustedName:
         sol.enroll_ata(SOL.JUP_MINT_ADDRESS, destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data, user_input_is_ata_or_token_account=True):
-            scenario_navigator.review_approve(path=root_pytest_dir)
+            navigation_helper.open_token_destination_alias_and_approve()
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
@@ -276,6 +375,29 @@ class TestToken2022:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
 
+    def test_token_2022_transfer_checked_hook_unknown_owner_and_accept(self, sol, navigation_helper):
+        accounts = [
+            AccountMeta(pubkey=self.sender_ata, is_signer=False, is_writable=True),
+            AccountMeta(pubkey=self.mint_pubkey, is_signer=False, is_writable=False),
+            AccountMeta(pubkey=self.destination_ata, is_signer=False, is_writable=True),
+            AccountMeta(pubkey=self.sender_public_key, is_signer=True, is_writable=False),
+            AccountMeta(pubkey=self.hook_account, is_signer=False, is_writable=True),
+        ]
+        transfer_instruction = Instruction(
+            program_id=TOKEN_2022_PROGRAM_ID,
+            accounts=accounts,
+            data=struct.pack("<BQB", TRANSFER_CHECKED, 108, 6)
+        )
+
+        message_data = sol.craft_tx([transfer_instruction], self.sender_public_key)
+        # No trusted name and no fee data: the unknown owner, transfer hook and transfer fee
+        # warnings show in this order
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            navigation_helper.navigate_with_warning_and_accept(nb_warnings=3)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+
     def test_token_2022_transfer_checked_hook_and_accept_no_fees(self, sol, scenario_navigator, navigation_helper, root_pytest_dir):
         accounts = [
             AccountMeta(pubkey=self.sender_ata, is_signer=False, is_writable=True),
@@ -292,8 +414,9 @@ class TestToken2022:
 
         message_data = sol.craft_tx([transfer_instruction], self.sender_public_key)
         sol.enroll_ata(SOL.JUP_MINT_ADDRESS, self.str_destination_ata.encode('utf-8'), SOL.FOREIGN_ADDRESS_STR.encode('utf-8'))
+        # The transfer hook warning shows, then the transfer fee warning
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
-            navigation_helper.navigate_with_warning_and_accept()
+            navigation_helper.navigate_with_warning_and_accept(nb_warnings=2)
         signature: bytes = sol.get_async_response().data
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
@@ -419,9 +542,7 @@ class TestToken2022:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_token_2022_default_account_state_alone_warns_on_blind_signing(self, sol, navigation_helper):
-        """The extension instruction is not displayed, so a message holding nothing else has
-        nothing left to clear sign and falls back to blind signing. The extension warning
-        applies to that screen too."""
+        """The extension instruction is not displayed, so a message with only this instruction is blind signed with the extension warning."""
         update_default_state_instruction = Instruction(
             program_id=TOKEN_2022_PROGRAM_ID,
             accounts=[
@@ -440,10 +561,8 @@ class TestToken2022:
 
 class TestTokenDynamic:
     def test_dynamic_token_simple(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.GORK_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -472,10 +591,8 @@ class TestTokenDynamic:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_dynamic_token_address_mismatch_address(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.GORK_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -504,10 +621,8 @@ class TestTokenDynamic:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_dynamic_token_address_mismatch_token_kind(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.GORK_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -536,10 +651,8 @@ class TestTokenDynamic:
         verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
 
     def test_dynamic_token_address_priority(self, sol, scenario_navigator, root_pytest_dir):
-        # Get the sender public key
         sender_public_key = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
 
-        # Get the associated token addresses for the sender
         sender_ata = get_associated_token_address(sender_public_key, Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
         destination_ata = str(get_associated_token_address(
             Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
@@ -705,3 +818,46 @@ class TestMultisig:
 
     def test_solana_initialize_multisig_no_signer(self, sol):
         self._check_multisig_not_clear_signed(sol, [], 1)
+
+
+class TestFreezeThaw:
+
+    def _frozen_token_account(self):
+        return get_associated_token_address(Pubkey.from_string(SOL.FOREIGN_ADDRESS_STR),
+                                            Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR))
+
+    def test_solana_freeze_account(self, sol, scenario_navigator, root_pytest_dir):
+        freeze_authority = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+
+        instruction = freeze_account(
+            FreezeAccountParams(
+                program_id=TOKEN_PROGRAM_ID,
+                account=self._frozen_token_account(),
+                mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
+                authority=freeze_authority,
+            )
+        )
+
+        message_data = sol.craft_tx([instruction], freeze_authority)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            scenario_navigator.review_approve(path=root_pytest_dir)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)
+
+    def test_solana_thaw_account(self, sol, scenario_navigator, root_pytest_dir):
+        freeze_authority = Pubkey.from_string(SOL.OWNED_ADDRESS_STR)
+
+        instruction = thaw_account(
+            ThawAccountParams(
+                program_id=TOKEN_PROGRAM_ID,
+                account=self._frozen_token_account(),
+                mint=Pubkey.from_string(SOL.JUP_MINT_ADDRESS_STR),
+                authority=freeze_authority,
+            )
+        )
+
+        message_data = sol.craft_tx([instruction], freeze_authority)
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
+            scenario_navigator.review_approve(path=root_pytest_dir)
+        signature: bytes = sol.get_async_response().data
+        verify_signature(SOL.OWNED_PUBLIC_KEY, message_data, signature)

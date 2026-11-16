@@ -11,13 +11,14 @@
 #include "transaction_printers.h"
 #include "util.h"
 #include "compute_budget_instruction.h"
+#include "trusted_info.h"
+#include "ed25519_helpers.h"
 #include <string.h>
 
-#include "handle_provide_instruction_descriptor.h"
-
-#define MAX_INSTRUCTIONS 6
+#include "app_mem_utils.h"
 
 static void debug_print_header(const MessageHeader *header) {
+    PRINTF("version = %d\n", header->version);
     PRINTF("instructions_length = %u\n", header->instructions_length);
     PRINTF("num_required_signatures = %d\n", header->pubkeys_header.num_required_signatures);
     PRINTF("num_readonly_signed_accounts = %d\n",
@@ -32,36 +33,24 @@ static void debug_print_header(const MessageHeader *header) {
     }
 }
 
-static int parse_validate_and_debug_instruction_accounts(Parser *parser,
+static int parse_validate_and_debug_instruction_accounts(InstructionIterator *iterator,
                                                          Instruction *instruction,
-                                                         const MessageHeader *header,
-                                                         bool allow_alt) {
-    if (parse_instruction(parser, instruction) != 0) {
-        PRINTF("Error in parse_instruction\n");
+                                                         const MessageHeader *header) {
+    if (instruction_iterator_next(iterator, instruction) != 0) {
+        PRINTF("Error in instruction_iterator_next\n");
         return -1;
     }
-    if (allow_alt) {
-        if (instruction_validate_allow_ALT(instruction, header) != 0) {
-            PRINTF("Error in instruction_validate_allow_ALT\n");
-            return -1;
-        }
-    } else {
-        if (instruction_validate(instruction, header) != 0) {
-            PRINTF("Error in instruction_validate\n");
-            return -1;
-        }
+    if (instruction_validate(instruction, header) != 0) {
+        PRINTF("Error in instruction_validate\n");
+        return -1;
     }
+    // accounts_length is a compact-u16 and can exceed 255, a uint8_t index would wrap
     for (size_t i = 0; i < instruction->accounts_length; ++i) {
-        if (instruction->accounts[i] >= header->pubkeys_header.pubkeys_length) {
-            // ALT-loaded account: not present in the wire format, cannot be resolved on device
-            PRINTF("accounts[%u] = pubkeys[%d] = <ALT loaded>\n", i, instruction->accounts[i]);
-        } else {
-            PRINTF("accounts[%u] = pubkeys[%d] = %.*H\n",
-                   i,
-                   instruction->accounts[i],
-                   PUBKEY_SIZE,
-                   header->pubkeys[instruction->accounts[i]].data);
-        }
+        PRINTF("accounts[%u] = pubkeys[%d] = %.*H\n",
+               i,
+               instruction->accounts[i],
+               PUBKEY_SIZE,
+               header->pubkeys[instruction->accounts[i]].data);
     }
     return 0;
 }
@@ -82,31 +71,109 @@ int message_print_extension_warning() {
     return ret;
 }
 
-int process_message_body(const uint8_t *message_body,
-                         int message_body_length,
-                         const PrintConfig *print_config) {
+static const SplAssociatedTokenAccountCreateInfo *find_destination_ata_creation(
+    const SplTokenTransferInfo *transfer,
+    const InstructionInfo *instruction_info,
+    size_t instruction_count) {
+    const SplAssociatedTokenAccountCreateInfo *creation = NULL;
+    for (size_t i = 0; creation == NULL && i < instruction_count; i++) {
+        if (instruction_info[i].kind == ProgramIdSplAssociatedTokenAccount &&
+            pubkeys_equal(instruction_info[i].spl_associated_token_account.create.address,
+                          transfer->dest_account) &&
+            pubkeys_equal(instruction_info[i].spl_associated_token_account.create.mint,
+                          transfer->mint_account)) {
+            PRINTF("ATA creation of the destination found in instruction %u\n", i);
+            creation = &instruction_info[i].spl_associated_token_account.create;
+        }
+    }
+    if (creation == NULL) {
+        PRINTF("No ATA creation of the destination in the message\n");
+    }
+    return creation;
+}
+
+// Verifies and stores the owner of the transfer destination
+static int bind_transfer_destination_owner(SplTokenTransferInfo *transfer,
+                                           bool is_token2022_kind,
+                                           const InstructionInfo *instruction_info,
+                                           size_t instruction_count) {
+    if (is_trusted_info_received()) {
+        PRINTF("Bind the transfer destination with the trusted name\n");
+        if (!check_ata_against_trusted_info(transfer->src_account->data,
+                                            transfer->mint_account->data,
+                                            transfer->dest_account->data,
+                                            is_token2022_kind)) {
+            PRINTF("check_ata_against_trusted_info failed\n");
+            return -1;
+        }
+        if (get_trusted_owner(&transfer->destination_owner) != 0) {
+            PRINTF("get_trusted_owner failed\n");
+            return -1;
+        }
+        PRINTF("destination_owner=%.*H\n", PUBKEY_SIZE, transfer->destination_owner->data);
+        transfer->destination_owner_state = SplTokenDestinationOwnerKnown;
+    } else {
+        PRINTF("No trusted name, bind the transfer destination with an ATA creation\n");
+        const SplAssociatedTokenAccountCreateInfo *creation = find_destination_ata_creation(
+            transfer,
+            instruction_info,
+            instruction_count);
+        if (creation == NULL) {
+            PRINTF("No trusted name and no ATA creation, the destination owner is unknown\n");
+            transfer->destination_owner_state = SplTokenDestinationOwnerUnknown;
+        } else {
+            PRINTF("created_destination_owner=%.*H\n", PUBKEY_SIZE, creation->owner->data);
+            if (!validate_associated_token_address(creation->owner->data,
+                                                   transfer->mint_account->data,
+                                                   transfer->dest_account->data,
+                                                   is_token2022_kind)) {
+                PRINTF("The destination is not the ATA of the created account owner\n");
+                return -1;
+            }
+            transfer->destination_owner = creation->owner;
+            transfer->destination_owner_state = SplTokenDestinationOwnerKnown;
+        }
+    }
+    return 0;
+}
+
+static int bind_transfer_destination_owners(InstructionInfo *instruction_info,
+                                            size_t instruction_count) {
+    for (size_t i = 0; i < instruction_count; i++) {
+        if (instruction_info[i].kind == ProgramIdSplToken &&
+            instruction_info[i].spl_token.is_transfer) {
+            PRINTF("Bind the destination owner of the transfer in instruction %u\n", i);
+            if (bind_transfer_destination_owner(&instruction_info[i].spl_token.transfer,
+                                                instruction_info[i].spl_token.is_token2022_kind,
+                                                instruction_info,
+                                                instruction_count) != 0) {
+                PRINTF("bind_transfer_destination_owner failed for instruction %u\n", i);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+// Inner worker: the instruction buffers are caller-owned (allocated and freed by
+// process_message_body), sized to the transaction's instruction count.
+static int process_message_body_inner(const uint8_t *message_body,
+                                      size_t message_body_length,
+                                      const PrintConfig *print_config,
+                                      InstructionInfo *instruction_info,
+                                      InstructionInfo **display_instruction_info) {
     const MessageHeader *header = &print_config->header;
-    debug_print_header(header);
-
-    // Clear before the first refusal path, the blind signing screen reads it back
-    G_generate_extension_warning = false;
-
-    BAIL_IF(header->instructions_length == 0);
-    BAIL_IF(header->instructions_length > MAX_INSTRUCTIONS);
-
-    InstructionInfo instruction_info[MAX_INSTRUCTIONS];
-    explicit_bzero(instruction_info, sizeof(InstructionInfo) * MAX_INSTRUCTIONS);
 
     size_t display_instruction_count = 0;
-    InstructionInfo *display_instruction_info[MAX_INSTRUCTIONS];
 
-    Parser parser = {message_body, message_body_length};
-    for (uint8_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
+    InstructionIterator iterator;
+    instruction_iterator_init(&iterator, header, message_body, message_body_length);
+    for (size_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
         Instruction instruction;
-        // Every account is displayed and be resolvable in the statically listed keys, reject ALT
-        if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header, false) !=
-            0) {
-            PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n", ins_idx);
+        // Refuse ALT-loaded accounts because the screen must show each account pubkey
+        if (parse_validate_and_debug_instruction_accounts(&iterator, &instruction, header) != 0) {
+            PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n",
+                   (int) ins_idx);
             return -1;
         }
 
@@ -169,10 +236,17 @@ int process_message_body(const uint8_t *message_body,
             }
             case ProgramIdComputeBudget: {
                 PRINTF("Instruction uses program ProgramIdComputeBudget\n");
-                if (parse_compute_budget_instructions(&instruction,
-                                                      header,
-                                                      &info->compute_budget) == 0) {
+                if (header->version == MessageVersion1) {
+                    // The runtime reads the V1 settings from the message config and runs this
+                    // instruction as a no-op, whatever its data
+                    PRINTF("ComputeBudget instruction has no effect in a V1 message\n");
                     info->kind = program_id;
+                    ignore_instruction_info = true;
+                } else if (parse_compute_budget_instructions(&instruction, &info->compute_budget) ==
+                           0) {
+                    info->kind = program_id;
+                } else {
+                    PRINTF("Malformed ComputeBudget instruction\n");
                 }
                 break;
             }
@@ -191,15 +265,10 @@ int process_message_body(const uint8_t *message_body,
                 case ProgramIdVote:
                 case ProgramIdComputeBudget:
                 case ProgramIdUnknown:
-                    if (display_instruction_count >= MAX_INSTRUCTIONS) {
-                        PRINTF("Error: too many instructions to display requested\n");
-                        return -1;
-                    } else {
-                        PRINTF("Registered info %d to display in slot %u\n",
-                               info->kind,
-                               display_instruction_count);
-                        display_instruction_info[display_instruction_count++] = info;
-                    }
+                    PRINTF("Registered info %d to display in slot %u\n",
+                           info->kind,
+                           display_instruction_count);
+                    display_instruction_info[display_instruction_count++] = info;
                     break;
                 // Ignored instructions
                 case ProgramIdSerumAssertOwner:
@@ -209,14 +278,9 @@ int process_message_body(const uint8_t *message_body,
         }
     }
 
-    if (header->versioned) {
-        size_t account_tables_length;
-        BAIL_IF(parse_length(&parser, &account_tables_length));
-        BAIL_IF(account_tables_length > 0);
-    }
-
-    // Ensure we've consumed the entire message body
-    BAIL_IF(!parser_is_empty(&parser));
+    size_t alt_table_count;
+    BAIL_IF(instruction_iterator_finish(&iterator, &alt_table_count));
+    BAIL_IF(alt_table_count > 0);
 
     // If we don't know about all the instructions, bail
     for (size_t i = 0; i < header->instructions_length; i++) {
@@ -224,6 +288,11 @@ int process_message_body(const uint8_t *message_body,
             PRINTF("Unknown program id for instruction n %u\n", i);
             return -1;
         }
+    }
+
+    if (bind_transfer_destination_owners(instruction_info, header->instructions_length) != 0) {
+        PRINTF("bind_transfer_destination_owners failed\n");
+        return -1;
     }
 
     BAIL_IF(message_print_extension_warning());
@@ -235,63 +304,45 @@ int process_message_body(const uint8_t *message_body,
     return 0;
 }
 
-int process_message_body_with_descriptor(const uint8_t *message_body,
-                                         int message_body_length,
-                                         const PrintConfig *print_config) {
+int process_message_body(const uint8_t *message_body,
+                         size_t message_body_length,
+                         const PrintConfig *print_config) {
     const MessageHeader *header = &print_config->header;
     debug_print_header(header);
 
     // Clear before the first refusal path, the blind signing screen reads it back
     G_generate_extension_warning = false;
 
+    if (message_body == NULL && message_body_length != 0) {
+        PRINTF("Error: NULL message body with length %u\n", message_body_length);
+        return -1;
+    }
+
     BAIL_IF(header->instructions_length == 0);
-    BAIL_IF(!instruction_descriptor_received());
 
-    // We need to have recievied exactly 1 descriptor for each instruction
-    uint8_t received_descriptors = get_descriptor_count();
-    if (received_descriptors != header->instructions_length) {
-        PRINTF("Error: received descriptors for %d instructions but received %u instructions\n",
-               received_descriptors,
-               header->instructions_length);
-        return -1;
+    // Size the instruction buffers to the real count; bounded by the wire
+    // transaction and the pool, no arbitrary cap.
+    InstructionInfo *instruction_info = NULL;
+    InstructionInfo **display_instruction_info = NULL;
+    int status = -1;
+    if (APP_MEM_CALLOC((void **) &instruction_info,
+                       header->instructions_length * sizeof(*instruction_info)) &&
+        APP_MEM_CALLOC((void **) &display_instruction_info,
+                       header->instructions_length * sizeof(*display_instruction_info))) {
+        status = process_message_body_inner(message_body,
+                                            message_body_length,
+                                            print_config,
+                                            instruction_info,
+                                            display_instruction_info);
+    } else {
+        PRINTF("process_message_body: instruction buffer allocation failed\n");
     }
 
-    // Iterate over all instructions of this message
-    Parser parser = {message_body, message_body_length};
-    for (uint8_t ins_idx = 0; ins_idx < header->instructions_length; ins_idx++) {
-        Instruction instruction;
-        // Swap + descriptor path: ALT-loaded account indices are tolerated here, their integrity is
-        // sealed by the swap tx_hash check. Concrete account inspection is gated by
-        // get_account_from_ins() which fails closed on ALT indices.
-        if (parse_validate_and_debug_instruction_accounts(&parser, &instruction, header, true) !=
-            0) {
-            PRINTF("Error in parse_validate_and_debug_instruction_accounts for ins %d\n", ins_idx);
-            return -1;
-        }
-        PRINTF("Checking instruction length %u data '%.*H'\n",
-               instruction.data_length,
-               instruction.data_length,
-               instruction.data);
-
-        if (validate_instruction_using_descriptor(header, &instruction) != 0) {
-            PRINTF("Error in validate_instruction_using_descriptor for ins %d\n", ins_idx);
-            return -1;
-        }
+    if (display_instruction_info != NULL) {
+        APP_MEM_FREE_AND_NULL((void **) &display_instruction_info);
     }
-
-    // Skip address table lookups for versioned messages
-    if (header->versioned) {
-        if (skip_address_table_lookups(&parser) != 0) {
-            PRINTF("Error skip_address_table_lookups\n");
-            return -1;
-        }
+    if (instruction_info != NULL) {
+        APP_MEM_FREE_AND_NULL((void **) &instruction_info);
     }
-
-    // Ensure we've consumed the entire message body
-    if (!parser_is_empty(&parser)) {
-        PRINTF("Error !parser_is_empty\n");
-        return -1;
-    }
-
-    return 0;
+    return status;
 }

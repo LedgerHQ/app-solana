@@ -13,10 +13,7 @@ typedef enum ApduState {
 } ApduState;
 
 typedef enum ApduReply {
-    /* ApduReplySdk* come from nanos-secure-sdk/include/os.h.  Here we add the
-     * 0x68__ prefix that app_main() ORs into those values before sending them
-     * over the wire
-     */
+    /* SDK exception codes from os.h, with the 0x68__ prefix added */
     ApduReplySdkException = 0x6801,
     ApduReplySdkInvalidParameter = 0x6802,
     ApduReplySdkExceptionOverflow = 0x6803,
@@ -45,13 +42,26 @@ typedef enum ApduReply {
     ApduReplySolanaInvalidMessageFormat = 0x6a82,
     ApduReplySolanaInvalidMessageSize = 0x6a83,
     ApduReplySolanaInvalidDerivationPath = 0x6a84,
+    ApduReplySolanaUnsupportedMessageVersion = 0x6a85,
     ApduReplySolanaSummaryFinalizeFailed = 0x6f00,
     ApduReplySolanaSummaryUpdateFailed = 0x6f01,
 
-    ApduReplySolanaInvalidInstructionDescriptor = 0x6b00,
     ApduReplySolanaInvalidTrustedInfo = 0x6c00,
     ApduReplySolanaInvalidDynamicToken = 0x6ca0,
     ApduReplySolanaInvalidTransactionCheck = 0x6cb0,
+
+    ApduReplySolanaInvalidInstructionInfo = 0x6cc0,
+    ApduReplySolanaInvalidInstructionSubstructure = 0x6cd0,
+    ApduReplySolanaInvalidEnumVariant = 0x6ce0,
+    ApduReplySolanaInvalidTokenAccountState = 0x6cf0,
+    ApduReplySolanaInvalidAltResolution = 0x6d10,
+    ApduReplySolanaInvalidTrustedName = 0x6d30,
+    ApduReplySolanaInvalidGatingDescriptor = 0x6d40,
+    ApduReplySolanaGatingDescriptorMismatch = 0x6d41,
+
+    ApduReplySolanaInvalidGenericPreview = 0x6d20,
+    ApduReplySolanaClearSigningIncomplete = 0x6d21,
+    ApduReplySolanaClearSigningInvalidState = 0x6d22,
 
     ApduReplySolanaDelayedPreviewNotFound = 0x6f10,
     ApduReplySolanaDelayedHashMismatch = 0x6f11,
@@ -67,32 +77,22 @@ typedef enum ApduReply {
 typedef enum swap_error_application_specific_code_e {
     SWAP_EC_APP_GENERIC = 0x00,
 
-    SWAP_EC_APP_TEMPLATE_ID_MISMATCH = 0x01,
-    SWAP_EC_APP_DESCRIPTOR_PARSE_FAILED = 0x02,
-    SWAP_EC_APP_DESCRIPTOR_MISSING_STRUCT_TYPE = 0x03,
-    SWAP_EC_APP_DESCRIPTOR_UNEXPECTED_STRUCT_TYPE = 0x04,
-    SWAP_EC_APP_DESCRIPTOR_MISSING_FIELDS = 0x05,
-    SWAP_EC_APP_DESCRIPTOR_UNSUPPORTED_VERSION = 0x06,
-    SWAP_EC_APP_DESCRIPTOR_SIGNATURE_FAILED = 0x07,
-    SWAP_EC_APP_DESCRIPTOR_SAVE_FAILED = 0x08,
-
     SWAP_EC_APP_INVALID_SWAP_PROTOCOL = 0x09,
-    SWAP_EC_APP_CROSSCHAIN_IN_STANDARD_CHECK = 0x0A,
     SWAP_EC_APP_TRANSFER_CHECKED_WITH_FEES_REQUIRED = 0x0B,
     SWAP_EC_APP_TRANSFER_HOOK_REFUSED = 0x0C,
 
-    SWAP_EC_APP_DESCRIPTOR_INFO_MISSING = 0x0D,
+    SWAP_EC_APP_TRUSTED_INFO_MISSING = 0x0D,
     SWAP_EC_APP_ATA_VALIDATION_FAILED = 0x0E,
     SWAP_EC_APP_DUPLICATE_AMOUNT = 0x0F,
     SWAP_EC_APP_UNEXPECTED_TOKEN_CONTEXT = 0x10,
 
     SWAP_EC_APP_PREVIEW_NOT_SUPPORTED = 0x11,
-    SWAP_EC_APP_DESCRIPTOR_PROCESSING_FAILED = 0x12,
     SWAP_EC_APP_BLIND_SIGNING_REFUSED = 0x13,
 
-    SWAP_EC_APP_DESCRIPTOR_INVALID_CAPPED_FIELDS = 0x14,
-    SWAP_EC_APP_TX_HASH_MISMATCH = 0x15,
-    SWAP_EC_APP_DESCRIPTOR_INVALID_CHAIN_ID = 0x16,
+    SWAP_EC_APP_SOURCE_ATA_VALIDATION_FAILED = 0x17,
+
+    SWAP_EC_APP_UNSUPPORTED_MESSAGE_VERSION = 0x18,
+    SWAP_EC_APP_INVALID_MESSAGE = 0x19,
 } swap_error_application_specific_code_t;
 
 typedef struct ApduHeader {
@@ -116,15 +116,24 @@ typedef struct apdu_command_s {
     bool deprecated_host;
     bool user_input_is_ata_or_token_account;
     Hash message_hash;
-    // Raw message payload assembled from (possibly split) APDUs and NULL terminated by construct.
-    uint8_t message[MAX_MESSAGE_LENGTH];
-    int message_length;
-    // Pointer into message[] past the offchain header
+    // Raw message payload assembled from (possibly split) APDUs and NUL terminated by construct.
+    // Dynamically allocated from the app memory pool, NULL between commands.
+    uint8_t *message;
+    size_t message_capacity;
+    size_t message_length;
+    // Pointer into message past the offchain header
     const char *message_text_start;
 } apdu_command_t;
 
 extern apdu_command_t G_command;
 
+// Deserializes one APDU into apdu_command. Returns zero or an ApduReply error code.
 int apdu_handle_message(const uint8_t *apdu_message,
                         size_t apdu_message_len,
                         apdu_command_t *apdu_command);
+
+// Frees the dynamic message buffer and clears the command struct.
+void apdu_reset_command(apdu_command_t *apdu_command);
+
+// Frees the dynamic message buffer, keeping the rest of the command struct.
+void apdu_free_message(apdu_command_t *apdu_command);

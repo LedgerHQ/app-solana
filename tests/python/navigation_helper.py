@@ -8,6 +8,15 @@ from ragger.backend import BackendInterface
 REFUSAL_SCREEN_TICKS = 30
 # The application names the refused item, transactions and offchain messages share this flow
 REFUSAL_SCREEN_TEXT = "(Transaction|Message) rejected"
+# Switches the settings menu shows on a Nano, one per page. Transaction Check is not one of
+# them, the application builds it for wallet screens only.
+NANO_SETTINGS_SWITCHES = 4
+# Position of the destination value on the second review page of a token transfer
+TOKEN_DESTINATION_VALUE_POSITIONS = {
+    Firmware.STAX: (200, 240),
+    Firmware.FLEX: (240, 240),
+    Firmware.APEX_P: (150, 160),
+}
 
 class NavigationHelper:
     def __init__(self, backend: BackendInterface, navigator: Navigator, scenario_navigator: NavigateWithScenario, test_name: str, root_pytest_dir: str):
@@ -33,7 +42,39 @@ class NavigationHelper:
     def set_test_name_suffix(self, suffix: str):
         self._test_name_suffix = suffix
 
-    def navigate_with_warning_and_accept(self):
+    def open_token_destination_alias_and_approve(self):
+        """Opens the page of the other destination address, goes back to the first review page, then approves"""
+        if self._backend.firmware.is_nano:
+            alias_nav = [NavInsID.RIGHT_CLICK,
+                         NavInsID.RIGHT_CLICK,
+                         NavInsID.BOTH_CLICK,
+                         NavInsID.RIGHT_CLICK,
+                         NavInsID.BOTH_CLICK,
+                         NavInsID.LEFT_CLICK,
+                         NavInsID.LEFT_CLICK]
+            navigate_instruction = NavInsID.RIGHT_CLICK
+            approve_validation_instructions = [NavInsID.BOTH_CLICK]
+            approve_pattern = "^Sign transaction$"
+        else:
+            alias_nav = [NavInsID.SWIPE_CENTER_TO_LEFT,
+                         NavIns(NavInsID.TOUCH, TOKEN_DESTINATION_VALUE_POSITIONS[self._backend.firmware]),
+                         NavInsID.USE_CASE_VIEW_DETAILS_EXIT,
+                         NavInsID.SWIPE_CENTER_TO_RIGHT]
+            navigate_instruction = NavInsID.SWIPE_CENTER_TO_LEFT
+            approve_validation_instructions = [NavInsID.USE_CASE_REVIEW_CONFIRM]
+            approve_pattern = "^Hold to sign$"
+        self._navigator.navigate_and_compare(self._root_pytest_dir,
+                                             self.snapshots_dir_name + "_alias",
+                                             alias_nav)
+        # The alias navigation ends on a still screen, so the approval starts without a screen change
+        self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
+                                                        validation_instructions=approve_validation_instructions,
+                                                        text=approve_pattern,
+                                                        path=self._root_pytest_dir,
+                                                        test_case_name=self.snapshots_dir_name,
+                                                        screen_change_before_first_instruction=False)
+
+    def navigate_with_warning_and_accept(self, nb_warnings: int = 1):
         if self._backend.firmware.is_nano:
             navigate_instruction = NavInsID.RIGHT_CLICK
             warning_validation_instructions = [NavInsID.BOTH_CLICK]
@@ -45,12 +86,18 @@ class NavigationHelper:
             approve_validation_instructions = [NavInsID.USE_CASE_REVIEW_CONFIRM]
             approve_pattern = "^Hold to sign$"
 
-        # Dismiss warning
-        self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
-                                                        validation_instructions=warning_validation_instructions,
-                                                        text="^Continue anyway$",
-                                                        path=self._root_pytest_dir,
-                                                        test_case_name=self.snapshots_dir_name + "_warning")
+        for warning_index in range(nb_warnings):
+            if warning_index == 0:
+                warning_dir_name = self.snapshots_dir_name + "_warning"
+            else:
+                warning_dir_name = self.snapshots_dir_name + f"_warning_{warning_index + 1}"
+            # A warning after the first one is already on screen when the previous one is dismissed
+            self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
+                                                            validation_instructions=warning_validation_instructions,
+                                                            text="^Continue anyway$",
+                                                            path=self._root_pytest_dir,
+                                                            test_case_name=warning_dir_name,
+                                                            screen_change_before_first_instruction=(warning_index == 0))
         # Approve review
         self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
                                                         validation_instructions=approve_validation_instructions,
@@ -77,7 +124,7 @@ class NavigationHelper:
                                                         path=self._root_pytest_dir,
                                                         test_case_name=self.snapshots_dir_name + "_warning")
 
-    def navigate_with_blind_signing_and_accept(self):
+    def navigate_with_blind_signing_and_accept(self, is_offchain_message: bool = False):
         if self._backend.device.is_nano:
             navigate_instruction = NavInsID.RIGHT_CLICK
             warning_validation_instructions = [NavInsID.BOTH_CLICK]
@@ -87,7 +134,11 @@ class NavigationHelper:
         else:
             navigate_instruction = NavInsID.SWIPE_CENTER_TO_LEFT
             warning_validation_instructions = [NavInsID.USE_CASE_CHOICE_REJECT]
-            warning_pattern = "^Continue anyway$"
+            # Only transaction reviews carry the gated signing warning
+            if is_offchain_message:
+                warning_pattern = "^Continue anyway$"
+            else:
+                warning_pattern = "^Accept risk and continue$"
             approve_validation_instructions = [NavInsID.USE_CASE_REVIEW_CONFIRM]
             approve_pattern = "^Hold to sign$"
 
@@ -103,14 +154,13 @@ class NavigationHelper:
                                                         test_case_name=self._test_name + "_review",
                                                         screen_change_before_first_instruction=False)
 
-    # Compare the screen the application shows after a refusal, as snapshot `snap_index` of the
-    # `_choice` directory. Ragger raises the refusal response as soon as it is available, and it
-    # looks for it before it sends the tick that draws that screen, so a snapshot taken by the
-    # navigator after the refusing action loses the race on the devices that need the tick.
-    # Driving the ticks here gives the same screens on every device.
+    # Compares the refusal screen as snapshot `snap_index` of the `_choice` directory
     def _compare_refusal_screen(self, snap_index: int):
         self._backend.pause_ticker()
         try:
+            # Ragger raises the refusal response before the tick that draws the refusal screen, so a
+            # navigator snapshot misses that screen on the devices that need the tick. Send the
+            # ticks here to get the same screens on every device.
             for _ in range(REFUSAL_SCREEN_TICKS):
                 if self._backend.compare_screen_with_text(REFUSAL_SCREEN_TEXT):
                     break
@@ -148,8 +198,8 @@ class NavigationHelper:
         seq += [NavInsID.RIGHT_CLICK] * (n - 1)
         # enable
         seq += [NavInsID.BOTH_CLICK]
-        # go back to "back" screen
-        seq += [NavInsID.RIGHT_CLICK] * (4 - n)
+        # go back to "back" screen, which comes after the last switch
+        seq += [NavInsID.RIGHT_CLICK] * (NANO_SETTINGS_SWITCHES + 1 - n)
         # back to main menu
         seq += [NavInsID.BOTH_CLICK]
         # back to dashboard
@@ -209,9 +259,15 @@ class NavigationHelper:
                                              nav,
                                              screen_change_before_first_instruction=False)
 
-    def enable_transaction_check(self, has_opt_in_modal: bool = True, suffix: str = ""):
+    def enable_full_instruction_display(self, suffix: str = ""):
         if self._backend.firmware.is_nano:
-            raise NotImplementedError("Transaction Check setting is not available on Nano devices")
+            nav = self._enable_nano_option_n(4)
+        elif self._backend.firmware is Firmware.STAX:
+            # Stax fits three switches per page, so this one opens page 2
+            nav = [NavInsID.USE_CASE_HOME_SETTINGS,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavIns(NavInsID.TOUCH, (348,132)),
+                   NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
         else:
             if self._backend.firmware is Firmware.APEX_P:
                 coordinates = (263,193)
@@ -219,16 +275,42 @@ class NavigationHelper:
                 coordinates = (348,251)
             nav = [NavInsID.USE_CASE_HOME_SETTINGS,
                    NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavIns(NavInsID.TOUCH, coordinates),
+                   NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
+        self._navigator.navigate_and_compare(self._root_pytest_dir,
+                                             self._test_name + "_enable_fid" + suffix,
+                                             nav,
+                                             screen_change_before_first_instruction=False)
+
+    def enable_transaction_check(self, has_opt_in_modal: bool = True, suffix: str = ""):
+        if self._backend.firmware.is_nano:
+            raise NotImplementedError("Transaction Check setting is not available on Nano devices")
+
+        if self._backend.firmware is Firmware.STAX:
+            # Stax fits three switches per page, so Transaction Check shares page 2, below
+            # the two-line row of the full instruction display switch
+            nav = [NavInsID.USE_CASE_HOME_SETTINGS,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavIns(NavInsID.TOUCH, (348,382))]
+        else:
+            # Two switches per page push Transaction Check onto page 3
+            if self._backend.firmware is Firmware.APEX_P:
+                coordinates = (262,98)
+            else:
+                coordinates = (250,150)
+            nav = [NavInsID.USE_CASE_HOME_SETTINGS,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
+                   NavInsID.USE_CASE_SETTINGS_NEXT,
                    NavIns(NavInsID.TOUCH, coordinates)]
 
-            if has_opt_in_modal:
-                # Opt-in consent screen appears on first toggle —
-                # tap "Yes, enable" then dismiss the success status
-                nav += [NavInsID.USE_CASE_CHOICE_CONFIRM,
-                        NavInsID.USE_CASE_STATUS_DISMISS]
+        if has_opt_in_modal:
+            # Opt-in consent screen appears on first toggle —
+            # tap "Yes, enable" then dismiss the success status
+            nav += [NavInsID.USE_CASE_CHOICE_CONFIRM,
+                    NavInsID.USE_CASE_STATUS_DISMISS]
 
-            # Exit settings
-            nav += [NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
+        # Exit settings
+        nav += [NavInsID.USE_CASE_SETTINGS_MULTI_PAGE_EXIT]
 
         self._navigator.navigate_and_compare(self._root_pytest_dir,
                                              self._test_name + "_enable_tc" + suffix,
@@ -245,3 +327,17 @@ class NavigationHelper:
 
     def reject_choice(self):
         self._choice_action(NavInsID.USE_CASE_CHOICE_REJECT)
+
+    # Dismiss the initial warning page, then approve a review that ends on a spinner.
+    # Ragger has no scenario that combines a warning page and a post validation spinner.
+    # The warning sub-directory matches the path the ragger scenarios build.
+    def dismiss_warning_and_approve_with_spinner(self, spinner_text: str):
+        if self._backend.firmware.is_nano:
+            raise NotImplementedError("Transaction Check warnings are not shown on Nano devices")
+        self._navigator.navigate_and_compare(self._root_pytest_dir,
+                                             self.snapshots_dir_name + "/warning",
+                                             [NavInsID.USE_CASE_CHOICE_REJECT],
+                                             screen_change_after_last_instruction=False)
+        self._scenario_navigator.review_approve_with_spinner(spinner_text=spinner_text,
+                                                             path=self._root_pytest_dir,
+                                                             test_name=self.snapshots_dir_name)
