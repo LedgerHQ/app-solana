@@ -100,6 +100,8 @@ typedef struct cs_resolved_reset_s {
     bool value_unread;
     // Written by the merge engine: whether the reset's preconditions hold where it runs.
     bool applicable;
+    // Witnessed scope only: the ledger at WITNESS_RESET_INDEX, or NULL when its address is unknown.
+    const uint8_t *witness_ledger_account;
 } cs_resolved_reset_t;
 
 // The scale of one TOKEN_AMOUNT display field with DECIMALS, resolved for one instruction.
@@ -126,9 +128,8 @@ typedef struct cs_instruction_result_s {
     // ALT-loaded account with no attested resolution. The list is then a subset of the
     // real one, so the instruction has to be treated as touching anything.
     bool writable_complete;
-    // Every account of the instruction's raw account list that resolved to a concrete
-    // pubkey, in slot order, writable or not. accountUsedElsewhere reads it to prove an
-    // address appears outside the current instruction even when no port declares it.
+    // The instruction's raw account list, indexed by slot, writable or not. An entry is NULL
+    // when the slot holds an ALT-loaded account with no attested resolution.
     const uint8_t **accounts;  // heap, owned by the finalize walk
     size_t account_count;
     idl_resolved_slot_t *resolved;  // heap, sized to resolved_count; owned by the finalize walk

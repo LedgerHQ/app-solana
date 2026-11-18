@@ -1560,37 +1560,81 @@ static int parse_token_value_into(const buffer_t *buf, cs_token_value_t *out) {
 typedef struct reset_scope_out_s {
     TLV_reception_t received_tags;
     buffer_t program_id;
-    cs_reset_discriminator_t *discriminators;  // heap scratch; borrowed data pointers
-    size_t discriminator_count;
+    uint8_t witness_reset_index;
+    cs_reset_consumer_t *consumers;  // heap scratch; borrowed discriminator pointers
+    size_t consumer_count;
 } reset_scope_out_t;
 
 static bool reset_scope_handle_program_id(const tlv_data_t *data, reset_scope_out_t *out) {
+    PRINTF("substructure: SCOPE_PROGRAM_ID received\n");
     return get_buffer_from_tlv_data(data, &out->program_id, PUBKEY_SIZE, PUBKEY_SIZE);
 }
 
+// Append one consumer entry to the scope scratch list. Returns -1 on allocation failure.
+static int reset_scope_append_consumer(reset_scope_out_t *out,
+                                       const uint8_t *discriminator,
+                                       size_t discriminator_size,
+                                       uint8_t consumer_account_index) {
+    cs_reset_consumer_t *grown = APP_MEM_REALLOC(out->consumers,
+                                                 (out->consumer_count + 1) * sizeof(*grown));
+    if (grown == NULL) {
+        PRINTF("substructure: RESET_SCOPE consumer list growth failed\n");
+        return -1;
+    }
+    out->consumers = grown;
+    out->consumers[out->consumer_count].discriminator = (uint8_t *) discriminator;
+    out->consumers[out->consumer_count].discriminator_size = (uint8_t) discriminator_size;
+    out->consumers[out->consumer_count].consumer_account_index = consumer_account_index;
+    out->consumer_count++;
+    PRINTF("substructure: RESET_SCOPE entry %d discriminator=%.*H consumer_account_index=%d\n",
+           (int) out->consumer_count,
+           (int) discriminator_size,
+           discriminator,
+           consumer_account_index);
+    return 0;
+}
+
 static bool reset_scope_handle_discriminator(const tlv_data_t *data, reset_scope_out_t *out) {
-    if (data->value.size > 8) {
+    if (data->value.size > CS_DISCRIMINATOR_MAX_SIZE) {
         PRINTF("substructure: SCOPE_DISCRIMINATOR too long (%d)\n", data->value.size);
         return false;
     }
-    cs_reset_discriminator_t *grown = APP_MEM_REALLOC(
-        out->discriminators,
-        (out->discriminator_count + 1) * sizeof(*grown));
-    if (grown == NULL) {
-        PRINTF("substructure: SCOPE_DISCRIMINATOR list growth failed\n");
+    if (reset_scope_append_consumer(out, data->value.ptr, data->value.size, 0) != 0) {
+        PRINTF("substructure: SCOPE_DISCRIMINATOR not stored\n");
         return false;
     }
-    out->discriminators = grown;
-    out->discriminators[out->discriminator_count].data = (uint8_t *) data->value.ptr;
-    out->discriminators[out->discriminator_count].size = (uint8_t) data->value.size;
-    out->discriminator_count++;
+    PRINTF("substructure: SCOPE_DISCRIMINATOR received\n");
+    return true;
+}
+
+static bool reset_scope_handle_witness_reset_index(const tlv_data_t *data, reset_scope_out_t *out) {
+    PRINTF("substructure: WITNESS_RESET_INDEX received\n");
+    return get_uint8_t_from_tlv_data(data, &out->witness_reset_index);
+}
+
+// A WITNESS_CONSUMER is CONSUMER_ACCOUNT_INDEX (1 byte) followed by a 0-8 byte prefix.
+static bool reset_scope_handle_witness_consumer(const tlv_data_t *data, reset_scope_out_t *out) {
+    if (data->value.size < 1 || data->value.size > 1 + CS_DISCRIMINATOR_MAX_SIZE) {
+        PRINTF("substructure: WITNESS_CONSUMER size %d out of range\n", data->value.size);
+        return false;
+    }
+    if (reset_scope_append_consumer(out,
+                                    &data->value.ptr[1],
+                                    data->value.size - 1,
+                                    data->value.ptr[0]) != 0) {
+        PRINTF("substructure: WITNESS_CONSUMER not stored\n");
+        return false;
+    }
+    PRINTF("substructure: WITNESS_CONSUMER received\n");
     return true;
 }
 
 // clang-format off
 #define RESET_SCOPE_TAGS(X) \
-    X(0x01, RESET_SCOPE_TAG_PROGRAM_ID,    reset_scope_handle_program_id,    ENFORCE_UNIQUE_TAG) \
-    X(0x02, RESET_SCOPE_TAG_DISCRIMINATOR, reset_scope_handle_discriminator, ALLOW_MULTIPLE_TAG)
+    X(0x01, RESET_SCOPE_TAG_PROGRAM_ID,          reset_scope_handle_program_id,          ENFORCE_UNIQUE_TAG) \
+    X(0x02, RESET_SCOPE_TAG_DISCRIMINATOR,       reset_scope_handle_discriminator,       ALLOW_MULTIPLE_TAG) \
+    X(0x03, RESET_SCOPE_TAG_WITNESS_RESET_INDEX, reset_scope_handle_witness_reset_index, ENFORCE_UNIQUE_TAG) \
+    X(0x04, RESET_SCOPE_TAG_WITNESS_CONSUMER,    reset_scope_handle_witness_consumer,    ALLOW_MULTIPLE_TAG)
 // clang-format on
 
 DEFINE_TLV_PARSER(RESET_SCOPE_TAGS, NULL, parse_reset_scope)
@@ -1908,7 +1952,7 @@ static bool account_reset_handle_require_native_zero(const tlv_data_t *data,
 DEFINE_TLV_PARSER(ACCOUNT_RESET_TAGS, NULL, parse_account_reset)
 
 // Parse an ACCOUNT_RESET, build a borrowed reset, and add it to the template.
-// The RESET_SCOPE discriminator scratch in *scope_scratch is freed by the caller.
+// The RESET_SCOPE consumer scratch in *scope_scratch is freed by the caller.
 static int account_reset_build_and_add(uint8_t apdu_type,
                                        const uint8_t *tlv,
                                        size_t tlv_size,
@@ -2001,11 +2045,34 @@ static int account_reset_build_and_add(uint8_t apdu_type,
             PRINTF("substructure: RESET_SCOPE missing SCOPE_PROGRAM_ID\n");
             return -1;
         }
+        // A scope is plain (SCOPE_DISCRIMINATOR only) or witnessed (one WITNESS_RESET_INDEX and
+        // at least one WITNESS_CONSUMER), never a mix.
+        bool has_discriminator = TLV_CHECK_RECEIVED_TAGS(scope_scratch->received_tags,
+                                                         RESET_SCOPE_TAG_DISCRIMINATOR);
+        bool has_witness_reset_index = TLV_CHECK_RECEIVED_TAGS(scope_scratch->received_tags,
+                                                               RESET_SCOPE_TAG_WITNESS_RESET_INDEX);
+        bool has_witness_consumer = TLV_CHECK_RECEIVED_TAGS(scope_scratch->received_tags,
+                                                            RESET_SCOPE_TAG_WITNESS_CONSUMER);
+        if (has_witness_reset_index != has_witness_consumer) {
+            PRINTF("substructure: RESET_SCOPE witness incomplete, reset_index=%d consumer=%d\n",
+                   has_witness_reset_index,
+                   has_witness_consumer);
+            return -1;
+        }
+        if (has_witness_reset_index && has_discriminator) {
+            PRINTF("substructure: RESET_SCOPE mixes SCOPE_DISCRIMINATOR with a witness\n");
+            return -1;
+        }
         reset.has_scope = true;
         reset.scope.has_program_id = true;
         memcpy(reset.scope.scope_program_id, scope_scratch->program_id.ptr, PUBKEY_SIZE);
-        reset.scope.discriminators = scope_scratch->discriminators;
-        reset.scope.discriminator_count = scope_scratch->discriminator_count;
+        reset.scope.consumers = scope_scratch->consumers;
+        reset.scope.consumer_count = scope_scratch->consumer_count;
+        reset.scope.has_witness = has_witness_reset_index;
+        reset.scope.witness_reset_index = scope_scratch->witness_reset_index;
+        PRINTF("substructure: RESET_SCOPE has_witness=%d witness_reset_index=%d\n",
+               reset.scope.has_witness,
+               reset.scope.witness_reset_index);
     }
 
     if (cs_instruction_template_add_account_reset(&reset) != 0) {
@@ -2022,8 +2089,8 @@ static int account_reset_build_and_add(uint8_t apdu_type,
 static int register_account_reset(uint8_t apdu_type, const uint8_t *tlv, size_t tlv_size) {
     reset_scope_out_t scope_scratch = {0};
     int rc = account_reset_build_and_add(apdu_type, tlv, tlv_size, &scope_scratch);
-    if (scope_scratch.discriminators != NULL) {
-        APP_MEM_FREE_AND_NULL((void **) &scope_scratch.discriminators);
+    if (scope_scratch.consumers != NULL) {
+        APP_MEM_FREE_AND_NULL((void **) &scope_scratch.consumers);
     }
     return rc;
 }

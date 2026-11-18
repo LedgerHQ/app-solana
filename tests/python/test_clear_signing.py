@@ -147,6 +147,8 @@ ACCOUNT_RESET_TAG_TOKEN = 0x07
 ACCOUNT_RESET_TAG_REQUIRE_NATIVE_ZERO = 0x08
 RESET_SCOPE_TAG_PROGRAM_ID = 0x01
 RESET_SCOPE_TAG_DISCRIMINATOR = 0x02
+RESET_SCOPE_TAG_WITNESS_RESET_INDEX = 0x03
+RESET_SCOPE_TAG_WITNESS_CONSUMER = 0x04
 
 
 def _substructures_hash(substructures: list) -> bytes:
@@ -1601,10 +1603,12 @@ def _build_account_reset(*, account_index: int, require_zero: bool = True,
                          token_mint: bytes = None, token_mint_path: bytes = None,
                          reset_constant: bytes = None, reset_path: bytes = None,
                          scope_program_id: bytes = None,
-                         scope_discriminators: list = None) -> bytes:
+                         scope_discriminators: list = None,
+                         witness_reset_index: int = None,
+                         witness_consumers: list = None) -> bytes:
     """An ACCOUNT_RESET in one balance domain, with an optional reset value and RESET_SCOPE.
     The mint and the reset value are CONSTANT, or ARGUMENT_PATH with the matching `_path`
-    argument."""
+    argument. `witness_consumers` lists (consumer ledger slot, discriminator prefix) pairs."""
     payload = (format_tlv(ACCOUNT_RESET_TAG_VERSION, 1)
                + format_tlv(ACCOUNT_RESET_TAG_SUBSTRUCT_TYPE, SUBSTRUCTURE_TYPE_ACCOUNT_RESET)
                + format_tlv(ACCOUNT_RESET_TAG_ACCOUNT_INDEX, account_index)
@@ -1638,6 +1642,10 @@ def _build_account_reset(*, account_index: int, require_zero: bool = True,
         scope = format_tlv(RESET_SCOPE_TAG_PROGRAM_ID, scope_program_id)
         for disc in (scope_discriminators or []):
             scope += format_tlv(RESET_SCOPE_TAG_DISCRIMINATOR, disc)
+        if witness_reset_index is not None:
+            scope += format_tlv(RESET_SCOPE_TAG_WITNESS_RESET_INDEX, witness_reset_index)
+        for consumer_index, disc in (witness_consumers or []):
+            scope += format_tlv(RESET_SCOPE_TAG_WITNESS_CONSUMER, bytes([consumer_index]) + disc)
         payload += format_tlv(ACCOUNT_RESET_TAG_RESET_SCOPE, scope)
     return payload
 
@@ -2026,6 +2034,59 @@ def test_cs_account_reset_forwarded(backend, sol):
 
     rapdu = sol.finalize_generic_clear_signing()
     assert rapdu.status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_reset_scope_witness_malformed_rejected(backend, sol):
+    """A RESET_SCOPE is plain or witnessed. A partial witness, a witness mixed with
+    SCOPE_DISCRIMINATOR, or a WITNESS_CONSUMER of the wrong size is refused at ingest."""
+    base = _build_account_reset(account_index=0)
+    program = format_tlv(RESET_SCOPE_TAG_PROGRAM_ID, BRIDGE_PROGRAM_ID)
+    reset_index = format_tlv(RESET_SCOPE_TAG_WITNESS_RESET_INDEX, 0)
+    consumer = format_tlv(RESET_SCOPE_TAG_WITNESS_CONSUMER, bytes([0]) + BRIDGE_DISCRIMINATOR)
+    malformed_scopes = [
+        program + reset_index,
+        program + consumer,
+        program + reset_index + consumer
+        + format_tlv(RESET_SCOPE_TAG_DISCRIMINATOR, BRIDGE_DISCRIMINATOR),
+        program + reset_index + format_tlv(RESET_SCOPE_TAG_WITNESS_CONSUMER, b''),
+        program + reset_index + format_tlv(RESET_SCOPE_TAG_WITNESS_CONSUMER, bytes(10)),
+        program + reset_index + reset_index + consumer,
+    ]
+    for scope in malformed_scopes:
+        _reset_ingest_rejected(sol, base + format_tlv(ACCOUNT_RESET_TAG_RESET_SCOPE, scope))
+
+
+def test_cs_reset_scope_witness_index_out_of_range_refused(backend, sol):
+    """A WITNESS_RESET_INDEX past the accounts of the declaring instruction means the
+    descriptor does not describe that instruction, so finalize refuses the transaction."""
+    message = _craft_single_instruction_message(sol,
+                                                BRIDGE_PROGRAM_ID,
+                                                _bridge_instruction_data(1000, 5_000_000))
+    _begin_session(sol, message)
+
+    display_field = _build_display_field(BRIDGE_PATH_U32)
+    account_reset = _build_account_reset(account_index=0,
+                                         scope_program_id=BRIDGE_PROGRAM_ID,
+                                         witness_reset_index=1,
+                                         witness_consumers=[(0, BRIDGE_DISCRIMINATOR)])
+    substructures_hash = _substructures_hash([(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field),
+                                              (SUBSTRUCTURE_TYPE_ACCOUNT_RESET, account_reset)])
+    sol.provide_instruction_info(
+        program_id=BRIDGE_PROGRAM_ID,
+        discriminator=BRIDGE_DISCRIMINATOR,
+        operation_type="Transfer",
+        program_name="Bridge",
+        substructures_hash=substructures_hash,
+        idl_type_pool=BRIDGE_POOL,
+        idl_root_type=0,
+    )
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
+    sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_ACCOUNT_RESET, account_reset)
+
+    with pytest.raises(ExceptionRAPDU) as exc_info:
+        sol.finalize_generic_clear_signing()
+    assert exc_info.value.status == ErrorType.INVALID_GENERIC_PREVIEW
     _wipe_session(sol)
 
 
@@ -2588,6 +2649,78 @@ def test_cs_symbolic_junction_reset_scope_match_collapses(backend, sol, scenario
         scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
     assert sol.get_async_response().status == 0x9000
     _wipe_session(sol)
+
+
+# The token ledger the create writes its snapshot to, another ledger, and their slots: the create
+# lists the ledger after the junction, the wrap lists its ledger after the mint.
+WITNESS_LEDGER = b'\x61' * 32
+WITNESS_OTHER_LEDGER = b'\x62' * 32
+WITNESS_CREATE_SLOT_LEDGER = 2
+WITNESS_WRAP_SLOT_LEDGER = 3
+
+
+def _craft_witness_chain_message(sol: SolanaClient, wrap_ledger: bytes) -> bytes:
+    """The merge-chain message where the create writes WITNESS_LEDGER and the wrap reads
+    `wrap_ledger`. The transfer between them does not list any ledger."""
+    sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    signer_meta = AccountMeta(pubkey=sender, is_signer=True, is_writable=True)
+    junction_meta = AccountMeta(pubkey=Pubkey.from_bytes(CHAIN_JUNCTION),
+                                is_signer=False, is_writable=True)
+    mint_meta = AccountMeta(pubkey=Pubkey.from_bytes(CHAIN_MINT),
+                            is_signer=False, is_writable=False)
+
+    create = Instruction(
+        program_id=Pubkey.from_bytes(CHAIN_CREATE_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta,
+                  AccountMeta(pubkey=Pubkey.from_bytes(WITNESS_LEDGER),
+                              is_signer=False, is_writable=True)],
+        data=CHAIN_CREATE_DISCRIMINATOR,
+    )
+    transfer = Instruction(
+        program_id=Pubkey.from_bytes(CHAIN_TRANSFER_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta],
+        data=CHAIN_TRANSFER_DISCRIMINATOR + struct.pack("<Q", CHAIN_TRANSFER_AMOUNT),
+    )
+    wrap = Instruction(
+        program_id=Pubkey.from_bytes(CHAIN_WRAP_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta, mint_meta,
+                  AccountMeta(pubkey=Pubkey.from_bytes(wrap_ledger),
+                              is_signer=False, is_writable=False)],
+        data=CHAIN_WRAP_DISCRIMINATOR,
+    )
+    return sol.craft_tx([create, transfer, wrap], sender)
+
+
+def _review_witness_chain(sol: SolanaClient, scenario_navigator, root_pytest_dir,
+                          wrap_ledger: bytes) -> None:
+    """Stream the chain with a create reset witnessed on its ledger, then review and sign."""
+    _begin_session(sol, _craft_witness_chain_message(sol, wrap_ledger))
+    _provide_chain(sol, reset=_build_account_reset(
+        account_index=CHAIN_SLOT_JUNCTION,
+        require_zero=False,
+        scope_program_id=CHAIN_WRAP_PROGRAM_ID,
+        witness_reset_index=WITNESS_CREATE_SLOT_LEDGER,
+        witness_consumers=[(WITNESS_WRAP_SLOT_LEDGER, CHAIN_WRAP_DISCRIMINATOR)]))
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+def test_cs_reset_scope_witness_same_ledger_collapses(backend, sol, scenario_navigator,
+                                                      root_pytest_dir):
+    """The wrap reads the ledger the create wrote, so the witnessed scope vouches for it
+    and the collapse stands."""
+    _review_witness_chain(sol, scenario_navigator, root_pytest_dir, WITNESS_LEDGER)
+
+
+def test_cs_reset_scope_witness_other_ledger_shows_both(backend, sol, scenario_navigator,
+                                                        root_pytest_dir):
+    """The wrap reads another ledger, which holds a snapshot this transaction did not take.
+    The witness refuses the collapse and both instructions are reviewed."""
+    _review_witness_chain(sol, scenario_navigator, root_pytest_dir, WITNESS_OTHER_LEDGER)
 
 
 def test_cs_scoped_reset_seeds_no_known_balance(backend, sol, scenario_navigator,

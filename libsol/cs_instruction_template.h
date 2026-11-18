@@ -304,19 +304,25 @@ typedef struct cs_hide_rule_s {
     uint8_t condition;         // enum cs_hide_condition
 } cs_hide_rule_t;
 
-// One SCOPE_DISCRIMINATOR prefix (0..8 bytes) inside a RESET_SCOPE.
-typedef struct cs_reset_discriminator_s {
-    uint8_t *data;  // heap, sized to size
-    uint8_t size;
-} cs_reset_discriminator_t;
+// One admitted consumer of a RESET_SCOPE: a SCOPE_DISCRIMINATOR, or a WITNESS_CONSUMER.
+typedef struct cs_reset_consumer_s {
+    uint8_t *discriminator;  // heap, 0..8 bytes prefix sized to discriminator_size
+    uint8_t discriminator_size;
+    // WITNESS_CONSUMER only: slot of the ledger in the consumer's accounts array.
+    uint8_t consumer_account_index;
+} cs_reset_consumer_t;
 
 // RESET_SCOPE: restricts which downstream consumers may rely on a reset. The
-// discriminator prefixes carry OR semantics.
+// consumer entries carry OR semantics.
 typedef struct cs_reset_scope_s {
     bool has_program_id;
     uint8_t scope_program_id[PUBKEY_SIZE];
-    cs_reset_discriminator_t *discriminators;  // heap, sized to discriminator_count
-    size_t discriminator_count;
+    cs_reset_consumer_t *consumers;  // heap, sized to consumer_count
+    size_t consumer_count;
+    // Witnessed scope: the consumers are WITNESS_CONSUMER entries, and a consumer must read
+    // the ledger at WITNESS_RESET_INDEX of the declaring instruction.
+    bool has_witness;
+    uint8_t witness_reset_index;
 } cs_reset_scope_t;
 
 // One ACCOUNT_RESET: a known post-instruction balance for an account, in one domain.

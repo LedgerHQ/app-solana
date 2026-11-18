@@ -332,7 +332,7 @@ static int collect_writable_accounts(const cs_transaction_t *cs_tx,
     return 0;
 }
 
-// Resolve every nameable account of an instruction's raw account list, which lets the
+// Resolve an instruction's raw account list, one entry for each slot, which lets the
 // conditions see an address no port declares. Returns 0, -1 on allocation failure.
 static int collect_all_accounts(const cs_transaction_t *cs_tx,
                                 const MessageHeader *header,
@@ -340,25 +340,21 @@ static int collect_all_accounts(const cs_transaction_t *cs_tx,
                                 cs_instruction_result_t *result) {
     if (instruction->accounts_length == 0) {
         PRINTF("finalize cs: instruction has no accounts, no raw list\n");
-        return 0;
-    }
-    if (!APP_MEM_CALLOC((void **) &result->accounts,
-                        instruction->accounts_length * sizeof(*result->accounts))) {
-        PRINTF("finalize cs: raw account list allocation failed\n");
-        return -1;
-    }
-    for (size_t slot = 0; slot < instruction->accounts_length; slot++) {
-        const uint8_t *pubkey = pubkey_from_account_index(cs_tx, header, instruction, slot);
-        // An ALT-loaded account with no attested resolution cannot be named; leaving it out
-        // only makes accountUsedElsewhere miss it, which errs toward showing more.
-        if (pubkey == NULL) {
-            PRINTF("finalize cs: raw account slot %d unresolved, skipped\n", (int) slot);
-            continue;
+    } else {
+        if (!APP_MEM_CALLOC((void **) &result->accounts,
+                            instruction->accounts_length * sizeof(*result->accounts))) {
+            PRINTF("finalize cs: raw account list allocation failed\n");
+            return -1;
         }
-        result->accounts[result->account_count] = pubkey;
-        result->account_count++;
+        for (size_t slot = 0; slot < instruction->accounts_length; slot++) {
+            result->accounts[slot] = pubkey_from_account_index(cs_tx, header, instruction, slot);
+            PRINTF("finalize cs: raw account slot %d known=%d\n",
+                   (int) slot,
+                   result->accounts[slot] != NULL);
+        }
+        result->account_count = instruction->accounts_length;
+        PRINTF("finalize cs: %d raw accounts collected\n", (int) result->account_count);
     }
-    PRINTF("finalize cs: %d raw accounts collected\n", (int) result->account_count);
     return 0;
 }
 
@@ -706,6 +702,33 @@ static int resolve_port_local(const cs_transaction_t *cs_tx,
     return 0;
 }
 
+// Resolve the ledger that a witnessed scope names in the declaring instruction. Returns -1 when
+// WITNESS_RESET_INDEX is past the instruction's accounts. An unknown address leaves it NULL.
+static int resolve_reset_witness_ledger(const cs_transaction_t *cs_tx,
+                                        const MessageHeader *header,
+                                        const Instruction *instruction,
+                                        const cs_account_reset_t *reset,
+                                        cs_resolved_reset_t *out) {
+    if (!reset->has_scope || !reset->scope.has_witness) {
+        PRINTF("finalize cs: reset carries no witness\n");
+        out->witness_ledger_account = NULL;
+    } else if (reset->scope.witness_reset_index >= instruction->accounts_length) {
+        PRINTF("finalize cs: WITNESS_RESET_INDEX %d out of range (%d), refusing\n",
+               reset->scope.witness_reset_index,
+               (int) instruction->accounts_length);
+        return -1;
+    } else {
+        out->witness_ledger_account = pubkey_from_account_index(cs_tx,
+                                                                header,
+                                                                instruction,
+                                                                reset->scope.witness_reset_index);
+        PRINTF("finalize cs: witness ledger at slot %d known=%d\n",
+               reset->scope.witness_reset_index,
+               out->witness_ledger_account != NULL);
+    }
+    return 0;
+}
+
 // Resolve everything local to one account reset (ARGUMENT_PATH amount deferred to
 // the walker scatter). Returns 0, -1 on error.
 static int resolve_reset_local(const cs_transaction_t *cs_tx,
@@ -718,9 +741,14 @@ static int resolve_reset_local(const cs_transaction_t *cs_tx,
                                                        instruction,
                                                        reset->account_index);
     if (account == NULL) {
+        PRINTF("finalize cs: reset account at slot %d unresolved\n", reset->account_index);
         return -1;
     }
     out->account = account;
+    if (resolve_reset_witness_ledger(cs_tx, header, instruction, reset, out) != 0) {
+        PRINTF("finalize cs: reset witness resolution failed\n");
+        return -1;
+    }
     out->value_kind = reset->value_kind;
     if (reset->has_token) {
         out->token_kind = reset->token.kind;
