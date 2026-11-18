@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 2026-XX-YY
 
+### Fixed
+
+- Generic clear signing merges a token-ledger swap only when it reads the ledger that the transaction just wrote (witnessed `RESET_SCOPE`)
+
 ## [1.18.0] - 2026-11-16
 
 ### Added

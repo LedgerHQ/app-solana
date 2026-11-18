@@ -96,8 +96,8 @@ static void item_set_port_account_unset(test_item_t *item, size_t port_index) {
     item->resolved_ports[port_index].account = NULL;
 }
 
-// Append a resolved account to the instruction's raw account list, which
-// accountUsedElsewhere reads.
+// Append an account to the instruction's raw account list, which accountUsedElsewhere reads. A
+// NULL account stands for a slot whose address the device could not resolve.
 static void item_add_account(test_item_t *item, const uint8_t *account) {
     size_t a = item->result.account_count;
     assert(a < MAX_TEST_ACCOUNTS);
@@ -261,15 +261,29 @@ static void item_set_last_reset_requires_zero_native_pre_balance(test_item_t *it
 // whose data starts with one of the given discriminator prefixes.
 static void item_set_last_reset_scope(test_item_t *item,
                                       const uint8_t *program_id,
-                                      cs_reset_discriminator_t *discriminators,
-                                      size_t discriminator_count) {
+                                      cs_reset_consumer_t *consumers,
+                                      size_t consumer_count) {
     assert(item->template.account_reset_count > 0);
     size_t r = item->template.account_reset_count - 1;
     item->resets[r].has_scope = true;
     item->resets[r].scope.has_program_id = true;
     memcpy(item->resets[r].scope.scope_program_id, program_id, 32);
-    item->resets[r].scope.discriminators = discriminators;
-    item->resets[r].scope.discriminator_count = discriminator_count;
+    item->resets[r].scope.consumers = consumers;
+    item->resets[r].scope.consumer_count = consumer_count;
+}
+
+// Restrict the last reset with a witnessed scope: the instruction writes its snapshot to
+// `ledger`, and each consumer entry reads it at its own CONSUMER_ACCOUNT_INDEX. A NULL ledger
+// stands for a WITNESS_RESET_INDEX slot whose address the device could not resolve.
+static void item_set_last_reset_witness(test_item_t *item,
+                                        const uint8_t *program_id,
+                                        const uint8_t *ledger,
+                                        cs_reset_consumer_t *consumers,
+                                        size_t consumer_count) {
+    item_set_last_reset_scope(item, program_id, consumers, consumer_count);
+    size_t r = item->template.account_reset_count - 1;
+    item->resets[r].scope.has_witness = true;
+    item->resolved_resets[r].witness_ledger_account = ledger;
 }
 
 // Identify the instruction the way the finalize walk does, so a reset scope can
@@ -1247,11 +1261,11 @@ static void test_reset_scope_discriminator_admits(void) {
     build_wrap_chain(&create, &transfer, &wrap);
     uint8_t other_prefix[2] = {0xEE, 0xFF};
     uint8_t wrap_prefix[2] = {0x11, 0x22};
-    cs_reset_discriminator_t discriminators[2] = {
-        {other_prefix, sizeof(other_prefix)},
-        {wrap_prefix, sizeof(wrap_prefix)},
+    cs_reset_consumer_t consumers[2] = {
+        {.discriminator = other_prefix, .discriminator_size = sizeof(other_prefix)},
+        {.discriminator = wrap_prefix, .discriminator_size = sizeof(wrap_prefix)},
     };
-    item_set_last_reset_scope(&create, PROGRAM_TOKEN, discriminators, 2);
+    item_set_last_reset_scope(&create, PROGRAM_TOKEN, consumers, 2);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1271,11 +1285,11 @@ static void test_reset_scope_empty_discriminator_admits(void) {
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
     uint8_t other_prefix[2] = {0xEE, 0xFF};
-    cs_reset_discriminator_t discriminators[2] = {
-        {other_prefix, sizeof(other_prefix)},
-        {NULL, 0},
+    cs_reset_consumer_t consumers[2] = {
+        {.discriminator = other_prefix, .discriminator_size = sizeof(other_prefix)},
+        {.discriminator = NULL, .discriminator_size = 0},
     };
-    item_set_last_reset_scope(&create, PROGRAM_TOKEN, discriminators, 2);
+    item_set_last_reset_scope(&create, PROGRAM_TOKEN, consumers, 2);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1294,8 +1308,9 @@ static void test_reset_scope_discriminator_mismatch_refused(void) {
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
     uint8_t other_prefix[2] = {0xEE, 0xFF};
-    cs_reset_discriminator_t discriminators[1] = {{other_prefix, sizeof(other_prefix)}};
-    item_set_last_reset_scope(&create, PROGRAM_TOKEN, discriminators, 1);
+    cs_reset_consumer_t consumers[1] = {
+        {.discriminator = other_prefix, .discriminator_size = sizeof(other_prefix)}};
+    item_set_last_reset_scope(&create, PROGRAM_TOKEN, consumers, 1);
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1338,8 +1353,9 @@ static void test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor
     test_item_t drain;
     build_snapshot_chain(&snapshot, &fill, &drain, PROGRAM_OTHER);
     uint8_t fill_prefix[2] = {0xA1, 0xA2};
-    cs_reset_discriminator_t discriminators[1] = {{fill_prefix, sizeof(fill_prefix)}};
-    item_set_last_reset_scope(&snapshot, PROGRAM_TOKEN, discriminators, 1);
+    cs_reset_consumer_t consumers[1] = {
+        {.discriminator = fill_prefix, .discriminator_size = sizeof(fill_prefix)}};
+    item_set_last_reset_scope(&snapshot, PROGRAM_TOKEN, consumers, 1);
 
     cs_instruction_result_t items[3] = {snapshot.result, fill.result, drain.result};
     bool survivors[3] = {false, false, false};
@@ -1370,6 +1386,201 @@ static void test_reset_scope_vouches_for_both_legs_in_scope(void) {
     assert(items[2].resolved_ports[0].account == ACCT_SOURCE);
     assert(items[2].resolved_ports[0].amount_le == AMT_100);
     assert(mock_mem_outstanding() == 0);
+}
+
+// The ledger the create writes its snapshot to, and one it does not write.
+static const uint8_t LEDGER_DECLARED[32] = {0x91};
+static const uint8_t LEDGER_OTHER[32] = {0x92};
+
+// Prefix of WRAP_DATA, which a witness consumer entry matches.
+static uint8_t WRAP_PREFIX[2] = {0x11, 0x22};
+
+// Slot of the ledger in the wrap's raw account list, after the junction.
+static const uint8_t WRAP_LEDGER_SLOT = 1;
+
+// The wrap chain with a witnessed scope: the create writes its snapshot to LEDGER_DECLARED,
+// and the wrap lists the junction then `wrap_ledger` in its raw account list.
+static void build_witness_chain(test_item_t *create,
+                                test_item_t *transfer,
+                                test_item_t *wrap,
+                                const uint8_t *wrap_ledger,
+                                cs_reset_consumer_t *consumers,
+                                size_t consumer_count) {
+    build_wrap_chain(create, transfer, wrap);
+    item_set_last_reset_witness(create, PROGRAM_TOKEN, LEDGER_DECLARED, consumers, consumer_count);
+    item_add_account(wrap, ACCT_JUNCTION);
+    item_add_account(wrap, wrap_ledger);
+}
+
+// Run the witness chain and return whether the wrap survives, that is whether the collapse was
+// refused.
+static bool witness_chain_wrap_survives(const test_item_t *create,
+                                        const test_item_t *transfer,
+                                        const test_item_t *wrap) {
+    cs_instruction_result_t items[3] = {create->result, transfer->result, wrap->result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == true);
+    assert(mock_mem_outstanding() == 0);
+    return survivors[2];
+}
+
+// The wrap reads the ledger the create wrote, so the witnessed scope vouches for it.
+static void test_reset_witness_same_ledger_admits(void) {
+    printf("  test_reset_witness_same_ledger_admits\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {{.discriminator = WRAP_PREFIX,
+                                         .discriminator_size = 2,
+                                         .consumer_account_index = WRAP_LEDGER_SLOT}};
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_DECLARED, consumers, 1);
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == false);
+}
+
+// The wrap reads another ledger, which holds a snapshot this transaction did not take.
+static void test_reset_witness_other_ledger_refused(void) {
+    printf("  test_reset_witness_other_ledger_refused\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {{.discriminator = WRAP_PREFIX,
+                                         .discriminator_size = 2,
+                                         .consumer_account_index = WRAP_LEDGER_SLOT}};
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_OTHER, consumers, 1);
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == true);
+}
+
+// A write to the ledger between the create and the wrap replaces the snapshot the wrap reads.
+static void test_reset_witness_ledger_written_between_refused(void) {
+    printf("  test_reset_witness_ledger_written_between_refused\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {{.discriminator = WRAP_PREFIX,
+                                         .discriminator_size = 2,
+                                         .consumer_account_index = WRAP_LEDGER_SLOT}};
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_DECLARED, consumers, 1);
+    item_add_writable(&transfer, LEDGER_DECLARED);
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == true);
+}
+
+// A writable slot of unknown address between the create and the wrap can be the ledger. The
+// same chain under a plain scope still collapses, so the witness alone refuses it.
+static void test_reset_witness_unknown_write_between_refused(void) {
+    printf("  test_reset_witness_unknown_write_between_refused\n");
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {{.discriminator = WRAP_PREFIX,
+                                         .discriminator_size = 2,
+                                         .consumer_account_index = WRAP_LEDGER_SLOT}};
+
+    mock_mem_reset();
+    build_wrap_chain(&create, &transfer, &wrap);
+    item_set_last_reset_scope(&create, PROGRAM_TOKEN, consumers, 1);
+    transfer.result.writable_complete = false;
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == false);
+
+    mock_mem_reset();
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_DECLARED, consumers, 1);
+    transfer.result.writable_complete = false;
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == true);
+}
+
+// An instruction between the create and the wrap names the ledger in an output port but does not
+// list it as writable, so it cannot write the ledger.
+static void test_reset_witness_port_without_writable_admits(void) {
+    printf("  test_reset_witness_port_without_writable_admits\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t writer;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {{.discriminator = WRAP_PREFIX,
+                                         .discriminator_size = 2,
+                                         .consumer_account_index = WRAP_LEDGER_SLOT}};
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_DECLARED, consumers, 1);
+    item_init(&writer);
+    item_add_port(&writer, CS_PORT_DIRECTION_INPUT, ACCT_OTHER, AMT_100);
+    item_add_port(&writer, CS_PORT_DIRECTION_OUTPUT, LEDGER_DECLARED, AMT_100);
+
+    cs_instruction_result_t items[4] = {create.result, writer.result, transfer.result, wrap.result};
+    bool survivors[4] = {false, false, false, false};
+    assert(cs_merge_engine_run(items, 4, NULL, survivors) == 0);
+    assert(survivors[2] == true);
+    assert(survivors[3] == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
+// The wrap's ledger slot holds an address the device could not resolve, which equals nothing.
+static void test_reset_witness_unknown_consumer_ledger_refused(void) {
+    printf("  test_reset_witness_unknown_consumer_ledger_refused\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {{.discriminator = WRAP_PREFIX,
+                                         .discriminator_size = 2,
+                                         .consumer_account_index = WRAP_LEDGER_SLOT}};
+    build_witness_chain(&create, &transfer, &wrap, NULL, consumers, 1);
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == true);
+}
+
+// The entry names a slot past the end of the wrap's account list.
+static void test_reset_witness_consumer_slot_out_of_range_refused(void) {
+    printf("  test_reset_witness_consumer_slot_out_of_range_refused\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {
+        {.discriminator = WRAP_PREFIX, .discriminator_size = 2, .consumer_account_index = 5}};
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_DECLARED, consumers, 1);
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == true);
+}
+
+// The create's ledger address is unknown, so no slot of the wrap can equal it.
+static void test_reset_witness_unknown_declared_ledger_refused(void) {
+    printf("  test_reset_witness_unknown_declared_ledger_refused\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[1] = {{.discriminator = WRAP_PREFIX,
+                                         .discriminator_size = 2,
+                                         .consumer_account_index = WRAP_LEDGER_SLOT}};
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_DECLARED, consumers, 1);
+    create.resolved_resets[0].witness_ledger_account = NULL;
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == true);
+}
+
+// The consumer entries are alternatives: the first reads the junction slot, the second the ledger
+// slot, and the second one admits the wrap.
+static void test_reset_witness_second_entry_admits(void) {
+    printf("  test_reset_witness_second_entry_admits\n");
+    mock_mem_reset();
+
+    test_item_t create;
+    test_item_t transfer;
+    test_item_t wrap;
+    cs_reset_consumer_t consumers[2] = {
+        {.discriminator = WRAP_PREFIX, .discriminator_size = 2, .consumer_account_index = 0},
+        {.discriminator = WRAP_PREFIX,
+         .discriminator_size = 2,
+         .consumer_account_index = WRAP_LEDGER_SLOT}};
+    build_witness_chain(&create, &transfer, &wrap, LEDGER_DECLARED, consumers, 2);
+    assert(witness_chain_wrap_survives(&create, &transfer, &wrap) == false);
 }
 
 // The shape a scoped reset has to be suppressed in: one instruction both deposits into an
@@ -4189,7 +4400,7 @@ static void test_account_field_several_values_shows_no_account(void) {
 static void test_hide_account_effects_scoped_reset(void) {
     printf("  test_hide_account_effects_scoped_reset\n");
     static uint8_t DISC_CONSUMER[1] = {0x33};
-    cs_reset_discriminator_t discriminators[1] = {{.data = DISC_CONSUMER, .size = 1}};
+    cs_reset_consumer_t consumers[1] = {{.discriminator = DISC_CONSUMER, .discriminator_size = 1}};
 
     // The ledger snapshot resets the target, scoped to one consumer program. A symmetric relay
     // producer merges into the survivor, so the survivor folds in the producer's identity while
@@ -4202,7 +4413,7 @@ static void test_hide_account_effects_scoped_reset(void) {
     item_init(&producer);
     item_init(&survivor);
     item_add_reset(&ledger, ACCT_JUNCTION, NULL);
-    item_set_last_reset_scope(&ledger, PROGRAM_TOKEN, discriminators, 1);
+    item_set_last_reset_scope(&ledger, PROGRAM_TOKEN, consumers, 1);
     item_add_hide_rule(&ledger,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
@@ -4231,7 +4442,7 @@ static void test_hide_account_effects_scoped_reset(void) {
     item_init(&producer);
     item_init(&survivor);
     item_add_reset(&ledger, ACCT_JUNCTION, NULL);
-    item_set_last_reset_scope(&ledger, PROGRAM_TOKEN, discriminators, 1);
+    item_set_last_reset_scope(&ledger, PROGRAM_TOKEN, consumers, 1);
     item_add_hide_rule(&ledger,
                        0,
                        CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
@@ -4337,6 +4548,54 @@ static void test_hide_account_effects_scoped_reset_port(void) {
     assert(scoped_reset_hidden_stays_visible(PROGRAM_OTHER, MINT_X, true) == true);
     assert(scoped_reset_hidden_stays_visible(PROGRAM_TOKEN, MINT_Y, false) == true);
     assert(scoped_reset_hidden_stays_visible(PROGRAM_TOKEN, NULL, true) == true);
+}
+
+// Run a hidden ledger snapshot with a witnessed scope against a survivor that folds in the scoped
+// consumer, the consumer reading `consumer_ledger`, and return whether the snapshot stays visible.
+static bool witnessed_reset_hidden_stays_visible(const uint8_t *consumer_ledger) {
+    printf("    witnessed_reset_hidden_stays_visible: consumer ledger 0x%02x\n",
+           consumer_ledger[0]);
+    static uint8_t DISC_CONSUMER[1] = {0x33};
+    cs_reset_consumer_t consumers[1] = {
+        {.discriminator = DISC_CONSUMER, .discriminator_size = 1, .consumer_account_index = 0}};
+
+    mock_mem_reset();
+    test_item_t ledger;
+    test_item_t producer;
+    test_item_t survivor;
+    item_init(&ledger);
+    item_init(&producer);
+    item_init(&survivor);
+    item_add_reset(&ledger, ACCT_JUNCTION, NULL);
+    item_set_last_reset_witness(&ledger, PROGRAM_TOKEN, LEDGER_DECLARED, consumers, 1);
+    item_add_hide_rule(&ledger,
+                       0,
+                       CS_HIDE_CONDITION_ACCOUNT_EFFECTS_DISPLAYED_ELSEWHERE,
+                       ACCT_JUNCTION);
+    item_set_identity(&producer, PROGRAM_TOKEN, DISC_CONSUMER, sizeof(DISC_CONSUMER));
+    item_add_account(&producer, consumer_ledger);
+    item_add_port(&producer, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_port(&producer, CS_PORT_DIRECTION_OUTPUT, ACCT_FAR, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_INPUT, ACCT_FAR, AMT_100);
+    item_add_port(&survivor, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, AMT_100);
+    // The unknown slot before the target must be skipped, not read.
+    item_add_account(&survivor, NULL);
+    item_add_account(&survivor, ACCT_JUNCTION);
+
+    cs_instruction_result_t items[3] = {ledger.result, producer.result, survivor.result};
+    bool survivors[3] = {false, false, false};
+    assert(cs_merge_engine_run(items, 3, NULL, survivors) == 0);
+    assert(survivors[1] == false);
+    assert(survivors[2] == true);
+    assert(mock_mem_outstanding() == 0);
+    return survivors[0];
+}
+
+// A witnessed snapshot is consumed only by a folded consumer that reads the ledger it wrote.
+static void test_hide_account_effects_witnessed_reset(void) {
+    printf("  test_hide_account_effects_witnessed_reset\n");
+    assert(witnessed_reset_hidden_stays_visible(LEDGER_DECLARED) == false);
+    assert(witnessed_reset_hidden_stays_visible(LEDGER_OTHER) == true);
 }
 
 // A survivor that renders the target but never re-displays a hidden value-flow effect leaves the
@@ -4831,6 +5090,29 @@ static void test_hide_applies_when_the_lost_port_was_decided(void) {
     assert(survivors[0] == false);
 }
 
+// A raw slot whose address the device could not resolve is skipped, and the slots after it are
+// still read.
+static void test_hide_account_used_elsewhere_skips_unknown_slot(void) {
+    printf("  test_hide_account_used_elsewhere_skips_unknown_slot\n");
+    mock_mem_reset();
+    test_context_t ctx;
+    context_init(&ctx, SIGNER_DEVICE);
+    test_item_t hidden;
+    test_item_t other;
+    item_init(&hidden);
+    item_init(&other);
+    item_add_port(&hidden, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, AMT_100);
+    item_add_hide_rule(&hidden, 0, CS_HIDE_CONDITION_ACCOUNT_USED_ELSEWHERE, ACCT_SOURCE);
+    item_add_account(&other, NULL);
+    item_add_account(&other, ACCT_SOURCE);
+
+    cs_instruction_result_t items[2] = {hidden.result, other.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, &ctx.context, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // Hide runs over merge survivors: an instruction that absorbed another is still hidden when
 // its rule fires post-merge.
 static void test_hide_applies_to_merge_survivor(void) {
@@ -5196,6 +5478,15 @@ int main(void) {
     test_reset_scope_does_not_vouch_for_a_foreign_survivor();
     test_reset_scope_discriminator_does_not_vouch_for_a_foreign_survivor();
     test_reset_scope_vouches_for_both_legs_in_scope();
+    test_reset_witness_same_ledger_admits();
+    test_reset_witness_other_ledger_refused();
+    test_reset_witness_ledger_written_between_refused();
+    test_reset_witness_unknown_write_between_refused();
+    test_reset_witness_port_without_writable_admits();
+    test_reset_witness_unknown_consumer_ledger_refused();
+    test_reset_witness_consumer_slot_out_of_range_refused();
+    test_reset_witness_unknown_declared_ledger_refused();
+    test_reset_witness_second_entry_admits();
     test_scoped_reset_establishes_no_known_balance();
     test_scoped_reset_drops_a_known_balance();
     test_undeclared_write_drops_a_known_balance();
@@ -5274,6 +5565,7 @@ int main(void) {
     test_inactive_port_with_unread_amount_stays_inactive();
     test_unread_reset_value_vouches_for_no_account();
     test_hide_applies_when_the_lost_port_was_decided();
+    test_hide_account_used_elsewhere_skips_unknown_slot();
     test_intent_less_removal_needs_empty_ports();
     test_intent_less_removal_refused_on_a_pinned_instruction();
     test_active_when_truncated_mint_predicate();
@@ -5303,6 +5595,7 @@ int main(void) {
     test_hide_account_effects_scoped_reset();
     test_hide_account_effects_reset_domain();
     test_hide_account_effects_scoped_reset_port();
+    test_hide_account_effects_witnessed_reset();
     test_hide_account_effects_represented_not_covered();
     test_hide_account_effects_no_effect_represented_hides();
     test_hide_account_effects_coverer_hidden_earlier();
