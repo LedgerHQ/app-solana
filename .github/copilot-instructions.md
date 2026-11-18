@@ -202,7 +202,9 @@ The following patterns are STRICLY forbidden and shall never be used :
 - `src/handle_sign_message_preview.{c,h}` - Delayed signing
 - `libsol/message.c` - Core parser
 - `libsol/transaction_summary.c` - UI summary
-- `doc/api.md` - APDU protocol spec
+- `doc/api.md` - APDU protocol documentation
+
+Point of attention: the files in `doc/` are NOT specification, they are a documentation of the code to maintain alongside it and have NO MORE authority than the code itself.
 
 ## Common Issues
 
