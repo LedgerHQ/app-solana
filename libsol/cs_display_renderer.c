@@ -1431,6 +1431,44 @@ static int override_account_leaf(const cs_instruction_result_t *instruction,
     return 0;
 }
 
+static bool field_formats_port_amount(const cs_display_field_t *display_field) {
+    bool formats_amount = false;
+    if (display_field->argument.param_type == CS_PARAM_TYPE_AMOUNT ||
+        display_field->argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT ||
+        display_field->argument.param_type == CS_PARAM_TYPE_UNIT) {
+        formats_amount = true;
+    }
+    PRINTF("field_formats_port_amount: param_type=%d formats_amount=%d\n",
+           display_field->argument.param_type,
+           formats_amount);
+    return formats_amount;
+}
+
+static bool port_keeps_instruction_figure(const cs_resolved_port_t *amount_port,
+                                          const idl_resolved_leaf_t *leaf) {
+    bool matches = false;
+    if (amount_port->units != CS_PORT_UNITS_ORIGINAL) {
+        PRINTF("port_keeps_instruction_figure: port units=%d\n", amount_port->units);
+    } else if (leaf->value == NULL || amount_port->amount_leaf_kind != leaf->kind ||
+               amount_port->amount_size != leaf->value_size) {
+        PRINTF("port_keeps_instruction_figure: port kind=%d size=%u, leaf kind=%d size=%u\n",
+               amount_port->amount_leaf_kind,
+               (unsigned) amount_port->amount_size,
+               leaf->kind,
+               (unsigned) leaf->value_size);
+    } else if (memcmp(amount_port->amount_le, leaf->value, leaf->value_size) != 0) {
+        PRINTF("port_keeps_instruction_figure: port=%.*H leaf=%.*H\n",
+               (int) amount_port->amount_size,
+               amount_port->amount_le,
+               (int) leaf->value_size,
+               leaf->value);
+    } else {
+        PRINTF("port_keeps_instruction_figure: port carries the field's own figure\n");
+        matches = true;
+    }
+    return matches;
+}
+
 // Override an ARGUMENT_PATH field's amount and mint from a value-flow port. Returns -1 when
 // the field cannot show the port's figure in the units the figure is measured in.
 static int override_amount_leaf(const cs_instruction_result_t *instruction,
@@ -1438,23 +1476,32 @@ static int override_amount_leaf(const cs_instruction_result_t *instruction,
                                 idl_resolved_leaf_t *override_leaf,
                                 const idl_resolved_leaf_t **leaf,
                                 const uint8_t **mint) {
+    const cs_resolved_port_t *amount_port = find_port_by_argument_path(
+        instruction->template,
+        instruction->resolved_ports,
+        instruction->resolved_port_count,
+        display_field->argument.path,
+        display_field->argument.path_size);
+    bool formats_amount = field_formats_port_amount(display_field);
+    // Any other formatter shows the instruction data as it stands, so it is only right while
+    // the port still carries that same figure.
+    if (amount_port != NULL && !formats_amount &&
+        !port_keeps_instruction_figure(amount_port, *leaf)) {
+        PRINTF("override_amount_leaf: param_type=%d cannot show the figure of its port\n",
+               display_field->argument.param_type);
+        return -1;
+    }
+
     int status = 0;
-    const cs_resolved_port_t *amount_port = NULL;
-    if (display_field->argument.param_type == CS_PARAM_TYPE_AMOUNT ||
-        display_field->argument.param_type == CS_PARAM_TYPE_TOKEN_AMOUNT) {
-        amount_port = find_port_by_argument_path(instruction->template,
-                                                 instruction->resolved_ports,
-                                                 instruction->resolved_port_count,
-                                                 display_field->argument.path,
-                                                 display_field->argument.path_size);
-        if (amount_port != NULL) {
-            memcpy(override_leaf, *leaf, sizeof(*override_leaf));
-            override_leaf->value = amount_port->amount_le;
-            override_leaf->value_size = amount_port->amount_size;
-            override_leaf->kind = amount_port->amount_leaf_kind;
-            *leaf = override_leaf;
-            PRINTF("override_amount_leaf: amount field overridden by port\n");
-        }
+    if (amount_port != NULL && formats_amount) {
+        memcpy(override_leaf, *leaf, sizeof(*override_leaf));
+        override_leaf->value = amount_port->amount_le;
+        override_leaf->value_size = amount_port->amount_size;
+        override_leaf->kind = amount_port->amount_leaf_kind;
+        *leaf = override_leaf;
+        PRINTF("override_amount_leaf: amount field overridden by port\n");
+    } else {
+        PRINTF("override_amount_leaf: field keeps its own figure\n");
     }
     if (amount_port != NULL && amount_port->units != CS_PORT_UNITS_ORIGINAL) {
         PRINTF("override_amount_leaf: amount port units=%d\n", amount_port->units);

@@ -3139,13 +3139,15 @@ static void test_override_amount_on_token_amount_field(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// Render one amount field fed by a port in the `units` state a merge left it in. The field's
-// own mint is AAA and the port states BBB, both at 6 decimals, and the port's figure is 1.5.
+// Render one field fed by a port in the `units` state a merge left it in. The field's own mint
+// is AAA and the port states BBB, both at 6 decimals. The field reads 1.0 from the instruction
+// data, and the port carries 1.5 when `figure_merged`, 1.0 otherwise.
 // Returns the renderer status and copies the rendered value on success.
 static int render_merged_amount(uint8_t param_type,
                                 uint8_t mint_source,
                                 bool has_decimals,
                                 uint8_t units,
+                                bool figure_merged,
                                 char *value_out,
                                 size_t value_out_size) {
     mock_mem_reset();
@@ -3159,6 +3161,7 @@ static int render_merged_amount(uint8_t param_type,
     memset(port_mint, 0xBB, 32);
     mock_dynamic_token_info_set(port_mint, "BBB", 6);
     uint8_t path[] = {0x00};
+    char unit_symbol[] = "AAA";
 
     RENDER_TEST_TEMPLATE(template);
     template.operation_type = "Swap";
@@ -3175,8 +3178,13 @@ static int render_merged_amount(uint8_t param_type,
         template.display_fields[0]
             .argument.format.token_amount.decimals.source = CS_VALUE_SOURCE_CONSTANT;
         template.display_fields[0].argument.format.token_amount.decimals.constant = 6;
-    } else {
+    } else if (param_type == CS_PARAM_TYPE_UNIT) {
+        template.display_fields[0].argument.format.unit.symbol = unit_symbol;
+        template.display_fields[0].argument.format.unit.decimals = 6;
+    } else if (param_type == CS_PARAM_TYPE_AMOUNT) {
         template.display_fields[0].argument.format.amount.decimals = 6;
+    } else {
+        printf("render_merged_amount: param_type=%u takes no format\n", param_type);
     }
     template.display_field_count = 1;
 
@@ -3192,6 +3200,9 @@ static int render_merged_amount(uint8_t param_type,
 
     uint8_t field_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
     uint8_t port_amount[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};   // 1_500_000
+    if (!figure_merged) {
+        memcpy(port_amount, field_amount, sizeof(port_amount));
+    }
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
     set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
@@ -3234,6 +3245,7 @@ static void test_rewritten_units_follow_the_amount_port(void) {
                                 CS_TOKEN_MINT_ACCOUNT_INDEX,
                                 false,
                                 CS_PORT_UNITS_REWRITTEN,
+                                true,
                                 value,
                                 sizeof(value)) == 0);
     assert(strcmp(value, "1.5 BBB") == 0);
@@ -3241,6 +3253,7 @@ static void test_rewritten_units_follow_the_amount_port(void) {
                                 CS_TOKEN_MINT_ACCOUNT_INDEX,
                                 false,
                                 CS_PORT_UNITS_ORIGINAL,
+                                true,
                                 value,
                                 sizeof(value)) == 0);
     assert(strcmp(value, "1.5 AAA") == 0);
@@ -3255,32 +3268,87 @@ static void test_rewritten_units_refused_under_fixed_units(void) {
                                 CS_TOKEN_MINT_NATIVE,
                                 false,
                                 CS_PORT_UNITS_REWRITTEN,
+                                true,
                                 value,
                                 sizeof(value)) == -1);
     assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
                                 CS_TOKEN_MINT_CONSTANT,
                                 false,
                                 CS_PORT_UNITS_REWRITTEN,
+                                true,
                                 value,
                                 sizeof(value)) == -1);
     assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
                                 CS_TOKEN_MINT_NONE,
                                 false,
                                 CS_PORT_UNITS_REWRITTEN,
+                                true,
                                 value,
                                 sizeof(value)) == -1);
     assert(render_merged_amount(CS_PARAM_TYPE_TOKEN_AMOUNT,
                                 CS_TOKEN_MINT_ACCOUNT_INDEX,
                                 true,
                                 CS_PORT_UNITS_REWRITTEN,
+                                true,
                                 value,
                                 sizeof(value)) == -1);
     assert(render_merged_amount(CS_PARAM_TYPE_AMOUNT,
                                 CS_TOKEN_MINT_NONE,
                                 false,
                                 CS_PORT_UNITS_REWRITTEN,
+                                true,
                                 value,
                                 sizeof(value)) == -1);
+    assert(render_merged_amount(CS_PARAM_TYPE_UNIT,
+                                CS_TOKEN_MINT_NONE,
+                                false,
+                                CS_PORT_UNITS_REWRITTEN,
+                                true,
+                                value,
+                                sizeof(value)) == -1);
+}
+
+// A unit field reading a port amount shows the figure a merge moved onto that port.
+static void test_unit_field_shows_the_merged_figure(void) {
+    printf("  test_unit_field_shows_the_merged_figure\n");
+    char value[32];
+    assert(render_merged_amount(CS_PARAM_TYPE_UNIT,
+                                CS_TOKEN_MINT_NONE,
+                                false,
+                                CS_PORT_UNITS_ORIGINAL,
+                                true,
+                                value,
+                                sizeof(value)) == 0);
+    assert(strcmp(value, "1.5 AAA") == 0);
+}
+
+// A raw field reading a port amount shows the instruction data, so the renderer refuses it
+// once a merge changed the figure or the units of that port.
+static void test_raw_field_refuses_a_merged_port(void) {
+    printf("  test_raw_field_refuses_a_merged_port\n");
+    char value[32];
+    assert(render_merged_amount(CS_PARAM_TYPE_RAW,
+                                CS_TOKEN_MINT_NONE,
+                                false,
+                                CS_PORT_UNITS_ORIGINAL,
+                                true,
+                                value,
+                                sizeof(value)) == -1);
+    assert(render_merged_amount(CS_PARAM_TYPE_RAW,
+                                CS_TOKEN_MINT_NONE,
+                                false,
+                                CS_PORT_UNITS_REWRITTEN,
+                                false,
+                                value,
+                                sizeof(value)) == -1);
+    assert(render_merged_amount(CS_PARAM_TYPE_RAW,
+                                CS_TOKEN_MINT_NONE,
+                                false,
+                                CS_PORT_UNITS_ORIGINAL,
+                                false,
+                                value,
+                                sizeof(value)) == 0);
+    assert(strcmp(value, "1000000") == 0);
 }
 
 // A port whose figure is measured in another token than it states has no units to show it
@@ -3292,6 +3360,7 @@ static void test_split_units_refused(void) {
                                 CS_TOKEN_MINT_ACCOUNT_INDEX,
                                 false,
                                 CS_PORT_UNITS_SPLIT,
+                                true,
                                 value,
                                 sizeof(value)) == -1);
 }
@@ -3923,6 +3992,8 @@ int main(void) {
     test_override_multi_field_isolation();
     test_rewritten_units_follow_the_amount_port();
     test_rewritten_units_refused_under_fixed_units();
+    test_unit_field_shows_the_merged_figure();
+    test_raw_field_refuses_a_merged_port();
     test_split_units_refused();
     test_rewritten_slot_port_refused();
     test_multi_instruction_flat_layout();
