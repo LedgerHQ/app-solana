@@ -42,7 +42,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_success_status",
@@ -67,7 +67,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_success_status",
@@ -95,7 +95,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_success_status",
@@ -144,7 +144,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_error_status",
@@ -167,7 +167,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_error_status",
@@ -211,7 +211,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_success_status",
@@ -245,7 +245,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_error_status",
@@ -276,7 +276,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_error_status",
@@ -303,7 +303,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_error_status",
@@ -335,7 +335,7 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
                                        test_case_name="delayed_signing_common_error_status",
