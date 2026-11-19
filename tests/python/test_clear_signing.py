@@ -5056,11 +5056,11 @@ def test_clear_signing_delayed_sign_valid(backend, sol, navigator,
     assert len(signature) == 64
     verify_signature(from_public_key, final_message, signature)
 
-    # Dismiss the "Transaction signed" status screen shown by delayed sign
+    # Leave the "Transaction signed" status screen shown by delayed sign
     if backend.device.is_nano:
         dismiss_instructions = [NavInsID.BOTH_CLICK]
     else:
-        dismiss_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+        dismiss_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
     navigator.navigate_and_compare(
         path=root_pytest_dir,
         instructions=dismiss_instructions,
@@ -5213,7 +5213,7 @@ def _status_dismiss_instructions(backend) -> list:
     if backend.device.is_nano:
         instructions = [NavInsID.BOTH_CLICK]
     else:
-        instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+        instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
     return instructions
 
 

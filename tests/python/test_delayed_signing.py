@@ -42,10 +42,10 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_success_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
     def test_delayed_signing_v1_valid_flow(self, sol, backend, scenario_navigator, navigator, root_pytest_dir, test_name):
@@ -67,10 +67,10 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_success_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
     def test_delayed_signing_two_consecutive_flows(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
@@ -95,10 +95,10 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_success_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
         # Second flow - different amount AND different blockhash
@@ -118,10 +118,10 @@ class TestDelayedSigning:
 
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_success_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
-    def test_delayed_signing_preview_refused(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+    def test_delayed_signing_preview_refused(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
         """Test delayed signing fails when preview was refused"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
@@ -133,6 +133,9 @@ class TestDelayedSigning:
                 scenario_navigator.review_reject(path=root_pytest_dir)
         assert e.value.status == ErrorType.USER_CANCEL
 
+        # Clear the preview rejection status before the delayed sign
+        backend.wait_for_home_screen()
+
         # Try delayed signing - should fail (no preview stored)
         final_msg = Message([instruction])
         final_tx = final_msg.serialize()
@@ -141,16 +144,13 @@ class TestDelayedSigning:
             sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, final_tx)
         assert e.value.status == ErrorType.SOLANA_DELAYED_PREVIEW_NOT_FOUND
 
-        if backend.device.is_nano:
-            validation_instructions = [NavInsID.BOTH_CLICK]
-        else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+        # No preview is armed, so the delayed sign shows no status
         navigator.navigate_and_compare(path=root_pytest_dir,
-                                       instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_error_status",
+                                       instructions=[],
+                                       test_case_name=test_name + "_home",
                                        screen_change_before_first_instruction=False)
 
-    def test_delayed_signing_abandoned(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+    def test_delayed_signing_abandoned(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
         """Test that another APDU after an approved preview replaces the spinner with a rejection"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
@@ -167,10 +167,10 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_error_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
         final_tx = Message([instruction], recent_blockhash=bytes([1] * 32)).serialize()
@@ -191,7 +191,7 @@ class TestDelayedSigning:
             sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, final_tx)
         assert e.value.status == ErrorType.SOLANA_DELAYED_PREVIEW_NOT_FOUND
 
-    def test_delayed_signing_twice_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+    def test_delayed_signing_twice_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
         """Test that using delayed signing twice without new preview fails"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
@@ -211,10 +211,10 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_success_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
         # Second delayed sign - should fail (preview cleared)
@@ -222,7 +222,7 @@ class TestDelayedSigning:
             sol.sign_previewed_message(SOL.SOL_PACKED_DERIVATION_PATH, final_tx)
         assert e.value.status == ErrorType.SOLANA_DELAYED_PREVIEW_NOT_FOUND
 
-    def test_delayed_signing_different_amount_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+    def test_delayed_signing_different_amount_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
         """Test attack: different amount in delayed message"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
@@ -245,13 +245,13 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_error_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
-    def test_delayed_signing_different_recipient_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+    def test_delayed_signing_different_recipient_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
         """Test attack: different recipient in delayed message"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
@@ -276,13 +276,13 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_error_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
-    def test_delayed_signing_different_derivation_path_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+    def test_delayed_signing_different_derivation_path_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
         """Test attack: different derivation path in delayed message"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
@@ -303,13 +303,13 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_error_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
 
-    def test_delayed_signing_different_message_length_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir):
+    def test_delayed_signing_different_message_length_fails(self, sol, backend, navigator, scenario_navigator, root_pytest_dir, test_name):
         """Test attack: different message structure/length"""
         from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
 
@@ -335,8 +335,8 @@ class TestDelayedSigning:
         if backend.device.is_nano:
             validation_instructions = [NavInsID.BOTH_CLICK]
         else:
-            validation_instructions = [NavInsID.USE_CASE_STATUS_DISMISS]
+            validation_instructions = [NavInsID.WAIT_FOR_HOME_SCREEN]
         navigator.navigate_and_compare(path=root_pytest_dir,
                                        instructions=validation_instructions,
-                                       test_case_name="delayed_signing_common_error_status",
+                                       test_case_name=test_name + "_status",
                                        screen_change_before_first_instruction=False)
