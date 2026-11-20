@@ -30,8 +30,31 @@ DEFAULT_TX_CHECK_PARAMS = {
     "chain_id": SOLANA_MAINNET_CHAIN_ID,
     "risk": 0,
     "category": 0,
-    "tiny_url": "https://ledger.com/tx",
+    "tiny_url": "ledger.com/tx",
 }
+
+
+# TODO: add "sdk_apdu" once the app enables the SDK APDU (ENABLE_TX_CHECK_APDU)
+@pytest.fixture(autouse=True, params=["app_apdu"])
+def tx_check_transport(request):
+    """Select the Transaction Check APDU: the app one, or the SDK one (CLA 0xB0)"""
+    SolanaClient.sdk_tx_check = request.param == "sdk_apdu"
+    yield
+    SolanaClient.sdk_tx_check = False
+
+
+def disabled_sw() -> int:
+    """Status word of a descriptor received while Transaction Check is disabled"""
+    if SolanaClient.sdk_tx_check:
+        return ErrorType.SDK_COMMAND_CODE_NOT_SUPPORTED
+    return ErrorType.SDK_NOT_SUPPORTED
+
+
+def unsupported_sw() -> int:
+    """Status word of a Transaction Check APDU on a device without the feature"""
+    if SolanaClient.sdk_tx_check:
+        return ErrorType.SDK_INVALID_CLA
+    return ErrorType.UNIMPLEMENTED_INSTRUCTION
 
 
 class TestTransactionCheck:
@@ -42,7 +65,7 @@ class TestTransactionCheck:
             pytest.skip("Transaction Check not supported on Nano devices")
         with pytest.raises(ExceptionRAPDU) as e:
             sol.provide_transaction_check(**DEFAULT_TX_CHECK_PARAMS)
-        assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
+        assert e.value.status == disabled_sw()
 
     def test_transaction_check_state_cleared_after_sign(self, backend, sol: SolanaClient,
                                                         navigation_helper, scenario_navigator, test_name):
@@ -66,7 +89,7 @@ class TestTransactionCheck:
                                       chain_id=SOLANA_MAINNET_CHAIN_ID,
                                       risk=0,
                                       category=0,
-                                      tiny_url="https://ledger.com/tx")
+                                      tiny_url="ledger.com/tx")
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
             scenario_navigator.review_approve(test_name=test_name + "_first_sign")
@@ -96,7 +119,7 @@ class TestTransactionCheck:
                 chain_id=chain_id,
                 risk=risk,
                 category=0,
-                tiny_url="https://ledger.com/tx"
+                tiny_url="ledger.com/tx"
             )
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
@@ -130,7 +153,7 @@ class TestTransactionCheck:
                 chain_id=chain_id,
                 risk=risk,
                 category=0,
-                tiny_url="https://ledger.com/tx"
+                tiny_url="ledger.com/tx"
             )
 
         with pytest.raises(ExceptionRAPDU) as e:
@@ -211,7 +234,7 @@ class TestTransactionCheck:
         # Verify it's actually off: TX check APDU must be rejected
         with pytest.raises(ExceptionRAPDU) as e:
             sol.provide_transaction_check(**DEFAULT_TX_CHECK_PARAMS)
-        assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
+        assert e.value.status == disabled_sw()
 
     def test_transaction_check_with_hook_warning(self, backend, sol: SolanaClient,
                                                  navigation_helper, scenario_navigator):
@@ -262,7 +285,7 @@ class TestTransactionCheck:
                                       chain_id=SOLANA_MAINNET_CHAIN_ID,
                                       risk=1,
                                       category=0x03,
-                                      tiny_url="https://ledger.com/tx")
+                                      tiny_url="ledger.com/tx")
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
             scenario_navigator.review_approve_with_warning(nb_warnings=3)
@@ -281,7 +304,7 @@ class TestTransactionCheck:
         # Verify it's actually off: TX check APDU must be rejected
         with pytest.raises(ExceptionRAPDU) as e:
             sol.provide_transaction_check(**DEFAULT_TX_CHECK_PARAMS)
-        assert e.value.status == ErrorType.SDK_NOT_SUPPORTED
+        assert e.value.status == disabled_sw()
 
         # -- Step 3: Toggle back ON (no consent screen, already opted in) --
         navigation_helper.enable_transaction_check(has_opt_in_modal=False, suffix="_toggle_on_no_consent")
@@ -296,7 +319,7 @@ class TestTransactionCheck:
                                       chain_id=SOLANA_MAINNET_CHAIN_ID,
                                       risk=1,
                                       category=0x03,
-                                      tiny_url="https://ledger.com/tx")
+                                      tiny_url="ledger.com/tx")
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
             scenario_navigator.review_approve_with_warning(test_name=test_name + "_risk_tx")
@@ -307,7 +330,7 @@ class TestTransactionCheck:
                                       chain_id=SOLANA_MAINNET_CHAIN_ID,
                                       risk=2,
                                       category=0x02,
-                                      tiny_url="https://ledger.com/tx")
+                                      tiny_url="ledger.com/tx")
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
             scenario_navigator.review_approve_with_warning(test_name=test_name + "_threat_tx")
@@ -318,14 +341,14 @@ class TestTransactionCheck:
             pytest.skip("This test is exclusive to Nano devices")
         with pytest.raises(ExceptionRAPDU) as e:
             sol.provide_transaction_check(**DEFAULT_TX_CHECK_PARAMS)
-        assert e.value.status == ErrorType.UNIMPLEMENTED_INSTRUCTION
+        assert e.value.status == unsupported_sw()
 
     def test_transaction_check_opt_in_rejected_on_nano(self, backend, sol: SolanaClient):
         if not backend.device.is_nano:
             pytest.skip("This test is exclusive to Nano devices")
         with pytest.raises(ExceptionRAPDU) as e:
             sol.request_transaction_check_opt_in()
-        assert e.value.status == ErrorType.UNIMPLEMENTED_INSTRUCTION
+        assert e.value.status == unsupported_sw()
 
 
 class TestTransactionCheckBlindSigning:
@@ -364,7 +387,7 @@ class TestTransactionCheckBlindSigning:
                 chain_id=SOLANA_MAINNET_CHAIN_ID,
                 risk=risk,
                 category=0,
-                tiny_url="https://ledger.com/tx"
+                tiny_url="ledger.com/tx"
             )
 
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message_data):
@@ -410,7 +433,7 @@ class TestTransactionCheckOffchainMessage:
             chain_id=SOLANA_MAINNET_CHAIN_ID,
             risk=2,
             category=0x02,
-            tiny_url="https://ledger.com/tx"
+            tiny_url="ledger.com/tx"
         )
 
         # Now sign an offchain message - must not show any W3C warning despite stale TX check data

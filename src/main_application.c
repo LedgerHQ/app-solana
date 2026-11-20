@@ -24,7 +24,7 @@
 #include "handle_provide_trusted_info.h"
 #include "handle_provide_dynamic_descriptor.h"
 #include "handle_provide_gating_descriptor.h"
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
 #include "handle_provide_transaction_check.h"
 #endif
 #include "clear_signing/handle_provide_instruction_info.h"
@@ -119,7 +119,7 @@ static int handle_apdu(int rx) {
             G_io_apdu_buffer[offset++] = MAJOR_VERSION;
             G_io_apdu_buffer[offset++] = MINOR_VERSION;
             G_io_apdu_buffer[offset++] = PATCH_VERSION;
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
             G_io_apdu_buffer[offset++] = N_storage.settings.tx_check_opt_in;
             G_io_apdu_buffer[offset++] = N_storage.settings.tx_check_enable;
 #endif
@@ -167,7 +167,7 @@ static int handle_apdu(int rx) {
         case InsTrustedInfoProvideDynamicDescriptor:
             return handle_provide_dynamic_descriptor();
 
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
         case InsProvideTransactionCheck:
             if (G_called_from_swap) {
                 PRINTF("Transaction check mode not supported in swap context\n");
@@ -234,7 +234,7 @@ void nv_app_state_init() {
         storage.settings.allow_blind_sign = BlindSignDisabled;
         storage.settings.pubkey_display = PubkeyDisplayLong;
         storage.settings.display_mode = DisplayModeUser;
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
         storage.settings.tx_check_enable = 0;
         storage.settings.tx_check_opt_in = 0;
 #endif

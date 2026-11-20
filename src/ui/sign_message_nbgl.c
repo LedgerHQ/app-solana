@@ -22,7 +22,7 @@
 #include "ui_api.h"
 #include "utils.h"
 
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
 #include "handle_provide_transaction_check.h"
 #endif
 
@@ -194,7 +194,7 @@ static void reset_signing_context(void) {
     cs_session_reset();
     reset_trusted_info();
     reset_dynamic_token_info();
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     clear_transaction_check();
 #endif
     reset_gating_descriptor();
@@ -265,15 +265,18 @@ static void init_review_content(nbgl_opType_t operation_type,
 
 // Returns the appropriate confirmation text based on warning bits.
 static const char *maybe_warning_confirmation(const char *default_confirmation) {
-    if (G_warning.predefinedSet & SET_BIT(W3C_THREAT_DETECTED_WARN)) {
-        PRINTF("Transaction_Check threat detected, override confirmation text\n");
-        return "Accept threat and sign";
-    } else if (G_warning.predefinedSet & SET_BIT(W3C_RISK_DETECTED_WARN)) {
-        PRINTF("Transaction_Check risk detected, override confirmation text\n");
-        return "Accept risk and sign";
-    } else {
-        return default_confirmation;
+    static char text[64];
+
+    if (default_confirmation == NULL) {
+        return NULL;
     }
+    int written = snprintf(text,
+                           sizeof(text),
+                           "%s %s",
+                           nbgl_useCaseGetSignPrefix(&G_warning),
+                           default_confirmation);
+    LEDGER_ASSERT((written > 0) && ((size_t) written < sizeof(text)), "Confirmation truncated");
+    return text;
 }
 
 void ui_reset_gating_screen(void) {
@@ -320,7 +323,7 @@ static void start_blind_signing_ui(const char *review_title, const char *confirm
     if (G_operation_type == TYPE_TRANSACTION) {
         set_gating_warning();
     }
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     if (G_operation_type == TYPE_TRANSACTION) {
         PRINTF("Applying transaction check report to blind signing review\n");
         apply_transaction_check_report(&G_warning,
@@ -344,7 +347,7 @@ static void start_blind_signing_ui(const char *review_title, const char *confirm
 // This function handles post warnings UI for both onchain and offchain message
 // signing
 static void start_message_signing_review(void) {
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     if (G_operation_type == TYPE_TRANSACTION) {
         PRINTF("Applying transaction check report to transaction review\n");
         apply_transaction_check_report(&G_warning,
@@ -369,52 +372,53 @@ static void start_message_signing_review(void) {
             case TRANSACTION_TYPE_SOL_TRANSFER:
                 review_title = "Review transaction to send SOL";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Sign transaction to send SOL?";
+                confirmation_text = "transaction to send SOL?";
 #endif
                 break;
             case TRANSACTION_TYPE_SPL_TRANSFER:
                 review_title = "Review transaction to send tokens";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Sign transaction to send tokens?";
+                confirmation_text = "transaction to send tokens?";
 #endif
                 break;
             case TRANSACTION_TYPE_SOL_STAKING:
                 review_title = "Review transaction to delegate stake";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Sign transaction to delegate stake?";
+                confirmation_text = "transaction to delegate stake?";
 #endif
                 break;
             case TRANSACTION_TYPE_SOL_DEACTIVATE_STAKE:
                 review_title = "Review transaction to deactivate stake";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Sign transaction to deactivate stake?";
+                confirmation_text = "transaction to deactivate stake?";
 #endif
                 break;
             case TRANSACTION_TYPE_SOL_ACTIVATE_STAKE:
                 review_title = "Review transaction to activate stake";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Sign transaction to activate stake?";
+                confirmation_text = "transaction to activate stake?";
 #endif
                 break;
             case TRANSACTION_TYPE_SOL_WITHDRAW:
                 review_title = "Review transaction to withdraw SOL";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Sign transaction to withdraw SOL?";
+                confirmation_text = "transaction to withdraw SOL?";
 #endif
                 break;
             case TRANSACTION_TYPE_BLIND_SIGNING:
+                G_warning.predefinedSet |= SET_BIT(BLIND_SIGNING_WARN);
                 review_title = "Review transaction";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Accept risk and sign transaction?";
+                confirmation_text = "transaction?";
 #else
-                confirmation_text = "Accept risk and sign transaction";
+                confirmation_text = "transaction";
 #endif
                 break;
             case TRANSACTION_TYPE_OTHER:
             default:
                 review_title = "Review transaction";
 #ifdef SCREEN_SIZE_WALLET
-                confirmation_text = "Sign transaction?";
+                confirmation_text = "transaction?";
 #endif
                 break;
         }
@@ -423,7 +427,7 @@ static void start_message_signing_review(void) {
         icon = &ICON_REVIEW;
         review_title = "Review message";
 #ifdef SCREEN_SIZE_WALLET
-        confirmation_text = "Sign message?";
+        confirmation_text = "message?";
 #endif
     }
 
@@ -560,7 +564,7 @@ void start_sign_message_ui(size_t num_summary_steps) {
     init_review_content(TYPE_TRANSACTION, num_summary_steps, false);
 
     if (transaction_summary_is_blind_signing()) {
-        start_blind_signing_ui("Review transaction", "Accept risk and sign transaction?");
+        start_blind_signing_ui("Review transaction", "transaction?");
     } else {
         G_next_token_warning = TOKEN_WARNING_UNKNOWN_OWNER;
         show_next_token_warning();
@@ -578,10 +582,10 @@ void start_sign_offchain_message_ui(bool is_clear_signable,
         start_message_signing_review();
     } else if (!is_ascii) {
         PRINTF("Non-ASCII message, blind signing required\n");
-        start_blind_signing_ui("Review UTF-8 message", "Accept risk and sign UTF-8 message");
+        start_blind_signing_ui("Review UTF-8 message", "UTF-8 message");
     } else {
         PRINTF("Message text out of review reach, blind signing required\n");
-        start_blind_signing_ui("Review message", "Accept risk and sign message");
+        start_blind_signing_ui("Review message", "message");
     }
 }
 
@@ -678,7 +682,7 @@ int ui_clear_signing_review(void) {
     }
 
     explicit_bzero(&G_warning, sizeof(nbgl_warning_t));
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     PRINTF("Applying transaction check report to clear signing review\n");
     // The prompt APDU carries no payload: the report is validated against the transaction
     // and the derivation path captured when the session opened.
@@ -696,7 +700,7 @@ int ui_clear_signing_review(void) {
     if (instruction_count == 1) {
         const cs_display_instruction_t *instruction = cs_display_renderer_instruction(0);
         static char review_title[96];
-        static char finish_title[96];
+        static char finish_title[128];
         int written;
         written = snprintf(review_title,
                            sizeof(review_title),
@@ -708,7 +712,8 @@ int ui_clear_signing_review(void) {
         }
         written = snprintf(finish_title,
                            sizeof(finish_title),
-                           "Sign transaction to %s?",
+                           "%s transaction to %s?",
+                           nbgl_useCaseGetSignPrefix(&G_warning),
                            instruction->intent);
         if (written < 0 || (size_t) written >= sizeof(finish_title)) {
             PRINTF("finish_title truncated: intent '%s' too long\n", instruction->intent);
@@ -720,7 +725,7 @@ int ui_clear_signing_review(void) {
                                    review_title,
                                    NULL,
 #ifdef SCREEN_SIZE_WALLET
-                                   maybe_warning_confirmation(finish_title),
+                                   finish_title,
 #else
                                    NULL,
 #endif
@@ -728,20 +733,19 @@ int ui_clear_signing_review(void) {
                                    &G_warning,
                                    ui_signing_review_choice);
     } else {
-        nbgl_useCaseAdvancedReview(
-            TYPE_TRANSACTION,
-            &G_content,
-            &ICON_SIGN_MENU,
-            "Review transaction",
-            NULL,
+        nbgl_useCaseAdvancedReview(TYPE_TRANSACTION,
+                                   &G_content,
+                                   &ICON_SIGN_MENU,
+                                   "Review transaction",
+                                   NULL,
 #ifdef SCREEN_SIZE_WALLET
-            maybe_warning_confirmation("Sign transaction on the Solana network?"),
+                                   maybe_warning_confirmation("transaction on the Solana network?"),
 #else
-            NULL,
+                                   NULL,
 #endif
-            NULL,
-            &G_warning,
-            ui_signing_review_choice);
+                                   NULL,
+                                   &G_warning,
+                                   ui_signing_review_choice);
     }
     return 0;
 }

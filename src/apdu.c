@@ -47,7 +47,7 @@ static int parse_apdu_header(const uint8_t *apdu_message,
         case InsTrustedInfoGetChallenge:
         case InsTrustedInfoProvideInfo:
         case InsTrustedInfoProvideDynamicDescriptor:
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
         case InsProvideTransactionCheck:
 #endif
         case InsProvideInstructionSubstructure:
@@ -121,7 +121,7 @@ static bool split_allowed_for_instruction(uint8_t instruction) {
             instruction == InsProvideAltResolution ||
             instruction == InsProvideTrustedName ||
             instruction == InsProvideGatingDescriptor
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
             || instruction == InsProvideTransactionCheck
 #endif
     );
@@ -140,7 +140,7 @@ static bool instruction_with_derivation_path_in_first_apdu(uint8_t instruction) 
             instruction != InsProvideAltResolution &&
             instruction != InsProvideTrustedName &&
             instruction != InsProvideGatingDescriptor
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
             && instruction != InsProvideTransactionCheck
 #endif
     );

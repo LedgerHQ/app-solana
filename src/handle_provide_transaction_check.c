@@ -1,6 +1,6 @@
-#include "feature_transaction_check.h"
+#include "handle_provide_transaction_check.h"
 
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
 
 #include <os.h>
 #include <stdint.h>
@@ -8,115 +8,71 @@
 
 #include "apdu.h"
 #include "globals.h"
-#include "handle_provide_transaction_check.h"
 #include "io.h"
 #include "utils.h"
-#include "transaction_check_ui.h"
+#include "ui_api.h"
 #include "reply.h"
+#include "transaction_check_entrypoints.h"
 
-typedef struct transaction_check_info_s {
-    bool received;
-    uint8_t tx_hash[TRANSACTION_CHECK_HASH_SIZE];
-    char address[TRANSACTION_CHECK_MAX_ADDRESS_SIZE + 1];
-    char provider_msg[TRANSACTION_CHECK_MSG_SIZE + 1];
-    char tiny_url[TRANSACTION_CHECK_URL_SIZE + 1];
-    char partner[TRANSACTION_CHECK_PARTNER_SIZE + 1];
-    transaction_check_risk_t risk;
-    transaction_check_type_t type;
-    transaction_check_category_t category;
-    uint64_t chain_id;
-    bool chain_id_received;
-} transaction_check_info_t;
+// Shortest base58 encoding of a public key: one '1' per leading zero byte
+#define BASE58_PUBKEY_MIN_LENGTH PUBKEY_LENGTH
 
-static transaction_check_info_t G_transaction_check_info;
+// Signer of the message bound to the report, forwarded to the entrypoints
+typedef struct signer_s {
+    const uint32_t *derivation_path;
+    uint32_t derivation_path_length;
+} signer_t;
 
+/**
+ * @brief Reply to an opt-in request with the 1-byte enable state.
+ *
+ * @param[in] enabled Transaction Check enable state
+ * @return Result of the reply sent
+ */
+static int reply_opt_in_state(bool enabled) {
+    G_io_apdu_buffer[0] = enabled;
+    return reply_data(G_io_apdu_buffer, sizeof(G_io_apdu_buffer[0]), ApduReplySuccess);
+}
+
+/**
+ * @brief Erase the stored Transaction Check report.
+ */
 void clear_transaction_check(void) {
-    explicit_bzero(&G_transaction_check_info, sizeof(G_transaction_check_info));
+    tx_check_clear();
 }
 
-static int handle_provide_transaction_check_internal(void) {
-    clear_transaction_check();
-
-    tlv_transaction_check_out_t tlv_output = {0};
-
-    buffer_t payload = {.ptr = G_command.message, .size = G_command.message_length};
-
-    tlv_transaction_check_status_t status = tlv_use_case_transaction_check(&payload, &tlv_output);
-    if (status != TLV_TRANSACTION_CHECK_SUCCESS) {
-        PRINTF("tlv_use_case_transaction_check failed with status %d\n", status);
-        return -1;
-    }
-
-    // Reject additional_data — we don't understand it yet
-    if (tlv_output.additional_data_received) {
-        PRINTF("Error: unexpected ADDITIONAL_DATA tag\n");
-        return -1;
-    }
-
-    // Reject typed data (no EIP-712 on Solana)
-    if (tlv_output.type != TRANSACTION_CHECK_TYPE_TRANSACTION) {
-        PRINTF("Error: unsupported transaction check type %d\n", tlv_output.type);
-        return -1;
-    }
-
-    // Copy parsed fields to globals
-    G_transaction_check_info.risk = tlv_output.risk;
-    G_transaction_check_info.type = tlv_output.type;
-    G_transaction_check_info.category = tlv_output.category;
-    G_transaction_check_info.chain_id = tlv_output.chain_id;
-    G_transaction_check_info.chain_id_received = tlv_output.chain_id_received;
-
-    memcpy(G_transaction_check_info.tx_hash, tlv_output.tx_hash.ptr, TRANSACTION_CHECK_HASH_SIZE);
-    // Store address as null-terminated string (base58 for Solana, up to 44 chars)
-    if (tlv_output.address.size > TRANSACTION_CHECK_MAX_ADDRESS_SIZE) {
-        PRINTF("Error: address too long %llu\n", tlv_output.address.size);
-        return -1;
-    }
-    memcpy(G_transaction_check_info.address, tlv_output.address.ptr, tlv_output.address.size);
-    G_transaction_check_info.address[tlv_output.address.size] = '\0';
-
-    memcpy(G_transaction_check_info.provider_msg,
-           tlv_output.provider_msg,
-           sizeof(G_transaction_check_info.provider_msg));
-    memcpy(G_transaction_check_info.tiny_url,
-           tlv_output.tiny_url,
-           sizeof(G_transaction_check_info.tiny_url));
-    memcpy(G_transaction_check_info.partner,
-           tlv_output.partner,
-           sizeof(G_transaction_check_info.partner));
-
-    G_transaction_check_info.received = true;
-
-    PRINTF("=== TRANSACTION CHECK ===\n");
-    PRINTF("risk         = %d\n", G_transaction_check_info.risk);
-    PRINTF("category     = %d\n", G_transaction_check_info.category);
-    PRINTF("type         = %d\n", G_transaction_check_info.type);
-    PRINTF("address      = %s\n", G_transaction_check_info.address);
-    PRINTF("tiny_url     = %s\n", G_transaction_check_info.tiny_url);
-    PRINTF("provider_msg = %s\n", G_transaction_check_info.provider_msg);
-    PRINTF("partner      = %s\n", G_transaction_check_info.partner);
-    PRINTF("tx_hash      = %.*H\n", TRANSACTION_CHECK_HASH_SIZE, G_transaction_check_info.tx_hash);
-
-    return 0;
-}
-
+/**
+ * @brief Handle the Transaction Check APDU: descriptor (P1 0x00) or opt-in request (P1 0x01).
+ *
+ * @return Result of the reply sent, 0 when the reply is deferred
+ */
 int handle_provide_transaction_check(void) {
     uint8_t p1 = G_io_apdu_buffer[OFFSET_P1];
+    buffer_t payload = {.ptr = G_command.message, .size = G_command.message_length};
 
     switch (p1) {
         case 0x00:
             // TX check data payload
-            if (!N_storage.settings.tx_check_enable) {
-                PRINTF("Error: Transaction Check is disabled\n");
-                return reply_sw(ApduReplySdkNotSupported);
-            }
-            if (handle_provide_transaction_check_internal() == 0) {
-                return reply_sw(ApduReplySuccess);
-            } else {
-                return reply_sw(ApduReplySolanaInvalidTransactionCheck);
+            switch (tx_check_provide_descriptor(&payload)) {
+                case TX_CHECK_SUCCESS:
+                    return reply_sw(ApduReplySuccess);
+                case TX_CHECK_DISABLED:
+                    PRINTF("Error: Transaction Check is disabled\n");
+                    return reply_sw(ApduReplySdkNotSupported);
+                case TX_CHECK_NOT_ALLOWED:
+                    // Same status word as a descriptor received in a swap
+                    return reply_sw(ApduReplySdkNotSupported);
+                case TX_CHECK_INVALID_SIGNATURE:
+                case TX_CHECK_INVALID_DESCRIPTOR:
+                default:
+                    return reply_sw(ApduReplySolanaInvalidTransactionCheck);
             }
         case 0x01:
-            // Opt-in request
+            // Opt-in request: one byte 00
+            if ((payload.size != 1) || (payload.ptr[0] != 0x00)) {
+                PRINTF("Error: invalid opt-in payload\n");
+                return reply_sw(ApduReplySdkInvalidParameter);
+            }
             return handle_transaction_check_opt_in();
         default:
             PRINTF("Error: unknown P1 %d for Transaction Check\n", p1);
@@ -124,174 +80,216 @@ int handle_provide_transaction_check(void) {
     }
 }
 
-// Signing-time validation: compare TX check data against the actual transaction.
-static bool check_transaction_check_report_validity(const uint8_t *message,
-                                                    size_t message_size,
-                                                    const uint32_t *derivation_path,
-                                                    uint32_t derivation_path_length) {
-    if (message == NULL || message_size == 0 || derivation_path == NULL ||
-        derivation_path_length == 0) {
-        PRINTF("[TX CHECK] No transaction to validate the report against\n");
-        return false;
-    }
-
-    if (!G_transaction_check_info.received) {
-        PRINTF("[TX CHECK] No transaction check data received, forcing W3C_ISSUE_WARN\n");
-        return false;
-    }
-
-    // Check type is TRANSACTION (already enforced at reception, but be defensive)
-    if (G_transaction_check_info.type != TRANSACTION_CHECK_TYPE_TRANSACTION) {
-        PRINTF("[TX CHECK] Type mismatch: %d\n", G_transaction_check_info.type);
-        return false;
-    }
-
-    // Mainnet-only: the device can't bind a message to a network, so a devnet/testnet
-    // report could downgrade the risk of a mainnet transaction.
-    if (!G_transaction_check_info.chain_id_received) {
-        PRINTF("[TX CHECK] No chain_id in report\n");
-        return false;
-    }
-    if (G_transaction_check_info.chain_id != SOLANA_CHAIN_ID_MAINNET) {
-        PRINTF("[TX CHECK] Non-mainnet chain_id rejected: %llu\n",
-               G_transaction_check_info.chain_id);
-        return false;
-    }
-
-    // Check tx_hash: SHA-256 of the raw transaction message
-    uint8_t computed_hash[HASH_LENGTH];
-    cx_hash_sha256(message, message_size, computed_hash, HASH_LENGTH);
-    if (memcmp(G_transaction_check_info.tx_hash, computed_hash, HASH_LENGTH) != 0) {
-        PRINTF("[TX CHECK] TX_HASH mismatch: %.*H != %.*H\n",
-               HASH_LENGTH,
-               G_transaction_check_info.tx_hash,
-               HASH_LENGTH,
-               computed_hash);
-        return false;
-    }
-    PRINTF("[TX CHECK] TX_HASH match OK\n");
-
-    // Check address: derive pubkey from derivation path and compare base58
-    uint8_t signer_pubkey[PUBKEY_LENGTH];
-    cx_err_t cx_err = get_public_key(signer_pubkey, derivation_path, derivation_path_length);
-    if (cx_err != CX_OK) {
-        PRINTF("[TX CHECK] Unable to derive public key, err=%d\n", cx_err);
-        return false;
-    }
-    char signer_base58[BASE58_PUBKEY_LENGTH];
-    if (encode_base58(signer_pubkey, PUBKEY_LENGTH, signer_base58, sizeof(signer_base58)) != 0) {
-        PRINTF("[TX CHECK] encode_base58 failed\n");
-        return false;
-    }
-    if (strcmp(G_transaction_check_info.address, signer_base58) != 0) {
-        PRINTF("[TX CHECK] ADDRESS mismatch: %s != %s\n",
-               G_transaction_check_info.address,
-               signer_base58);
-        return false;
-    }
-    PRINTF("[TX CHECK] ADDRESS match OK\n");
-
-    return true;
-}
-
-static const char *determine_tx_check_warning_text(transaction_check_risk_t risk,
-                                                   transaction_check_category_t category) {
-    switch (risk) {
-        case TRANSACTION_CHECK_RISK_WARNING:
-            switch (category) {
-                case TRANSACTION_CHECK_CATEGORY_ADDRESS:
-                    return "This transaction involves a suspicious address. "
-                           "It might not be safe to continue.";
-                case TRANSACTION_CHECK_CATEGORY_DAPP:
-                    return "This transaction involves a suspicious dApp. "
-                           "It might not be safe to continue.";
-                case TRANSACTION_CHECK_CATEGORY_LOSING_OPERATION:
-                    return "This transaction could end in a loss. "
-                           "Check transaction details carefully before signing.";
-                default:
-                    return "This transaction might be malicious. It might not be safe to continue. "
-                           "Tap the QR code icon for more details.";
-            }
-        case TRANSACTION_CHECK_RISK_MALICIOUS:
-            switch (category) {
-                case TRANSACTION_CHECK_CATEGORY_ADDRESS:
-                    return "This transaction involves a malicious address. "
-                           "Your assets will most likely be stolen.";
-                case TRANSACTION_CHECK_CATEGORY_DAPP:
-                    return "This dApp is linked to a scammer. "
-                           "Your assets will most likely be stolen.";
-                default:
-                    return "This request is malicious. Your assets will most likely be stolen. "
-                           "View full report for details.";
-            }
-        case TRANSACTION_CHECK_RISK_BENIGN:
-            // BENIGN level does not trigger the warning screen
-            return NULL;
-        default:
-            // Unreachable
-            return NULL;
-    }
-}
-
-// Validate TX check data against the transaction and populate NBGL warning bits.
-// Must be called with the warning struct already zeroed (and blind signing bits set
-// if applicable).
+/**
+ * @brief Bind the received report to the message being signed and fill the review warning.
+ *
+ * @param[in,out] warning                Review warning
+ * @param[in]     message                Message being signed
+ * @param[in]     message_size           Message size
+ * @param[in]     derivation_path        Signer derivation path
+ * @param[in]     derivation_path_length Number of derivation path elements
+ */
 void apply_transaction_check_report(nbgl_warning_t *warning,
                                     const uint8_t *message,
                                     size_t message_size,
                                     const uint32_t *derivation_path,
                                     uint32_t derivation_path_length) {
+    uint8_t tx_hash[HASH_LENGTH];
+    signer_t signer = {.derivation_path = derivation_path,
+                       .derivation_path_length = derivation_path_length};
+    tx_check_context_t ctx = {.type = TRANSACTION_CHECK_TYPE_TRANSACTION, .app_data = &signer};
+
     PRINTF("[TX CHECK] apply report on %u-byte message, %u path elements\n",
            message_size,
            derivation_path_length);
 
-    if (!N_storage.settings.tx_check_enable) {
-        PRINTF("[TX CHECK] Transaction Checks are disabled, skipping with no effect\n");
-        return;
+    if ((message != NULL) && (message_size != 0) && (derivation_path != NULL) &&
+        (derivation_path_length != 0)) {
+        // tx_hash: SHA-256 of the raw transaction message
+        size_t hash_length = cx_hash_sha256(message, message_size, tx_hash, HASH_LENGTH);
+        LEDGER_ASSERT(hash_length == HASH_LENGTH, "Transaction hash failed");
+        ctx.tx_hash = tx_hash;
+    } else {
+        PRINTF("[TX CHECK] No transaction to validate the report against\n");
     }
+    tx_check_apply_report(warning, &ctx);
+}
 
-    if (!check_transaction_check_report_validity(message,
-                                                 message_size,
-                                                 derivation_path,
-                                                 derivation_path_length)) {
-        PRINTF("[TX CHECK] Invalid transaction check data received, forcing W3C_ISSUE_WARN\n");
-        warning->predefinedSet |= SET_BIT(W3C_ISSUE_WARN);
-        return;
+/**
+ * @brief Handle an opt-in request: reply at once, or once the user has chosen.
+ *
+ * @return Result of the reply sent, 0 when the reply is deferred
+ */
+int handle_transaction_check_opt_in(void) {
+    switch (tx_check_opt_in(true)) {
+        case TX_CHECK_PENDING:
+            // Replied from handle_tx_check_opt_in_response() once the user has chosen
+            return 0;
+        case TX_CHECK_SUCCESS:
+            PRINTF("Transaction Checks already opted in\n");
+            return reply_opt_in_state(N_storage.settings.tx_check_enable);
+        case TX_CHECK_NOT_ALLOWED:
+        default:
+            // Same status word as an opt-in request received in a swap
+            return reply_sw(ApduReplySdkNotSupported);
     }
+}
 
-    PRINTF("[TX CHECK] Validation PASSED, risk=%d\n", G_transaction_check_info.risk);
+// =============================================================================
+// SDK Transaction Check entrypoints
+// =============================================================================
 
-    switch (G_transaction_check_info.risk) {
-        case TRANSACTION_CHECK_RISK_BENIGN:
-            warning->predefinedSet |= SET_BIT(W3C_NO_THREAT_WARN);
+/**
+ * @brief Check the Solana fields of a received descriptor: transactions only, signed by a
+ *        base58 public key.
+ *
+ * @param[in] descriptor Parsed descriptor
+ * @return true to store the descriptor
+ */
+bool handle_check_tx_report(const tlv_transaction_check_out_t *descriptor) {
+    // No typed data on Solana
+    if ((descriptor->type != TRANSACTION_CHECK_TYPE_TRANSACTION) ||
+        descriptor->domain_hash_received) {
+        PRINTF("Error: only transaction reports are supported\n");
+        return false;
+    }
+    if ((descriptor->address.size < BASE58_PUBKEY_MIN_LENGTH) ||
+        (descriptor->address.size >= BASE58_PUBKEY_LENGTH)) {
+        PRINTF("Error: invalid address size %u\n", descriptor->address.size);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Check that the report address is the base58 public key of the signer.
+ *
+ * @param[in] address     Address received in the descriptor
+ * @param[in] address_len Address length
+ * @param[in] ctx         Operation being signed, holding the signer derivation path
+ * @return true if the address is the signer
+ */
+bool handle_check_tx_report_signer(const uint8_t *address,
+                                   size_t address_len,
+                                   const tx_check_context_t *ctx) {
+    const signer_t *signer = ctx->app_data;
+    uint8_t signer_pubkey[PUBKEY_LENGTH];
+    char signer_base58[BASE58_PUBKEY_LENGTH];
+
+    // Address is the base58 encoding of the signer public key
+    cx_err_t cx_err = get_public_key(signer_pubkey,
+                                     signer->derivation_path,
+                                     signer->derivation_path_length);
+    if (cx_err != CX_OK) {
+        PRINTF("[TX CHECK] Unable to derive public key, err=%d\n", cx_err);
+        return false;
+    }
+    if (encode_base58(signer_pubkey, PUBKEY_LENGTH, signer_base58, sizeof(signer_base58)) != 0) {
+        PRINTF("[TX CHECK] encode_base58 failed\n");
+        return false;
+    }
+    if ((address_len != strlen(signer_base58)) ||
+        (memcmp(address, signer_base58, address_len) != 0)) {
+        PRINTF("[TX CHECK] ADDRESS mismatch: %.*s != %s\n", address_len, address, signer_base58);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Accept only reports for Solana mainnet.
+ *
+ * @param[in] chain_id_received Whether the descriptor holds a chain ID
+ * @param[in] chain_id          Chain ID of the descriptor
+ * @param[in] ctx               Operation being signed (unused)
+ * @return true if the report applies to mainnet
+ */
+bool handle_check_tx_report_chain_id(bool chain_id_received,
+                                     uint64_t chain_id,
+                                     const tx_check_context_t *ctx) {
+    UNUSED(ctx);
+    // Mainnet-only: the device can't bind a message to a network, so a devnet/testnet
+    // report could downgrade the risk of a mainnet transaction.
+    if (!chain_id_received || (chain_id != SOLANA_CHAIN_ID_MAINNET)) {
+        PRINTF("[TX CHECK] Non-mainnet chain_id rejected\n");
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Read a Transaction Check setting from the NVM storage.
+ *
+ * @param[in] setting Setting to read
+ * @return Setting value
+ */
+bool handle_tx_check_get_setting(tx_check_setting_t setting) {
+    switch (setting) {
+        case TX_CHECK_SETTING_OPT_IN:
+            return N_storage.settings.tx_check_opt_in;
+        case TX_CHECK_SETTING_ENABLE:
+            return N_storage.settings.tx_check_enable;
+        default:
+            PRINTF("[TX CHECK] Unknown setting %d\n", setting);
+            return false;
+    }
+}
+
+/**
+ * @brief Write a Transaction Check setting to the NVM storage, if its value changes.
+ *
+ * @param[in] setting Setting to write
+ * @param[in] value   New value
+ */
+void handle_tx_check_set_setting(tx_check_setting_t setting, bool value) {
+    const volatile uint8_t *stored = NULL;
+    uint8_t new_value = value;
+
+    switch (setting) {
+        case TX_CHECK_SETTING_OPT_IN:
+            stored = &N_storage.settings.tx_check_opt_in;
             break;
-        case TRANSACTION_CHECK_RISK_WARNING:
-            warning->predefinedSet |= SET_BIT(W3C_RISK_DETECTED_WARN);
-            break;
-        case TRANSACTION_CHECK_RISK_MALICIOUS:
-            warning->predefinedSet |= SET_BIT(W3C_THREAT_DETECTED_WARN);
+        case TX_CHECK_SETTING_ENABLE:
+            stored = &N_storage.settings.tx_check_enable;
             break;
         default:
-            break;
+            PRINTF("[TX CHECK] Unknown setting %d\n", setting);
+            return;
     }
-    warning->reportProvider = G_transaction_check_info.partner;
-    warning->providerMessage = determine_tx_check_warning_text(G_transaction_check_info.risk,
-                                                               G_transaction_check_info.category);
-    warning->reportUrl = G_transaction_check_info.tiny_url;
+    if (*stored != new_value) {
+        nvm_write((void *) stored, &new_value, sizeof(new_value));
+    }
 }
 
-int handle_transaction_check_opt_in(void) {
-    if (N_storage.settings.tx_check_opt_in) {
-        PRINTF("Transaction Checks already opted in\n");
-        // Already opted-in, respond immediately with current enable state
-        G_io_apdu_buffer[0] = N_storage.settings.tx_check_enable;
-        return reply_data(G_io_apdu_buffer, 1, ApduReplySuccess);
+/**
+ * @brief Tell whether no clear signing session is in progress.
+ *
+ * @return true if the opt-in screen can be displayed
+ */
+bool handle_tx_check_is_idle(void) {
+    return G_cs_session_state == CS_SESSION_IDLE;
+}
+
+/**
+ * @brief Reply to an opt-in request with the 1-byte enable state.
+ *
+ * @param[in] enabled Transaction Check enable state
+ */
+void handle_tx_check_opt_in_response(bool enabled) {
+    reply_opt_in_state(enabled);
+}
+
+/**
+ * @brief Leave the opt-in flow, to the home screen or back to the settings.
+ *
+ * @param[in] response_expected Whether the flow was started by an APDU
+ */
+void finalize_ui_tx_check_opt_in(bool response_expected) {
+    if (response_expected) {
+        ui_idle();
     } else {
-        PRINTF("Opting in to Transaction Checks\n");
-        // Show opt-in UI, response will be sent asynchronously
-        ui_transaction_check_opt_in(true);
-        return 0;
+        ui_settings();
     }
 }
 
-#endif  // HAVE_TRANSACTION_CHECKS
+#endif  // HAVE_TX_CHECK

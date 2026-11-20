@@ -517,7 +517,8 @@ transaction checks._
 | 01   | Opt-in request. The payload must not be empty (send one byte `00`)                        |
 
 With `P1 = 00`, the payload is a transaction check TLV in the format of the SDK, checked with
-the PKI certificate. `TYPE` must be "transaction", and `ADDITIONAL_DATA` must not be present.
+the PKI certificate. `TYPE` must be "transaction", `DOMAIN_HASH` and `ADDITIONAL_DATA` must not
+be present, and `ADDRESS` must be 32 to 44 characters long.
 Transaction checks must be enabled in the settings. Otherwise the device returns `6808`. The
 device keeps the report until the end of the next signing request. At signing time, the report
 applies only if `CHAIN_ID` is 900 (mainnet), `TX_HASH` is the SHA-256 of the serialized
@@ -552,11 +553,11 @@ setting after the user answers.
 
 ##### Specific status words
 
-| _SW_ | _Description_                                    |
-| ---- | ------------------------------------------------ |
-| 6802 | `P1` is not `00` or `01`                         |
-| 6808 | Transaction checks are disabled, or swap context |
-| 6CB0 | Invalid transaction check descriptor             |
+| _SW_ | _Description_                                                        |
+| ---- | -------------------------------------------------------------------- |
+| 6802 | `P1` is not `00` or `01`, or the opt-in payload is not one byte `00` |
+| 6808 | Transaction checks are disabled, or swap context                     |
+| 6CB0 | Invalid transaction check descriptor                                 |
 
 ### PROVIDE GATING DESCRIPTOR
 
@@ -1305,7 +1306,7 @@ specific meaning for some commands. The command descriptions list them.
 | _SW_ | _Description_                                                                                                    |
 | ---- | ---------------------------------------------------------------------------------------------------------------- |
 | 6801 | Internal error: key derivation, signature or encoding failed                                                     |
-| 6802 | Invalid parameter (internal check, or invalid `P1` for PROVIDE TRANSACTION CHECK)                                |
+| 6802 | Invalid parameter (internal check, or invalid `P1` or opt-in payload for PROVIDE TRANSACTION CHECK)              |
 | 6808 | Not supported: blind signing is necessary but disabled, `P1 = 00` on a signing command, the command is not available in swap context, or transaction checks are disabled |
 | 6813 | APDU reception error                                                                                             |
 | 6819 | Not enough memory to store the descriptor                                                                        |

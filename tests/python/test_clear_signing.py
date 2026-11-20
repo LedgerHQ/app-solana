@@ -1256,7 +1256,7 @@ def test_bridge_transaction_check(backend, sol, scenario_navigator, navigation_h
                                   chain_id=SOLANA_MAINNET_CHAIN_ID,
                                   risk=0 if risk == "benign" else 2,
                                   category=0,
-                                  tiny_url="https://ledger.com/tx")
+                                  tiny_url="ledger.com/tx")
 
     _begin_session(sol, message)
 
