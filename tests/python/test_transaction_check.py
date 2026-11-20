@@ -12,7 +12,10 @@ from ledgered.devices import DeviceType
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavInsID, NavIns
 
-from application_client.solana import SolanaClient, ErrorType
+from ragger.transaction_check import SimulationType
+
+from application_client.solana import SolanaClient, ErrorType, CLA, INS, P2_NONE
+from application_client.solana_signing_partners import TRANSACTION_CHECK_PARTNER
 from application_client.solana_cmd_builder import SystemInstructionTransfer, Message, PROGRAM_ID_SYSTEM, V0OffchainMessage, verify_signature
 from application_client import solana_utils as SOL
 
@@ -98,7 +101,76 @@ class TestTransactionCheck:
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
             scenario_navigator.review_approve(test_name=test_name + "_second_sign")
 
-    @pytest.mark.parametrize('report_type', ["NA", "invalid_hash", "invalid_chain_id", "benign", "warn", "threat"])
+    def test_transaction_check_replaced(self, backend, sol: SolanaClient,
+                                        navigation_helper, scenario_navigator, test_name):
+        """A new TX check replaces the previous one, not yet bound to a review"""
+        if backend.device.is_nano:
+            pytest.skip("Transaction Check not supported on Nano devices")
+        navigation_helper.enable_transaction_check()
+
+        from_public_key = sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH)
+        instruction = SystemInstructionTransfer(from_public_key, SOL.FOREIGN_PUBLIC_KEY, SOL.AMOUNT)
+        message = Message([instruction]).serialize()
+        address = base58.b58encode(from_public_key)
+
+        # Report of a transaction finally not signed
+        sol.provide_transaction_check(address=address,
+                                      tx_hash=FAKE_HASH,
+                                      chain_id=SOLANA_MAINNET_CHAIN_ID,
+                                      risk=0,
+                                      category=0,
+                                      tiny_url="ledger.com/tx")
+        sol.provide_transaction_check(address=address,
+                                      tx_hash=hashlib.sha256(message).digest(),
+                                      chain_id=SOLANA_MAINNET_CHAIN_ID,
+                                      risk=2,
+                                      category=0,
+                                      tiny_url="ledger.com/tx")
+
+        # Same screens as test_transaction_check_accept with a threat
+        with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
+            scenario_navigator.review_approve_with_warning(test_name=test_name)
+
+    def test_transaction_check_rejected_descriptor(self, backend, sol: SolanaClient, navigation_helper):
+        """A descriptor that is not a signed Solana transaction report is rejected"""
+        if backend.device.is_nano:
+            pytest.skip("Transaction Check not supported on Nano devices")
+        navigation_helper.enable_transaction_check()
+
+        invalid_fields = [
+            # Signature of another payload
+            {"signature": TRANSACTION_CHECK_PARTNER.sign(b"another payload")},
+            # Typed data report
+            {"simulation_type": SimulationType.TYPED_MESSAGE},
+            {"domain_hash": b"\x11" * 32},
+            # Shorter or longer than a base58 public key
+            {"address": b"1" * 31},
+            {"address": b"1" * 45},
+        ]
+        for fields in invalid_fields:
+            with pytest.raises(ExceptionRAPDU) as e:
+                sol.provide_transaction_check(**{**DEFAULT_TX_CHECK_PARAMS, **fields})
+            assert e.value.status == ErrorType.INVALID_TRANSACTION_CHECK
+
+    def test_transaction_check_unknown_p1(self, backend):
+        """The app APDU only knows the descriptor (P1 0x00) and the opt-in request (P1 0x01)"""
+        if backend.device.is_nano:
+            pytest.skip("Transaction Check not supported on Nano devices")
+        with pytest.raises(ExceptionRAPDU) as e:
+            backend.exchange(CLA, INS.INS_TRANSACTION_CHECK, 0x02, P2_NONE, b"\x00")
+        assert e.value.status == ErrorType.SDK_INVALID_PARAMETER
+
+    @pytest.mark.parametrize("payload", [b"\x01", b"\x00\x00"])
+    def test_transaction_check_opt_in_invalid_payload(self, backend, payload):
+        """The opt-in request payload is one byte 00"""
+        if backend.device.is_nano:
+            pytest.skip("Transaction Check not supported on Nano devices")
+        with pytest.raises(ExceptionRAPDU) as e:
+            backend.exchange(CLA, INS.INS_TRANSACTION_CHECK, 0x01, P2_NONE, payload)
+        assert e.value.status == ErrorType.SDK_INVALID_PARAMETER
+
+    @pytest.mark.parametrize('report_type', ["NA", "invalid_hash", "invalid_chain_id", "invalid_address",
+                                             "benign", "warn", "threat"])
     def test_transaction_check_accept(self, backend, sol: SolanaClient,
                                       navigation_helper, scenario_navigator, test_name, report_type):
         if backend.device.is_nano:
@@ -110,11 +182,14 @@ class TestTransactionCheck:
         message = Message([instruction]).serialize()
 
         if report_type != "NA":
-            risk = {"invalid_hash": 0, "invalid_chain_id": 0, "benign": 0, "warn": 1, "threat": 2}[report_type]
+            # A threat reported for another signer must not be shown
+            risk = {"invalid_hash": 0, "invalid_chain_id": 0, "invalid_address": 2,
+                    "benign": 0, "warn": 1, "threat": 2}[report_type]
             tx_hash = FAKE_HASH if report_type == "invalid_hash" else hashlib.sha256(message).digest()
             chain_id = SOLANA_TESTNET_CHAIN_ID if report_type == "invalid_chain_id" else SOLANA_MAINNET_CHAIN_ID
+            signer = SOL.FOREIGN_PUBLIC_KEY if report_type == "invalid_address" else from_public_key
             sol.provide_transaction_check(
-                address=base58.b58encode(from_public_key),
+                address=base58.b58encode(signer),
                 tx_hash=tx_hash,
                 chain_id=chain_id,
                 risk=risk,

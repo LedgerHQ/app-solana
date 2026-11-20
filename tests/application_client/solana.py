@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from ragger.backend.interface import BackendInterface, RAPDU
 from ragger.error import ExceptionRAPDU
 from ragger.pki import SigningPartner
-from ragger.transaction_check import TransactionCheck, get_opt_in_apdu
+from ragger.transaction_check import SimulationType, TransactionCheck, get_opt_in_apdu
 
 from .tlv import format_tlv
 from .solana_signing_partners import (
@@ -424,7 +424,10 @@ class SolanaClient:
                                   risk: int,
                                   category: int,
                                   tiny_url: str,
-                                  provider_msg: str = ""):
+                                  provider_msg: str = "",
+                                  simulation_type: SimulationType = SimulationType.TRANSACTION,
+                                  domain_hash: Optional[bytes] = None,
+                                  signature: Optional[bytes] = None):
         check = TransactionCheck(address=address,
                                  tx_hash=tx_hash,
                                  risk=risk,
@@ -432,7 +435,10 @@ class SolanaClient:
                                  tiny_url=tiny_url,
                                  partner=TRANSACTION_CHECK_PARTNER,
                                  chain_id=chain_id,
-                                 provider_message=provider_msg or None)
+                                 provider_message=provider_msg or None,
+                                 simulation_type=simulation_type,
+                                 domain_hash=domain_hash,
+                                 signature=signature)
 
         self.send_pki_certificate(TRANSACTION_CHECK_PARTNER)
 
