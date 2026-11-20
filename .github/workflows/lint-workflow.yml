@@ -8,40 +8,22 @@ on:
       - develop
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  job_lint:
-    name: Lint
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Clone
-        uses: actions/checkout@v3
-
-      - name: Lint src
-        uses: DoozyX/clang-format-lint-action@v0.13
-        with:
-          source: './src'
-          extensions: 'h,c'
-          clangFormatVersion: 12.0.0
-
-      - name: Lint libsol
-        uses: DoozyX/clang-format-lint-action@v0.13
-        with:
-          source: './libsol'
-          extensions: 'h,c'
-          clangFormatVersion: 12.0.0
+  check_linting:
+    name: Check linting using the reusable workflow
+    permissions:
+      contents: read
+      packages: read  # Needed to pull the app-builder image
+    uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_lint.yml@v1
+    with:
+      source: './src ./libsol'
 
   misspell:
-    name: Check misspellings
-    runs-on: ubuntu-latest
-    steps:
-      - name: Clone
-        uses: actions/checkout@v4
-
-      - name: Check misspellings
-        uses: codespell-project/actions-codespell@v1
-        with:
-          builtin: clear,rare
-          check_filenames: true
-          path: src/,libsol/,Makefile,README.md,doc/
-          skip: ./libsol/printer_test.c
+    name: Check misspellings using the reusable workflow
+    uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_spell_check.yml@v1
+    with:
+      src_path: 'src/,libsol/,Makefile,README.md,doc/'
+      skip_path: './libsol/printer_test.c'

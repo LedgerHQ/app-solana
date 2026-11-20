@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Use docker lint and remove third party workflows
+
 ### Fixed
 
 - Generic clear signing shows the amount that a merge moved onto a port, a drained balance included, in each amount field and array element that reads it, and refuses other field types when a merge changed that amount

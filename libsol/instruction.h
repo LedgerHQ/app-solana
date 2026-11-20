@@ -48,16 +48,11 @@ typedef struct InstructionBrief {
     };
 } InstructionBrief;
 
-#define SPL_ASSOCIATED_TOKEN_ACCOUNT_IX_BRIEF \
-    { ProgramIdSplAssociatedTokenAccount, .none = 0 }
-#define SPL_TOKEN_IX_BRIEF(spl_token_ix) \
-    { ProgramIdSplToken, .spl_token = (spl_token_ix) }
-#define SYSTEM_IX_BRIEF(system_ix) \
-    { ProgramIdSystem, .system = (system_ix) }
-#define STAKE_IX_BRIEF(stake_ix) \
-    { ProgramIdStake, .stake = (stake_ix) }
-#define VOTE_IX_BRIEF(vote_ix) \
-    { ProgramIdVote, .vote = (vote_ix) }
+#define SPL_ASSOCIATED_TOKEN_ACCOUNT_IX_BRIEF {ProgramIdSplAssociatedTokenAccount, .none = 0}
+#define SPL_TOKEN_IX_BRIEF(spl_token_ix)      {ProgramIdSplToken, .spl_token = (spl_token_ix)}
+#define SYSTEM_IX_BRIEF(system_ix)            {ProgramIdSystem, .system = (system_ix)}
+#define STAKE_IX_BRIEF(stake_ix)              {ProgramIdStake, .stake = (stake_ix)}
+#define VOTE_IX_BRIEF(vote_ix)                {ProgramIdVote, .vote = (vote_ix)}
 
 bool instruction_info_matches_brief(const InstructionInfo *info, const InstructionBrief *brief);
 bool instruction_infos_match_briefs(InstructionInfo *const *infos,
