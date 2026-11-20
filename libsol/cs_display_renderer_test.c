@@ -2744,6 +2744,7 @@ static void test_override_amount_argument_path(void) {
     resolved_ports[0].resolved = true;
     resolved_ports[0].amount_kind = CS_AMOUNT_KIND_NUMERIC;
     resolved_ports[0].amount_le = port_amount;
+    resolved_ports[0].instruction_amount_le = field_amount;
     resolved_ports[0].amount_size = sizeof(port_amount);
     resolved_ports[0].amount_leaf_kind = IDL_KIND_U32;
     instr.resolved_ports = resolved_ports;
@@ -3126,6 +3127,7 @@ static void test_override_amount_on_token_amount_field(void) {
     resolved_ports[0].resolved = true;
     resolved_ports[0].amount_kind = CS_AMOUNT_KIND_NUMERIC;
     resolved_ports[0].amount_le = port_amount;
+    resolved_ports[0].instruction_amount_le = field_amount;
     resolved_ports[0].amount_size = sizeof(port_amount);
     resolved_ports[0].amount_leaf_kind = IDL_KIND_U64;
     instr.resolved_ports = resolved_ports;
@@ -3216,6 +3218,7 @@ static int render_merged_amount(uint8_t param_type,
     resolved_ports[0].resolved = true;
     resolved_ports[0].amount_kind = CS_AMOUNT_KIND_NUMERIC;
     resolved_ports[0].amount_le = port_amount;
+    resolved_ports[0].instruction_amount_le = field_amount;
     resolved_ports[0].amount_size = sizeof(port_amount);
     resolved_ports[0].amount_leaf_kind = IDL_KIND_U64;
     resolved_ports[0].token_kind = CS_TOKEN_KIND_DIRECT;
@@ -3382,8 +3385,8 @@ static void set_path_port(cs_resolved_port_t *port,
     port->units = units;
 }
 
-// Render one field reading 1_000_000 from the instruction data at the NUMERIC amount path of
-// every given port. Returns the renderer status and copies the rendered value on success.
+// Render one field reading 1_000_000 from the instruction-data leaf every given port reads.
+// Returns the renderer status and copies the rendered value on success.
 static int render_field_over_path_ports(uint8_t param_type,
                                         const cs_resolved_port_t *resolved_ports,
                                         size_t port_count,
@@ -3415,10 +3418,13 @@ static int render_field_over_path_ports(uint8_t param_type,
     template.ports = ports;
     template.port_count = port_count;
 
+    uint8_t field_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
     cs_resolved_port_t merged_ports[PATH_PORTS_MAX];
     memcpy(merged_ports, resolved_ports, port_count * sizeof(merged_ports[0]));
+    for (size_t p = 0; p < port_count; p++) {
+        merged_ports[p].instruction_amount_le = field_amount;
+    }
 
-    uint8_t field_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
     set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
@@ -3502,6 +3508,76 @@ static void test_ports_sharing_a_path_must_agree(void) {
                   CS_PORT_UNITS_ORIGINAL);
     assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) == 0);
     assert(strcmp(value, "1000000") == 0);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 2, value, sizeof(value)) == -1);
+
+    set_path_port(&ports[0],
+                  own_amount_u32,
+                  sizeof(own_amount_u32),
+                  IDL_KIND_U32,
+                  CS_PORT_UNITS_ORIGINAL);
+    set_path_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) == 0);
+    assert(strcmp(value, "1000000") == 0);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 2, value, sizeof(value)) == -1);
+}
+
+// An empty string field starts at the address of the amount leaf after it. Only the amount
+// field binds to the port that reads that leaf.
+static void test_empty_leaf_binds_to_no_port(void) {
+    printf("  test_empty_leaf_binds_to_no_port\n");
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    uint8_t memo_path[] = {0x00};
+    uint8_t amount_path[] = {0x01};
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "Memo";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = CS_PARAM_TYPE_STRING;
+    template.display_fields[0].argument.path = memo_path;
+    template.display_fields[0].argument.path_size = sizeof(memo_path);
+    template.display_fields[1].name = "Amount";
+    template.display_fields[1].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[1].argument.param_type = CS_PARAM_TYPE_AMOUNT;
+    template.display_fields[1].argument.path = amount_path;
+    template.display_fields[1].argument.path_size = sizeof(amount_path);
+    template.display_field_count = 2;
+
+    cs_value_flow_port_t ports[1];
+    memset(ports, 0, sizeof(ports));
+    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
+    ports[0].amount.has_value = true;
+    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    ports[0].amount.value.payload = amount_path;
+    ports[0].amount.value.payload_size = sizeof(amount_path);
+    template.ports = ports;
+    template.port_count = 1;
+
+    uint8_t field_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_STRING_PREFIXED, field_amount, 0);
+    set_field_value(&instr.resolved[1], IDL_KIND_U64, field_amount, sizeof(field_amount));
+    instr.resolved_count = 2;
+
+    cs_resolved_port_t resolved_ports[1];
+    set_path_port(&resolved_ports[0],
+                  field_amount,
+                  sizeof(field_amount),
+                  IDL_KIND_U64,
+                  CS_PORT_UNITS_ORIGINAL);
+    resolved_ports[0].instruction_amount_le = field_amount;
+    instr.resolved_ports = resolved_ports;
+    instr.resolved_port_count = 1;
+
+    bool survivor = true;
+    assert(cs_display_renderer_run(&instr, 1, &survivor) == 0);
+    assert_string_equal(get_flat(1)->value, "<empty>");
+    assert_string_equal(get_flat(2)->value, "1000000");
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
 }
 
 // The port covering the field's mint slot was rewritten to another token while the field's
@@ -4025,6 +4101,227 @@ static void test_render_two_arrays_do_not_group(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// Render a field iterating two u64 elements, 1.0 and 2.0 at 6 decimals, where a port reads
+// element 1 alone and a merge moved 2.5 onto it. Returns the renderer status and copies the
+// two rendered values on success.
+static int render_iterated_merged_element(uint8_t param_type,
+                                          char *first_out,
+                                          char *second_out,
+                                          size_t value_out_size) {
+    mock_mem_reset();
+    cs_display_renderer_reset();
+
+    uint8_t path_first[] = {3, 0x00, 0xFF, 0xFF, 0x00};
+    uint8_t path_second[] = {3, 0x00, 0xFF, 0xFF, 0x01};
+    char unit_symbol[] = "AAA";
+    cs_instruction_template_t template;
+    init_iterating_template(&template, path_first, path_second);
+    template.display_fields[0].argument.param_type = param_type;
+    if (param_type == CS_PARAM_TYPE_UNIT) {
+        template.display_fields[0].argument.format.unit.symbol = unit_symbol;
+        template.display_fields[0].argument.format.unit.decimals = 6;
+    }
+    template.display_field_count = 1;
+
+    uint8_t port_path[] = {3, 0x00, 0x01, 0x00, 0x00};
+    cs_value_flow_port_t ports[1];
+    memset(ports, 0, sizeof(ports));
+    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
+    ports[0].amount.has_value = true;
+    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    ports[0].amount.value.payload = port_path;
+    ports[0].amount.value.payload_size = sizeof(port_path);
+    template.ports = ports;
+    template.port_count = 1;
+
+    uint8_t elements[] = {0x40,
+                          0x42,
+                          0x0F,
+                          0x00,
+                          0x00,
+                          0x00,
+                          0x00,
+                          0x00,  // 1_000_000
+                          0x80,
+                          0x84,
+                          0x1E,
+                          0x00,
+                          0x00,
+                          0x00,
+                          0x00,
+                          0x00};                                                 // 2_000_000
+    uint8_t merged_amount[] = {0xA0, 0x25, 0x26, 0x00, 0x00, 0x00, 0x00, 0x00};  // 2_500_000
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    add_field_instance(&instr.resolved[0], IDL_KIND_U64, &elements[0], 8, 0);
+    add_field_instance(&instr.resolved[0], IDL_KIND_U64, &elements[8], 8, 1);
+    mark_iterating_slot(&instr.resolved[0]);
+    instr.resolved_count = 1;
+
+    cs_resolved_port_t resolved_ports[1];
+    memset(resolved_ports, 0, sizeof(resolved_ports));
+    resolved_ports[0].resolved = true;
+    resolved_ports[0].amount_kind = CS_AMOUNT_KIND_NUMERIC;
+    resolved_ports[0].instruction_amount_le = &elements[8];
+    resolved_ports[0].amount_le = merged_amount;
+    resolved_ports[0].amount_size = sizeof(merged_amount);
+    resolved_ports[0].amount_leaf_kind = IDL_KIND_U64;
+    instr.resolved_ports = resolved_ports;
+    instr.resolved_port_count = 1;
+
+    bool survivor = true;
+    int status = cs_display_renderer_run(&instr, 1, &survivor);
+    if (status == 0) {
+        strlcpy(first_out, get_flat(1)->value, value_out_size);
+        strlcpy(second_out, get_flat(2)->value, value_out_size);
+    }
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+    return status;
+}
+
+// A port reading one element of an array binds to the instance of that element in a field
+// iterating the array, though their paths differ.
+static void test_iterated_instance_follows_its_element_port(void) {
+    printf("  test_iterated_instance_follows_its_element_port\n");
+    char first[32];
+    char second[32];
+    assert(render_iterated_merged_element(CS_PARAM_TYPE_UNIT, first, second, sizeof(first)) == 0);
+    assert_string_equal(first, "1 AAA");
+    assert_string_equal(second, "2.5 AAA");
+    assert(render_iterated_merged_element(CS_PARAM_TYPE_RAW, first, second, sizeof(first)) == -1);
+}
+
+// Render a u64 field with MAX_LABEL "Unlimited" whose instruction data holds UINT64_MAX, fed by
+// one port carrying `port_amount` in `units`. A TOKEN_AMOUNT field is native SOL under original
+// units, and otherwise takes its token AAA from an account while the port states BBB.
+// Returns the renderer status and copies the rendered value on success.
+static int render_max_label_field(uint8_t param_type,
+                                  const uint8_t *port_amount,
+                                  size_t port_amount_size,
+                                  uint8_t port_leaf_kind,
+                                  uint8_t units,
+                                  char *value_out,
+                                  size_t value_out_size) {
+    mock_mem_reset();
+    mock_dynamic_token_info_reset();
+    cs_display_renderer_reset();
+
+    uint8_t field_mint[32];
+    memset(field_mint, 0xAA, 32);
+    mock_dynamic_token_info_set(field_mint, "AAA", 6);
+    uint8_t port_mint[32];
+    memset(port_mint, 0xBB, 32);
+    mock_dynamic_token_info_set(port_mint, "BBB", 6);
+
+    uint8_t path[] = {0x00};
+    char max_label[] = "Unlimited";
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Approve";
+    template.display_fields[0].name = "Amount";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = param_type;
+    template.display_fields[0].argument.path = path;
+    template.display_fields[0].argument.path_size = sizeof(path);
+    if (param_type == CS_PARAM_TYPE_TOKEN_AMOUNT && units == CS_PORT_UNITS_ORIGINAL) {
+        template.display_fields[0].argument.format.token_amount.mint_source = CS_TOKEN_MINT_NATIVE;
+        template.display_fields[0].argument.format.token_amount.max_label = max_label;
+    } else if (param_type == CS_PARAM_TYPE_TOKEN_AMOUNT) {
+        template.display_fields[0]
+            .argument.format.token_amount.mint_source = CS_TOKEN_MINT_ACCOUNT_INDEX;
+        // A slot no port covers, so only the amount port can speak for the token.
+        template.display_fields[0].argument.format.token_amount.ref.account_index = 7;
+        template.display_fields[0].argument.format.token_amount.max_label = max_label;
+    } else {
+        template.display_fields[0].argument.format.amount.max_label = max_label;
+    }
+    template.display_field_count = 1;
+
+    uint8_t field_amount[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // UINT64_MAX
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
+    instr.resolved_count = 1;
+    instr.field_mint[0] = field_mint;
+
+    cs_resolved_port_t resolved_ports[1];
+    memset(resolved_ports, 0, sizeof(resolved_ports));
+    resolved_ports[0].resolved = true;
+    resolved_ports[0].amount_kind = CS_AMOUNT_KIND_NUMERIC;
+    resolved_ports[0].instruction_amount_le = field_amount;
+    resolved_ports[0].amount_le = port_amount;
+    resolved_ports[0].amount_size = port_amount_size;
+    resolved_ports[0].amount_leaf_kind = port_leaf_kind;
+    resolved_ports[0].token_kind = CS_TOKEN_KIND_DIRECT;
+    resolved_ports[0].mint = port_mint;
+    resolved_ports[0].units = units;
+    instr.resolved_ports = resolved_ports;
+    instr.resolved_port_count = 1;
+
+    bool survivor = true;
+    int status = cs_display_renderer_run(&instr, 1, &survivor);
+    if (status == 0) {
+        strlcpy(value_out, get_flat(1)->value, value_out_size);
+    }
+
+    cs_display_renderer_reset();
+    mock_dynamic_token_info_reset();
+    assert(mock_mem_outstanding() == 0);
+    return status;
+}
+
+// MAX_LABEL names a value of the field's own instruction data. A merged figure at the maximum
+// of its own integer type is shown as a number, and so are the field's own bytes once a merge
+// measured them in another token.
+static void test_max_label_only_for_the_field_own_figure(void) {
+    printf("  test_max_label_only_for_the_field_own_figure\n");
+    uint8_t own_amount[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t merged_u8_amount[] = {0xFF};
+    char value[32];
+
+    assert(render_max_label_field(CS_PARAM_TYPE_AMOUNT,
+                                  own_amount,
+                                  sizeof(own_amount),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_ORIGINAL,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "Unlimited");
+    assert(render_max_label_field(CS_PARAM_TYPE_AMOUNT,
+                                  merged_u8_amount,
+                                  sizeof(merged_u8_amount),
+                                  IDL_KIND_U8,
+                                  CS_PORT_UNITS_ORIGINAL,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "255");
+    assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                  own_amount,
+                                  sizeof(own_amount),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_ORIGINAL,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "Unlimited");
+    assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                  merged_u8_amount,
+                                  sizeof(merged_u8_amount),
+                                  IDL_KIND_U8,
+                                  CS_PORT_UNITS_ORIGINAL,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "0.000000255 SOL");
+    assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                  own_amount,
+                                  sizeof(own_amount),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_REWRITTEN,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "18446744073709.551615 BBB");
+}
+
 int main(void) {
     printf("cs_display_renderer_test\n");
     test_initial_state();
@@ -4136,6 +4433,9 @@ int main(void) {
     test_split_units_refused();
     test_merged_balance_port_drives_the_field();
     test_ports_sharing_a_path_must_agree();
+    test_empty_leaf_binds_to_no_port();
+    test_iterated_instance_follows_its_element_port();
+    test_max_label_only_for_the_field_own_figure();
     test_rewritten_slot_port_refused();
     test_multi_instruction_flat_layout();
     test_multi_instruction_flat_layout_with_fees();

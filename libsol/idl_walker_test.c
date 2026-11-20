@@ -454,6 +454,54 @@ void test_array_fixed() {
     }
 }
 
+// The renderer binds a port amount to a display field instance by leaf address, so a port
+// reading one element and a field iterating the array get the same address for that element.
+void test_array_fixed_element_and_iteration_share_the_leaf() {
+    const uint8_t pool[] = {
+        IDL_KIND_U64,  // 0
+        IDL_KIND_ARRAY_FIXED,
+        0x00,
+        0x02,
+        0,  // 1
+        IDL_KIND_STRUCT,
+        0x01,
+        1,  // 2
+    };
+    uint8_t pool_buf[1 + sizeof(pool)];
+    pool_buf[0] = 3;
+    memcpy(pool_buf + 1, pool, sizeof(pool));
+
+    const uint8_t data[] = {0x40,
+                            0x42,
+                            0x0F,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x80,
+                            0x84,
+                            0x1E,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00,
+                            0x00};
+    const uint8_t field_path[] = {0x02, 0x00, 0xFF, 0xFF};
+    const uint8_t port_path[] = {0x02, 0x00, 0x00, 0x01};
+
+    test_walk_t tw = {0};
+    tw_add_path(&tw, 0, field_path, sizeof(field_path));
+    tw_add_single_value_path(&tw, 1, port_path, sizeof(port_path));
+    assert(run_walk(pool_buf, sizeof(pool_buf), 2, data, sizeof(data), &tw) == 0);
+    const uint16_t keys[] = {0, 1};
+    expect_instances(&tw, 0, 2, keys);
+    assert(tw.value_count[1] == 1);
+    assert(tw.resolved[1][0].value == &data[8]);
+    assert(tw.resolved[0][1].value == tw.resolved[1][0].value);
+    assert(tw.resolved[0][0].value != tw.resolved[1][0].value);
+}
+
 void test_array_prefixed() {
     const uint8_t pool[] = {
         IDL_KIND_U8,  // 0
@@ -2295,6 +2343,7 @@ int main() {
     RUN_TEST(test_struct_reused_ref);
     RUN_TEST(test_tuple);
     RUN_TEST(test_array_fixed);
+    RUN_TEST(test_array_fixed_element_and_iteration_share_the_leaf);
     RUN_TEST(test_array_prefixed);
     RUN_TEST(test_array_prefixed_iterate_all_covers_an_appended_element);
     RUN_TEST(test_error_literal_index_under_host_counted_array);
