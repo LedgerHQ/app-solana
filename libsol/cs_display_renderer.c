@@ -1323,33 +1323,81 @@ static int format_field(const cs_display_field_t *field,
     }
 }
 
-// Find a resolved NUMERIC-amount port whose amount reads the same
-// ARGUMENT_PATH.
-static const cs_resolved_port_t *find_port_by_argument_path(
-    const cs_instruction_template_t *template,
-    const cs_resolved_port_t *resolved_ports,
-    size_t resolved_port_count,
-    const uint8_t *path,
-    uint8_t path_size) {
-    const cs_resolved_port_t *match = NULL;
-    for (size_t p = 0; p < resolved_port_count && match == NULL; p++) {
-        if (!cs_port_is_active(&resolved_ports[p]) || !resolved_ports[p].resolved ||
-            resolved_ports[p].amount_kind != CS_AMOUNT_KIND_NUMERIC ||
-            resolved_ports[p].amount_le == NULL || !template->ports[p].amount.has_value ||
-            template->ports[p].amount.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH) {
-            continue;
-        }
-        if (template->ports[p].amount.value.payload_size == path_size &&
-            memcmp(template->ports[p].amount.value.payload, path, path_size) == 0) {
-            match = &resolved_ports[p];
-            PRINTF(
-                "find_port_by_argument_path: matched port %u "
-                "path_size=%u\n",
-                (unsigned) p,
-                (unsigned) path_size);
+// Whether two ports reading one amount path carry the same figure in the same units.
+static bool path_ports_agree(const cs_resolved_port_t *first, const cs_resolved_port_t *second) {
+    bool agree = false;
+    uint64_t first_amount = 0;
+    uint64_t second_amount = 0;
+    if (idl_decode_unsigned_le(first->amount_le,
+                               first->amount_size,
+                               first->amount_leaf_kind,
+                               &first_amount) != 0 ||
+        idl_decode_unsigned_le(second->amount_le,
+                               second->amount_size,
+                               second->amount_leaf_kind,
+                               &second_amount) != 0) {
+        PRINTF("path_ports_agree: amount undecodable\n");
+    } else if (first_amount != second_amount) {
+        PRINTF("path_ports_agree: amounts differ\n");
+    } else if (first->units != second->units) {
+        PRINTF("path_ports_agree: units differ, first=%d second=%d\n", first->units, second->units);
+    } else if (first->units == CS_PORT_UNITS_ORIGINAL) {
+        PRINTF("path_ports_agree: same amount in the units of the descriptor\n");
+        agree = true;
+    } else {
+        // Rewritten units are the stated token of each port, so both must state the same one.
+        const uint8_t *first_mint = cs_port_stated_mint(first);
+        const uint8_t *second_mint = cs_port_stated_mint(second);
+        if (first_mint == NULL || second_mint == NULL) {
+            PRINTF("path_ports_agree: a rewritten port states no mint\n");
+        } else if (memcmp(first_mint, second_mint, PUBKEY_SIZE) != 0) {
+            PRINTF("path_ports_agree: rewritten ports state different mints\n");
+        } else {
+            PRINTF("path_ports_agree: same amount in the same rewritten token\n");
+            agree = true;
         }
     }
-    return match;
+    return agree;
+}
+
+// Find the port whose amount reads `path`, NULL in `match` when none does. Returns -1 when a
+// matching port holds no figure, or when two matching ports disagree on the figure or its units.
+static int find_port_by_argument_path(const cs_instruction_template_t *template,
+                                      const cs_resolved_port_t *resolved_ports,
+                                      size_t resolved_port_count,
+                                      const uint8_t *path,
+                                      uint8_t path_size,
+                                      const cs_resolved_port_t **match) {
+    *match = NULL;
+    for (size_t p = 0; p < resolved_port_count; p++) {
+        // The descriptor decides the binding: a merge can copy a drained balance onto the port.
+        if (!cs_port_is_active(&resolved_ports[p]) || !resolved_ports[p].resolved ||
+            template->ports[p].amount.kind != CS_AMOUNT_KIND_NUMERIC ||
+            !template->ports[p].amount.has_value ||
+            template->ports[p].amount.value.source != CS_VALUE_SOURCE_ARGUMENT_PATH ||
+            template->ports[p].amount.value.payload_size != path_size ||
+            memcmp(template->ports[p].amount.value.payload, path, path_size) != 0) {
+            continue;
+        }
+        if (resolved_ports[p].is_symbolic || resolved_ports[p].amount_le == NULL) {
+            PRINTF("find_port_by_argument_path: port %u holds no figure\n", (unsigned) p);
+            return -1;
+        }
+        if (*match == NULL) {
+            PRINTF("find_port_by_argument_path: matched port %u path_size=%u\n",
+                   (unsigned) p,
+                   (unsigned) path_size);
+            *match = &resolved_ports[p];
+        } else if (!path_ports_agree(*match, &resolved_ports[p])) {
+            PRINTF("find_port_by_argument_path: port %u disagrees with an earlier port\n",
+                   (unsigned) p);
+            return -1;
+        } else {
+            PRINTF("find_port_by_argument_path: port %u agrees with the matched port\n",
+                   (unsigned) p);
+        }
+    }
+    return 0;
 }
 
 // Point a TOKEN_AMOUNT field at the token a merge rewrote its amount port to. Returns -1
@@ -1476,12 +1524,16 @@ static int override_amount_leaf(const cs_instruction_result_t *instruction,
                                 idl_resolved_leaf_t *override_leaf,
                                 const idl_resolved_leaf_t **leaf,
                                 const uint8_t **mint) {
-    const cs_resolved_port_t *amount_port = find_port_by_argument_path(
-        instruction->template,
-        instruction->resolved_ports,
-        instruction->resolved_port_count,
-        display_field->argument.path,
-        display_field->argument.path_size);
+    const cs_resolved_port_t *amount_port = NULL;
+    if (find_port_by_argument_path(instruction->template,
+                                   instruction->resolved_ports,
+                                   instruction->resolved_port_count,
+                                   display_field->argument.path,
+                                   display_field->argument.path_size,
+                                   &amount_port) != 0) {
+        PRINTF("override_amount_leaf: no single figure for the field path\n");
+        return -1;
+    }
     bool formats_amount = field_formats_port_amount(display_field);
     // Any other formatter shows the instruction data as it stands, so it is only right while
     // the port still carries that same figure.

@@ -3365,6 +3365,145 @@ static void test_split_units_refused(void) {
                                 sizeof(value)) == -1);
 }
 
+#define PATH_PORTS_MAX 2
+
+// Fill a resolved port carrying `amount` in the given units.
+static void set_path_port(cs_resolved_port_t *port,
+                          const uint8_t *amount,
+                          size_t amount_size,
+                          uint8_t leaf_kind,
+                          uint8_t units) {
+    memset(port, 0, sizeof(*port));
+    port->resolved = true;
+    port->amount_kind = CS_AMOUNT_KIND_NUMERIC;
+    port->amount_le = amount;
+    port->amount_size = amount_size;
+    port->amount_leaf_kind = leaf_kind;
+    port->units = units;
+}
+
+// Render one field reading 1_000_000 from the instruction data at the NUMERIC amount path of
+// every given port. Returns the renderer status and copies the rendered value on success.
+static int render_field_over_path_ports(uint8_t param_type,
+                                        const cs_resolved_port_t *resolved_ports,
+                                        size_t port_count,
+                                        char *value_out,
+                                        size_t value_out_size) {
+    assert(port_count <= PATH_PORTS_MAX);
+    mock_mem_reset();
+    cs_display_renderer_reset();
+    uint8_t path[] = {0x00};
+
+    RENDER_TEST_TEMPLATE(template);
+    template.operation_type = "Transfer";
+    template.display_fields[0].name = "Amount";
+    template.display_fields[0].source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+    template.display_fields[0].argument.param_type = param_type;
+    template.display_fields[0].argument.path = path;
+    template.display_fields[0].argument.path_size = sizeof(path);
+    template.display_field_count = 1;
+
+    cs_value_flow_port_t ports[PATH_PORTS_MAX];
+    memset(ports, 0, sizeof(ports));
+    for (size_t p = 0; p < port_count; p++) {
+        ports[p].amount.kind = CS_AMOUNT_KIND_NUMERIC;
+        ports[p].amount.has_value = true;
+        ports[p].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
+        ports[p].amount.value.payload = path;
+        ports[p].amount.value.payload_size = sizeof(path);
+    }
+    template.ports = ports;
+    template.port_count = port_count;
+
+    cs_resolved_port_t merged_ports[PATH_PORTS_MAX];
+    memcpy(merged_ports, resolved_ports, port_count * sizeof(merged_ports[0]));
+
+    uint8_t field_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
+    RENDER_TEST_RESULT(instr);
+    instr.template = &template;
+    set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
+    instr.resolved_count = 1;
+    instr.resolved_ports = merged_ports;
+    instr.resolved_port_count = port_count;
+
+    bool survivor = true;
+    int status = cs_display_renderer_run(&instr, 1, &survivor);
+    if (status == 0) {
+        strlcpy(value_out, get_flat(1)->value, value_out_size);
+    }
+
+    cs_display_renderer_reset();
+    assert(mock_mem_outstanding() == 0);
+    return status;
+}
+
+// A merge can copy a drained balance the device knows onto a NUMERIC port. The field follows
+// that balance, and refuses when the copied balance is unknown.
+static void test_merged_balance_port_drives_the_field(void) {
+    printf("  test_merged_balance_port_drives_the_field\n");
+    uint8_t balance[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_500_000
+    cs_resolved_port_t ports[1];
+    char value[32];
+
+    set_path_port(&ports[0], balance, sizeof(balance), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    ports[0].amount_kind = CS_AMOUNT_KIND_BALANCE;
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 1, value, sizeof(value)) == 0);
+    assert(strcmp(value, "1500000") == 0);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 1, value, sizeof(value)) == -1);
+
+    set_path_port(&ports[0], NULL, 0, IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    ports[0].amount_kind = CS_AMOUNT_KIND_BALANCE;
+    ports[0].is_symbolic = true;
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 1, value, sizeof(value)) ==
+           -1);
+}
+
+// Two ports read one amount path and a merge rewrote only one of them. The field can show
+// only one figure, so the renderer refuses whatever the order of the ports.
+static void test_ports_sharing_a_path_must_agree(void) {
+    printf("  test_ports_sharing_a_path_must_agree\n");
+    uint8_t own_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};     // 1_000_000
+    uint8_t merged_amount[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_500_000
+    uint8_t own_amount_u32[] = {0x40, 0x42, 0x0F, 0x00};                         // 1_000_000
+    cs_resolved_port_t ports[2];
+    char value[32];
+
+    set_path_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_path_port(&ports[1],
+                  merged_amount,
+                  sizeof(merged_amount),
+                  IDL_KIND_U64,
+                  CS_PORT_UNITS_ORIGINAL);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) ==
+           -1);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 2, value, sizeof(value)) == -1);
+
+    set_path_port(&ports[0],
+                  merged_amount,
+                  sizeof(merged_amount),
+                  IDL_KIND_U64,
+                  CS_PORT_UNITS_ORIGINAL);
+    set_path_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) ==
+           -1);
+
+    // Same figure, but one port now states another token.
+    set_path_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_path_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_REWRITTEN);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) ==
+           -1);
+
+    // Same figure read through different integer widths.
+    set_path_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_path_port(&ports[1],
+                  own_amount_u32,
+                  sizeof(own_amount_u32),
+                  IDL_KIND_U32,
+                  CS_PORT_UNITS_ORIGINAL);
+    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) == 0);
+    assert(strcmp(value, "1000000") == 0);
+}
+
 // The port covering the field's mint slot was rewritten to another token while the field's
 // amount comes from elsewhere, so that token does not measure the figure shown.
 static void test_rewritten_slot_port_refused(void) {
@@ -3995,6 +4134,8 @@ int main(void) {
     test_unit_field_shows_the_merged_figure();
     test_raw_field_refuses_a_merged_port();
     test_split_units_refused();
+    test_merged_balance_port_drives_the_field();
+    test_ports_sharing_a_path_must_agree();
     test_rewritten_slot_port_refused();
     test_multi_instruction_flat_layout();
     test_multi_instruction_flat_layout_with_fees();
