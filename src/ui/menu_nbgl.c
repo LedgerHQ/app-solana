@@ -117,9 +117,10 @@ static void settings_controls_callback(int token, uint8_t index, int page) {
         case TRANSACTION_CHECKS_TOKEN:
             if (!N_storage.settings.tx_check_opt_in) {
                 PRINTF("First time enabling Transaction Checks, showing opt-in screen\n");
-                // First time: show consent screen instead of direct toggle.
-                // The opt-in UI will set both tx_check_opt_in and tx_check_enable.
-                tx_check_opt_in(false);
+                // First time: show the consent screen instead of a direct toggle
+                if (tx_check_opt_in(false) != TX_CHECK_PENDING) {
+                    PRINTF("Error: Transaction Check opt-in screen not displayed\n");
+                }
             } else {
                 new_setting = (G_switches[TRANSACTION_CHECKS_IDX].initState != ON_STATE);
                 G_switches[TRANSACTION_CHECKS_IDX].initState = (nbgl_state_t) new_setting;

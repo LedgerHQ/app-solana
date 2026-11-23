@@ -17,56 +17,64 @@
 // Shortest base58 encoding of a public key: one '1' per leading zero byte
 #define BASE58_PUBKEY_MIN_LENGTH PUBKEY_LENGTH
 
-// Signer of the message bound to the report, forwarded to the entrypoints
 typedef struct signer_s {
     const uint32_t *derivation_path;
     uint32_t derivation_path_length;
 } signer_t;
 
-/**
- * @brief Reply to an opt-in request with the 1-byte enable state.
- *
- * @param[in] enabled Transaction Check enable state
- * @return Result of the reply sent
- */
 static int reply_opt_in_state(bool enabled) {
+    PRINTF("Opt-in reply: enabled=%d\n", enabled);
     G_io_apdu_buffer[0] = enabled;
     return reply_data(G_io_apdu_buffer, sizeof(G_io_apdu_buffer[0]), ApduReplySuccess);
 }
 
-/**
- * @brief Erase the stored Transaction Check report.
- */
 void clear_transaction_check(void) {
+    PRINTF("Clearing the Transaction Check report\n");
     tx_check_clear();
 }
 
-/**
- * @brief Handle the Transaction Check APDU: descriptor (P1 0x00) or opt-in request (P1 0x01).
- *
- * @return Result of the reply sent, 0 when the reply is deferred
- */
+static int handle_transaction_check_descriptor(const buffer_t *payload) {
+    int ret;
+    tx_check_status_t status = tx_check_provide_descriptor(payload);
+
+    PRINTF("Transaction Check descriptor status=%d\n", status);
+    switch (status) {
+        case TX_CHECK_SUCCESS:
+            PRINTF("Transaction Check descriptor stored\n");
+            ret = reply_sw(ApduReplySuccess);
+            break;
+        case TX_CHECK_DISABLED:
+            PRINTF("Error: Transaction Check is disabled\n");
+            ret = reply_sw(ApduReplySdkNotSupported);
+            break;
+        case TX_CHECK_NOT_ALLOWED:
+            PRINTF("Error: Transaction Check descriptor not allowed in this state\n");
+            ret = reply_sw(ApduReplySdkNotSupported);
+            break;
+        case TX_CHECK_INVALID_SIGNATURE:
+            PRINTF("Error: Transaction Check descriptor signature rejected\n");
+            ret = reply_sw(ApduReplySolanaInvalidTransactionCheck);
+            break;
+        case TX_CHECK_INVALID_DESCRIPTOR:
+            PRINTF("Error: invalid Transaction Check descriptor\n");
+            ret = reply_sw(ApduReplySolanaInvalidTransactionCheck);
+            break;
+        case TX_CHECK_PENDING:
+        default:
+            PRINTF("Error: unexpected Transaction Check descriptor status %d\n", status);
+            ret = reply_sw(ApduReplySdkException);
+            break;
+    }
+    return ret;
+}
+
 int handle_provide_transaction_check(void) {
     uint8_t p1 = G_io_apdu_buffer[OFFSET_P1];
     buffer_t payload = {.ptr = G_command.message, .size = G_command.message_length};
 
     switch (p1) {
         case 0x00:
-            // TX check data payload
-            switch (tx_check_provide_descriptor(&payload)) {
-                case TX_CHECK_SUCCESS:
-                    return reply_sw(ApduReplySuccess);
-                case TX_CHECK_DISABLED:
-                    PRINTF("Error: Transaction Check is disabled\n");
-                    return reply_sw(ApduReplySdkNotSupported);
-                case TX_CHECK_NOT_ALLOWED:
-                    // Same status word as a descriptor received in a swap
-                    return reply_sw(ApduReplySdkNotSupported);
-                case TX_CHECK_INVALID_SIGNATURE:
-                case TX_CHECK_INVALID_DESCRIPTOR:
-                default:
-                    return reply_sw(ApduReplySolanaInvalidTransactionCheck);
-            }
+            return handle_transaction_check_descriptor(&payload);
         case 0x01:
             // Opt-in request: one byte 00
             if ((payload.size != 1) || (payload.ptr[0] != 0x00)) {
@@ -80,15 +88,6 @@ int handle_provide_transaction_check(void) {
     }
 }
 
-/**
- * @brief Bind the received report to the message being signed and fill the review warning.
- *
- * @param[in,out] warning                Review warning
- * @param[in]     message                Message being signed
- * @param[in]     message_size           Message size
- * @param[in]     derivation_path        Signer derivation path
- * @param[in]     derivation_path_length Number of derivation path elements
- */
 void apply_transaction_check_report(nbgl_warning_t *warning,
                                     const uint8_t *message,
                                     size_t message_size,
@@ -97,7 +96,7 @@ void apply_transaction_check_report(nbgl_warning_t *warning,
     uint8_t tx_hash[HASH_LENGTH];
     signer_t signer = {.derivation_path = derivation_path,
                        .derivation_path_length = derivation_path_length};
-    tx_check_context_t ctx = {.type = TRANSACTION_CHECK_TYPE_TRANSACTION, .app_data = &signer};
+    tx_check_context_t context = {.type = TRANSACTION_CHECK_TYPE_TRANSACTION, .app_data = &signer};
 
     PRINTF("[TX CHECK] apply report on %u-byte message, %u path elements\n",
            message_size,
@@ -105,47 +104,43 @@ void apply_transaction_check_report(nbgl_warning_t *warning,
 
     if ((message != NULL) && (message_size != 0) && (derivation_path != NULL) &&
         (derivation_path_length != 0)) {
-        // tx_hash: SHA-256 of the raw transaction message
         size_t hash_length = cx_hash_sha256(message, message_size, tx_hash, HASH_LENGTH);
         LEDGER_ASSERT(hash_length == HASH_LENGTH, "Transaction hash failed");
-        ctx.tx_hash = tx_hash;
+        context.tx_hash = tx_hash;
     } else {
         PRINTF("[TX CHECK] No transaction to validate the report against\n");
     }
-    tx_check_apply_report(warning, &ctx);
+    tx_check_apply_report(warning, &context);
 }
 
-/**
- * @brief Handle an opt-in request: reply at once, or once the user has chosen.
- *
- * @return Result of the reply sent, 0 when the reply is deferred
- */
 int handle_transaction_check_opt_in(void) {
-    switch (tx_check_opt_in(true)) {
+    int ret;
+    tx_check_status_t status = tx_check_opt_in(true);
+
+    PRINTF("Transaction Check opt-in status=%d\n", status);
+    switch (status) {
         case TX_CHECK_PENDING:
-            // Replied from handle_tx_check_opt_in_response() once the user has chosen
-            return 0;
+            PRINTF("Opt-in screen displayed, the reply comes after the user choice\n");
+            ret = 0;
+            break;
         case TX_CHECK_SUCCESS:
-            PRINTF("Transaction Checks already opted in\n");
-            return reply_opt_in_state(N_storage.settings.tx_check_enable);
+            PRINTF("Transaction Check already opted in\n");
+            ret = reply_opt_in_state(N_storage.settings.tx_check_enable);
+            break;
+        case TX_CHECK_DISABLED:
         case TX_CHECK_NOT_ALLOWED:
+        case TX_CHECK_INVALID_SIGNATURE:
+        case TX_CHECK_INVALID_DESCRIPTOR:
         default:
-            // Same status word as an opt-in request received in a swap
-            return reply_sw(ApduReplySdkNotSupported);
+            PRINTF("Error: unexpected Transaction Check opt-in status %d\n", status);
+            ret = reply_sw(ApduReplySdkException);
+            break;
     }
+    return ret;
 }
 
-// =============================================================================
-// SDK Transaction Check entrypoints
-// =============================================================================
+// Functions called by the SDK Transaction Check feature
 
-/**
- * @brief Check the Solana fields of a received descriptor: transactions only, signed by a
- *        base58 public key.
- *
- * @param[in] descriptor Parsed descriptor
- * @return true to store the descriptor
- */
 bool handle_check_tx_report(const tlv_transaction_check_out_t *descriptor) {
     // No typed data on Solana
     if ((descriptor->type != TRANSACTION_CHECK_TYPE_TRANSACTION) ||
@@ -161,18 +156,10 @@ bool handle_check_tx_report(const tlv_transaction_check_out_t *descriptor) {
     return true;
 }
 
-/**
- * @brief Check that the report address is the base58 public key of the signer.
- *
- * @param[in] address     Address received in the descriptor
- * @param[in] address_len Address length
- * @param[in] ctx         Operation being signed, holding the signer derivation path
- * @return true if the address is the signer
- */
 bool handle_check_tx_report_signer(const uint8_t *address,
-                                   size_t address_len,
-                                   const tx_check_context_t *ctx) {
-    const signer_t *signer = ctx->app_data;
+                                   size_t address_length,
+                                   const tx_check_context_t *context) {
+    const signer_t *signer = context->app_data;
     uint8_t signer_pubkey[PUBKEY_LENGTH];
     char signer_base58[BASE58_PUBKEY_LENGTH];
 
@@ -188,26 +175,18 @@ bool handle_check_tx_report_signer(const uint8_t *address,
         PRINTF("[TX CHECK] encode_base58 failed\n");
         return false;
     }
-    if ((address_len != strlen(signer_base58)) ||
-        (memcmp(address, signer_base58, address_len) != 0)) {
-        PRINTF("[TX CHECK] ADDRESS mismatch: %.*s != %s\n", address_len, address, signer_base58);
+    if ((address_length != strlen(signer_base58)) ||
+        (memcmp(address, signer_base58, address_length) != 0)) {
+        PRINTF("[TX CHECK] ADDRESS mismatch: %.*s != %s\n", address_length, address, signer_base58);
         return false;
     }
     return true;
 }
 
-/**
- * @brief Accept only reports for Solana mainnet.
- *
- * @param[in] chain_id_received Whether the descriptor holds a chain ID
- * @param[in] chain_id          Chain ID of the descriptor
- * @param[in] ctx               Operation being signed (unused)
- * @return true if the report applies to mainnet
- */
 bool handle_check_tx_report_chain_id(bool chain_id_received,
                                      uint64_t chain_id,
-                                     const tx_check_context_t *ctx) {
-    UNUSED(ctx);
+                                     const tx_check_context_t *context) {
+    UNUSED(context);
     // Mainnet-only: the device can't bind a message to a network, so a devnet/testnet
     // report could downgrade the risk of a mainnet transaction.
     if (!chain_id_received || (chain_id != SOLANA_CHAIN_ID_MAINNET)) {
@@ -217,12 +196,6 @@ bool handle_check_tx_report_chain_id(bool chain_id_received,
     return true;
 }
 
-/**
- * @brief Read a Transaction Check setting from the NVM storage.
- *
- * @param[in] setting Setting to read
- * @return Setting value
- */
 bool handle_tx_check_get_setting(tx_check_setting_t setting) {
     switch (setting) {
         case TX_CHECK_SETTING_OPT_IN:
@@ -235,59 +208,40 @@ bool handle_tx_check_get_setting(tx_check_setting_t setting) {
     }
 }
 
-/**
- * @brief Write a Transaction Check setting to the NVM storage, if its value changes.
- *
- * @param[in] setting Setting to write
- * @param[in] value   New value
- */
 void handle_tx_check_set_setting(tx_check_setting_t setting, bool value) {
-    const volatile uint8_t *stored = NULL;
     uint8_t new_value = value;
 
     switch (setting) {
         case TX_CHECK_SETTING_OPT_IN:
-            stored = &N_storage.settings.tx_check_opt_in;
+            PRINTF("Writing Transaction Check opt-in setting=%d\n", new_value);
+            nvm_write((void *) &N_storage.settings.tx_check_opt_in, &new_value, sizeof(new_value));
             break;
         case TX_CHECK_SETTING_ENABLE:
-            stored = &N_storage.settings.tx_check_enable;
+            PRINTF("Writing Transaction Check enable setting=%d\n", new_value);
+            nvm_write((void *) &N_storage.settings.tx_check_enable, &new_value, sizeof(new_value));
             break;
         default:
-            PRINTF("[TX CHECK] Unknown setting %d\n", setting);
-            return;
-    }
-    if (*stored != new_value) {
-        nvm_write((void *) stored, &new_value, sizeof(new_value));
+            PRINTF("Error: unknown Transaction Check setting %d\n", setting);
+            break;
     }
 }
 
-/**
- * @brief Tell whether no clear signing session is in progress.
- *
- * @return true if the opt-in screen can be displayed
- */
 bool handle_tx_check_is_idle(void) {
+    PRINTF("Clear signing session state=%d\n", G_cs_session_state);
     return G_cs_session_state == CS_SESSION_IDLE;
 }
 
-/**
- * @brief Reply to an opt-in request with the 1-byte enable state.
- *
- * @param[in] enabled Transaction Check enable state
- */
 void handle_tx_check_opt_in_response(bool enabled) {
+    PRINTF("User answered the opt-in request\n");
     reply_opt_in_state(enabled);
 }
 
-/**
- * @brief Leave the opt-in flow, to the home screen or back to the settings.
- *
- * @param[in] response_expected Whether the flow was started by an APDU
- */
 void finalize_ui_tx_check_opt_in(bool response_expected) {
     if (response_expected) {
+        PRINTF("Opt-in flow started by an APDU, back to the home screen\n");
         ui_idle();
     } else {
+        PRINTF("Opt-in flow started from the settings, back to the settings\n");
         ui_settings();
     }
 }
