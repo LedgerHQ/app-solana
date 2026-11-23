@@ -454,8 +454,7 @@ void test_array_fixed() {
     }
 }
 
-// The renderer binds a port amount to a display field instance by leaf address, so a port
-// reading one element and a field iterating the array get the same address for that element.
+// A path to one element and a path iterating the array give the same leaf for that element.
 void test_array_fixed_element_and_iteration_share_the_leaf() {
     const uint8_t pool[] = {
         IDL_KIND_U64,  // 0

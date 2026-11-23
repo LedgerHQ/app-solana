@@ -612,11 +612,11 @@ static int render_max_label(const char *max_label, char *value_out, size_t value
     return 0;
 }
 
-// PARAM_AMOUNT: numeric value with fixed decimal scaling, or the MAX_LABEL
-// sentinel when the raw integer is at its IDL type's maximum.
+// PARAM_AMOUNT: numeric value with fixed decimal scaling, or the MAX_LABEL sentinel when the
+// figure is at the maximum of the field's own leaf type `field_leaf_kind`.
 static int format_amount(const idl_resolved_leaf_t *leaf,
                          const cs_format_amount_t *fmt,
-                         bool max_label_applies,
+                         uint8_t field_leaf_kind,
                          char *value_out,
                          size_t value_out_size) {
     uint64_t amount;
@@ -626,11 +626,11 @@ static int format_amount(const idl_resolved_leaf_t *leaf,
     }
 
     int status;
-    if (max_label_applies && fmt->max_label != NULL && leaf_at_unsigned_max(leaf->kind, amount)) {
-        PRINTF("format_amount: value at its type maximum, label rendered\n");
+    if (fmt->max_label != NULL && leaf_at_unsigned_max(field_leaf_kind, amount)) {
+        PRINTF("format_amount: value at the maximum of kind %d, label rendered\n", field_leaf_kind);
         status = render_max_label(fmt->max_label, value_out, value_out_size);
     } else {
-        PRINTF("format_amount: max_label_applies=%d, figure rendered\n", max_label_applies);
+        PRINTF("format_amount: figure rendered, field_leaf_kind=%d\n", field_leaf_kind);
         status = print_token_amount(amount, NULL, fmt->decimals, value_out, value_out_size);
         if (status != 0) {
             PRINTF("format_amount: print_token_amount failed\n");
@@ -706,13 +706,14 @@ static int resolve_token_display(const cs_format_token_amount_t *fmt,
     }
 }
 
-// PARAM_TOKEN_AMOUNT: renders a raw amount with the ticker and decimal scaling
-// implied by the descriptor's mint_source.
+// PARAM_TOKEN_AMOUNT: renders a raw amount with the ticker and decimal scaling implied by the
+// descriptor's mint_source, or the MAX_LABEL sentinel when the figure is at the maximum of the
+// field's own leaf type `field_leaf_kind`.
 static int format_token_amount(const idl_resolved_leaf_t *leaf,
                                const cs_format_token_amount_t *fmt,
                                const uint8_t *mint_pubkey,
                                const cs_field_decimals_t *decimals,
-                               bool max_label_applies,
+                               uint8_t field_leaf_kind,
                                char *value_out,
                                size_t value_out_size) {
     uint64_t amount;
@@ -729,11 +730,12 @@ static int format_token_amount(const idl_resolved_leaf_t *leaf,
     }
 
     int status;
-    if (max_label_applies && fmt->max_label != NULL && leaf_at_unsigned_max(leaf->kind, amount)) {
-        PRINTF("format_token_amount: value at its type maximum, label rendered\n");
+    if (fmt->max_label != NULL && leaf_at_unsigned_max(field_leaf_kind, amount)) {
+        PRINTF("format_token_amount: value at the maximum of kind %d, label rendered\n",
+               field_leaf_kind);
         status = render_max_label(fmt->max_label, value_out, value_out_size);
     } else {
-        PRINTF("format_token_amount: max_label_applies=%d, figure rendered\n", max_label_applies);
+        PRINTF("format_token_amount: figure rendered, field_leaf_kind=%d\n", field_leaf_kind);
         status = print_token_amount(amount, symbol, magnitude, value_out, value_out_size);
         if (status != 0) {
             PRINTF("format_token_amount: print_token_amount failed\n");
@@ -1234,7 +1236,7 @@ static int format_argument_field(const cs_display_field_t *field,
                                  const idl_resolved_leaf_t *leaf,
                                  const uint8_t *mint_pubkey,
                                  const cs_field_decimals_t *decimals,
-                                 bool max_label_applies,
+                                 uint8_t field_leaf_kind,
                                  char *value_out,
                                  size_t value_out_size) {
     switch (field->argument.param_type) {
@@ -1244,7 +1246,7 @@ static int format_argument_field(const cs_display_field_t *field,
         case CS_PARAM_TYPE_AMOUNT:
             return format_amount(leaf,
                                  &field->argument.format.amount,
-                                 max_label_applies,
+                                 field_leaf_kind,
                                  value_out,
                                  value_out_size);
 
@@ -1253,7 +1255,7 @@ static int format_argument_field(const cs_display_field_t *field,
                                        &field->argument.format.token_amount,
                                        mint_pubkey,
                                        decimals,
-                                       max_label_applies,
+                                       field_leaf_kind,
                                        value_out,
                                        value_out_size);
 
@@ -1294,12 +1296,12 @@ static int format_argument_field(const cs_display_field_t *field,
     }
 }
 
-// Dispatch on the field's source. MAX_LABEL is only rendered when `max_label_applies`.
+// Dispatch on the field's source. `field_leaf_kind` is the type of the field's own leaf.
 static int format_field(const cs_display_field_t *field,
                         const idl_resolved_leaf_t *leaf,
                         const uint8_t *mint_pubkey,
                         const cs_field_decimals_t *decimals,
-                        bool max_label_applies,
+                        uint8_t field_leaf_kind,
                         char *value_out,
                         size_t value_out_size) {
     if (leaf->value == NULL || leaf->value_size == 0) {
@@ -1313,7 +1315,7 @@ static int format_field(const cs_display_field_t *field,
                                          leaf,
                                          mint_pubkey,
                                          decimals,
-                                         max_label_applies,
+                                         field_leaf_kind,
                                          value_out,
                                          value_out_size);
 
@@ -1338,7 +1340,7 @@ static int format_field(const cs_display_field_t *field,
 }
 
 // Whether two ports reading one amount leaf carry the same figure in the same units.
-static bool path_ports_agree(const cs_resolved_port_t *first, const cs_resolved_port_t *second) {
+static bool leaf_ports_agree(const cs_resolved_port_t *first, const cs_resolved_port_t *second) {
     bool agree = false;
     uint64_t first_amount = 0;
     uint64_t second_amount = 0;
@@ -1350,32 +1352,31 @@ static bool path_ports_agree(const cs_resolved_port_t *first, const cs_resolved_
                                second->amount_size,
                                second->amount_leaf_kind,
                                &second_amount) != 0) {
-        PRINTF("path_ports_agree: amount undecodable\n");
+        PRINTF("leaf_ports_agree: amount undecodable\n");
     } else if (first_amount != second_amount) {
-        PRINTF("path_ports_agree: amounts differ\n");
+        PRINTF("leaf_ports_agree: amounts differ\n");
     } else if (first->units != second->units) {
-        PRINTF("path_ports_agree: units differ, first=%d second=%d\n", first->units, second->units);
+        PRINTF("leaf_ports_agree: units differ, first=%d second=%d\n", first->units, second->units);
     } else if (first->units == CS_PORT_UNITS_ORIGINAL) {
-        PRINTF("path_ports_agree: same amount in the units of the descriptor\n");
+        PRINTF("leaf_ports_agree: same amount in the units of the descriptor\n");
         agree = true;
     } else {
         // Rewritten units are the stated token of each port, so both must state the same one.
         const uint8_t *first_mint = cs_port_stated_mint(first);
         const uint8_t *second_mint = cs_port_stated_mint(second);
         if (first_mint == NULL || second_mint == NULL) {
-            PRINTF("path_ports_agree: a rewritten port states no mint\n");
+            PRINTF("leaf_ports_agree: a rewritten port states no mint\n");
         } else if (memcmp(first_mint, second_mint, PUBKEY_SIZE) != 0) {
-            PRINTF("path_ports_agree: rewritten ports state different mints\n");
+            PRINTF("leaf_ports_agree: rewritten ports state different mints\n");
         } else {
-            PRINTF("path_ports_agree: same amount in the same rewritten token\n");
+            PRINTF("leaf_ports_agree: same amount in the same rewritten token\n");
             agree = true;
         }
     }
     return agree;
 }
 
-// Whether the port carries the field's instruction-data leaf as it stands: same integer kind and
-// bytes, in the units of the descriptor.
+// Whether the port carries the field's own figure in the units of the descriptor.
 static bool port_carries_leaf_figure(const cs_resolved_port_t *amount_port,
                                      const idl_resolved_leaf_t *leaf) {
     bool carries = false;
@@ -1402,56 +1403,97 @@ static bool port_carries_leaf_figure(const cs_resolved_port_t *amount_port,
     return carries;
 }
 
-// Find the port whose amount the walk read from the same instruction-data leaf as `leaf`, NULL
-// in `match` when none did. Among agreeing ports, one that carries another figure than the leaf
-// is the match. Returns -1 when a matching port holds no figure, or when two matching ports
-// disagree on the figure or its units.
-static int find_port_reading_leaf(const cs_resolved_port_t *resolved_ports,
-                                  size_t resolved_port_count,
-                                  const idl_resolved_leaf_t *leaf,
-                                  const cs_resolved_port_t **match) {
+// Whether the walk read the port's amount from the instruction-data leaf `leaf`.
+static bool port_reads_leaf(const cs_resolved_port_t *port, const idl_resolved_leaf_t *leaf) {
+    // The leaf address names one element of an array, where a field path can iterate the array
+    // and a port path addresses that element alone.
+    bool reads = cs_port_is_active(port) && port->resolved && port->instruction_amount_le != NULL &&
+                 port->instruction_amount_le == leaf->value;
+    PRINTF("port_reads_leaf: reads=%d\n", reads);
+    return reads;
+}
+
+// Whether a port reading `leaf` holds no figure the field can show.
+static bool leaf_port_lacks_figure(const cs_instruction_result_t *instruction,
+                                   const idl_resolved_leaf_t *leaf) {
+    bool lacks_figure = false;
+    for (size_t p = 0; p < instruction->resolved_port_count && !lacks_figure; p++) {
+        if (port_reads_leaf(&instruction->resolved_ports[p], leaf) &&
+            (instruction->resolved_ports[p].is_symbolic ||
+             instruction->resolved_ports[p].amount_le == NULL)) {
+            PRINTF("leaf_port_lacks_figure: port %u holds no figure\n", (unsigned) p);
+            lacks_figure = true;
+        }
+    }
+    return lacks_figure;
+}
+
+// Find the port of `direction` reading `leaf`, NULL in `match` when none does. Among agreeing
+// ports, the match is one that carries another figure than the field's own. Returns -1 when
+// two of them disagree on the figure or its units.
+static int find_leaf_port_in_direction(const cs_instruction_result_t *instruction,
+                                       const idl_resolved_leaf_t *leaf,
+                                       uint8_t direction,
+                                       const cs_resolved_port_t **match) {
     *match = NULL;
-    // An empty leaf starts where the next leaf does, and no amount leaf is empty.
-    if (leaf->value_size == 0) {
-        PRINTF("find_port_reading_leaf: empty leaf, no port reads it\n");
-    } else {
-        // The leaf address names one element of an array, where a field path can iterate the
-        // array and a port path addresses that element alone.
-        for (size_t p = 0; p < resolved_port_count; p++) {
-            if (!cs_port_is_active(&resolved_ports[p]) || !resolved_ports[p].resolved ||
-                resolved_ports[p].instruction_amount_le == NULL ||
-                resolved_ports[p].instruction_amount_le != leaf->value) {
-                continue;
-            }
-            if (resolved_ports[p].is_symbolic || resolved_ports[p].amount_le == NULL) {
-                PRINTF("find_port_reading_leaf: port %u holds no figure\n", (unsigned) p);
-                return -1;
-            }
-            if (*match == NULL) {
-                PRINTF("find_port_reading_leaf: matched port %u\n", (unsigned) p);
-                *match = &resolved_ports[p];
-            } else if (!path_ports_agree(*match, &resolved_ports[p])) {
-                PRINTF("find_port_reading_leaf: port %u disagrees with an earlier port\n",
-                       (unsigned) p);
-                return -1;
-            } else if (port_carries_leaf_figure(*match, leaf) &&
-                       !port_carries_leaf_figure(&resolved_ports[p], leaf)) {
-                // The formatter checks and MAX_LABEL then see the merged figure whatever the
-                // order of the ports.
-                PRINTF(
-                    "find_port_reading_leaf: port %u agrees with another figure, it is the match\n",
-                    (unsigned) p);
-                *match = &resolved_ports[p];
-            } else {
-                PRINTF("find_port_reading_leaf: port %u agrees with the matched port\n",
-                       (unsigned) p);
-            }
+    for (size_t p = 0; p < instruction->resolved_port_count; p++) {
+        if (instruction->template->ports[p].direction != direction ||
+            !port_reads_leaf(&instruction->resolved_ports[p], leaf)) {
+            continue;
         }
         if (*match == NULL) {
-            PRINTF("find_port_reading_leaf: no port reads this leaf\n");
+            PRINTF("find_leaf_port_in_direction: direction=%d matched port %u\n",
+                   direction,
+                   (unsigned) p);
+            *match = &instruction->resolved_ports[p];
+        } else if (!leaf_ports_agree(*match, &instruction->resolved_ports[p])) {
+            PRINTF("find_leaf_port_in_direction: direction=%d port %u disagrees\n",
+                   direction,
+                   (unsigned) p);
+            return -1;
+        } else if (port_carries_leaf_figure(*match, leaf) &&
+                   !port_carries_leaf_figure(&instruction->resolved_ports[p], leaf)) {
+            PRINTF("find_leaf_port_in_direction: port %u carries another figure, it is the match\n",
+                   (unsigned) p);
+            *match = &instruction->resolved_ports[p];
+        } else {
+            PRINTF("find_leaf_port_in_direction: port %u agrees with the matched port\n",
+                   (unsigned) p);
         }
     }
     return 0;
+}
+
+// Find the port that supplies the figure of the field leaf `leaf`, NULL in `match` when no port
+// reads it. Returns -1 when a port reading the leaf holds no figure, or when the ports that
+// supply the figure disagree on it or its units.
+static int find_port_reading_leaf(const cs_instruction_result_t *instruction,
+                                  const idl_resolved_leaf_t *leaf,
+                                  const cs_resolved_port_t **match) {
+    *match = NULL;
+    int status = 0;
+    // An empty leaf starts where the next leaf does, and no amount leaf is empty.
+    if (leaf->value_size == 0) {
+        PRINTF("find_port_reading_leaf: empty leaf, no port reads it\n");
+    } else if (leaf_port_lacks_figure(instruction, leaf)) {
+        PRINTF("find_port_reading_leaf: a port on the leaf holds no figure\n");
+        status = -1;
+    } else {
+        // The figure shown is what leaves the source account, so an input port supplies it
+        // before an output port.
+        status = find_leaf_port_in_direction(instruction, leaf, CS_PORT_DIRECTION_INPUT, match);
+        if (status == 0 && *match == NULL) {
+            PRINTF("find_port_reading_leaf: no input port reads the leaf\n");
+            status = find_leaf_port_in_direction(instruction,
+                                                 leaf,
+                                                 CS_PORT_DIRECTION_OUTPUT,
+                                                 match);
+        }
+        if (status == 0 && *match == NULL) {
+            PRINTF("find_port_reading_leaf: no port reads this leaf\n");
+        }
+    }
+    return status;
 }
 
 // Point a TOKEN_AMOUNT field at the token a merge rewrote its amount port to. Returns -1
@@ -1546,20 +1588,16 @@ static bool field_formats_port_amount(const cs_display_field_t *display_field) {
     return formats_amount;
 }
 
-// Override an ARGUMENT_PATH field's amount and mint from a value-flow port, and report in
-// `shows_own_figure` whether the field still shows its own instruction data. Returns -1 when
-// the field cannot show the port's figure in the units the figure is measured in.
+// Override an ARGUMENT_PATH field's amount and mint from the value-flow port that supplies its
+// figure. Returns -1 when the ports on the field leaf give no single figure, or when the field
+// cannot show that figure in the units it is measured in.
 static int override_amount_leaf(const cs_instruction_result_t *instruction,
                                 const cs_display_field_t *display_field,
                                 idl_resolved_leaf_t *override_leaf,
                                 const idl_resolved_leaf_t **leaf,
-                                const uint8_t **mint,
-                                bool *shows_own_figure) {
+                                const uint8_t **mint) {
     const cs_resolved_port_t *amount_port = NULL;
-    if (find_port_reading_leaf(instruction->resolved_ports,
-                               instruction->resolved_port_count,
-                               *leaf,
-                               &amount_port) != 0) {
+    if (find_port_reading_leaf(instruction, *leaf, &amount_port) != 0) {
         PRINTF("override_amount_leaf: no single figure for the field leaf\n");
         return -1;
     }
@@ -1588,7 +1626,6 @@ static int override_amount_leaf(const cs_instruction_result_t *instruction,
     } else {
         PRINTF("override_amount_leaf: field keeps its own figure\n");
     }
-    *shows_own_figure = port_figure_is_own;
     if (amount_port != NULL && amount_port->units != CS_PORT_UNITS_ORIGINAL) {
         PRINTF("override_amount_leaf: amount port units=%d\n", amount_port->units);
         status = take_units_from_rewritten_port(display_field, amount_port, mint);
@@ -1602,17 +1639,14 @@ static int override_amount_leaf(const cs_instruction_result_t *instruction,
     return status;
 }
 
-// Override a field's leaf and mint from a value-flow port before formatting, and report in
-// `shows_own_figure` whether an amount field still shows its own instruction data. Returns -1
-// when the field cannot be shown.
+// Override a field's leaf and mint from a value-flow port before formatting. Returns -1 when
+// the field cannot be shown.
 static int apply_port_overrides(const cs_instruction_result_t *instruction,
                                 size_t field_index,
                                 idl_resolved_leaf_t *override_leaf,
                                 const idl_resolved_leaf_t **leaf,
-                                const uint8_t **mint,
-                                bool *shows_own_figure) {
+                                const uint8_t **mint) {
     int status = 0;
-    *shows_own_figure = true;
     if (instruction->template->display_fields[field_index].source == CS_VALUE_SOURCE_ACCOUNT_PATH) {
         status = override_account_leaf(instruction, field_index, override_leaf, leaf);
     } else if (instruction->template->display_fields[field_index].source ==
@@ -1621,8 +1655,7 @@ static int apply_port_overrides(const cs_instruction_result_t *instruction,
                                       &instruction->template->display_fields[field_index],
                                       override_leaf,
                                       leaf,
-                                      mint,
-                                      shows_own_figure);
+                                      mint);
     } else {
         PRINTF("apply_port_overrides: field=%u source=%d takes no port override\n",
                (unsigned) field_index,
@@ -1846,13 +1879,7 @@ static int render_field(cs_display_instruction_t *display_instruction,
     const idl_resolved_leaf_t *leaf = &instruction->resolved[field_index].values[value_index];
     const uint8_t *mint = instruction->field_mint[field_index];
     idl_resolved_leaf_t override_leaf;
-    bool shows_own_figure = true;
-    if (apply_port_overrides(instruction,
-                             field_index,
-                             &override_leaf,
-                             &leaf,
-                             &mint,
-                             &shows_own_figure) != 0) {
+    if (apply_port_overrides(instruction, field_index, &override_leaf, &leaf, &mint) != 0) {
         PRINTF("render_field: field=%u port override refused\n", (unsigned) field_index);
         return -1;
     }
@@ -1875,12 +1902,12 @@ static int render_field(cs_display_instruction_t *display_instruction,
         return -1;
     }
 
-    // MAX_LABEL names a value of the field's own instruction data, not a figure a merge moved in.
+    // MAX_LABEL fires at the maximum of the field's own leaf type, also for a merged figure.
     if (format_field(&instruction->template->display_fields[field_index],
                      leaf,
                      mint,
                      &instruction->field_decimals[field_index],
-                     shows_own_figure,
+                     instruction->resolved[field_index].values[value_index].kind,
                      rendered->value,
                      capacity) != 0) {
         PRINTF("render_field: format failed field=%u\n", (unsigned) field_index);

@@ -2703,8 +2703,8 @@ static void test_override_account_field_without_account_refused(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
-// A port whose amount is sourced from the same ARGUMENT_PATH as the field
-// substitutes the displayed amount with the port's (post-merge) value.
+// A port whose amount the walk read from the field's leaf substitutes the displayed amount with
+// the port's (post-merge) value.
 static void test_override_amount_argument_path(void) {
     printf("  test_override_amount_argument_path\n");
     mock_mem_reset();
@@ -2724,11 +2724,6 @@ static void test_override_amount_argument_path(void) {
 
     cs_value_flow_port_t ports[1];
     memset(ports, 0, sizeof(ports));
-    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
-    ports[0].amount.has_value = true;
-    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
-    ports[0].amount.value.payload = path;  // same path the field reads
-    ports[0].amount.value.payload_size = sizeof(path);
     template.ports = ports;
     template.port_count = 1;
 
@@ -3107,11 +3102,6 @@ static void test_override_amount_on_token_amount_field(void) {
 
     cs_value_flow_port_t ports[1];
     memset(ports, 0, sizeof(ports));
-    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
-    ports[0].amount.has_value = true;
-    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
-    ports[0].amount.value.payload = path;
-    ports[0].amount.value.payload_size = sizeof(path);
     template.ports = ports;
     template.port_count = 1;
 
@@ -3192,11 +3182,6 @@ static int render_merged_amount(uint8_t param_type,
 
     cs_value_flow_port_t ports[1];
     memset(ports, 0, sizeof(ports));
-    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
-    ports[0].amount.has_value = true;
-    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
-    ports[0].amount.value.payload = path;
-    ports[0].amount.value.payload_size = sizeof(path);
     template.ports = ports;
     template.port_count = 1;
 
@@ -3368,10 +3353,10 @@ static void test_split_units_refused(void) {
                                 sizeof(value)) == -1);
 }
 
-#define PATH_PORTS_MAX 2
+#define LEAF_PORTS_MAX 3
 
 // Fill a resolved port carrying `amount` in the given units.
-static void set_path_port(cs_resolved_port_t *port,
+static void set_leaf_port(cs_resolved_port_t *port,
                           const uint8_t *amount,
                           size_t amount_size,
                           uint8_t leaf_kind,
@@ -3385,14 +3370,16 @@ static void set_path_port(cs_resolved_port_t *port,
     port->units = units;
 }
 
-// Render one field reading 1_000_000 from the instruction-data leaf every given port reads.
+// Render one field reading 1_000_000 from the instruction-data leaf every given port reads. Each
+// port has the direction at the same position of `port_directions`.
 // Returns the renderer status and copies the rendered value on success.
-static int render_field_over_path_ports(uint8_t param_type,
+static int render_field_over_leaf_ports(uint8_t param_type,
                                         const cs_resolved_port_t *resolved_ports,
+                                        const uint8_t *port_directions,
                                         size_t port_count,
                                         char *value_out,
                                         size_t value_out_size) {
-    assert(port_count <= PATH_PORTS_MAX);
+    assert(port_count <= LEAF_PORTS_MAX);
     mock_mem_reset();
     cs_display_renderer_reset();
     uint8_t path[] = {0x00};
@@ -3406,20 +3393,16 @@ static int render_field_over_path_ports(uint8_t param_type,
     template.display_fields[0].argument.path_size = sizeof(path);
     template.display_field_count = 1;
 
-    cs_value_flow_port_t ports[PATH_PORTS_MAX];
+    cs_value_flow_port_t ports[LEAF_PORTS_MAX];
     memset(ports, 0, sizeof(ports));
     for (size_t p = 0; p < port_count; p++) {
-        ports[p].amount.kind = CS_AMOUNT_KIND_NUMERIC;
-        ports[p].amount.has_value = true;
-        ports[p].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
-        ports[p].amount.value.payload = path;
-        ports[p].amount.value.payload_size = sizeof(path);
+        ports[p].direction = port_directions[p];
     }
     template.ports = ports;
     template.port_count = port_count;
 
     uint8_t field_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
-    cs_resolved_port_t merged_ports[PATH_PORTS_MAX];
+    cs_resolved_port_t merged_ports[LEAF_PORTS_MAX];
     memcpy(merged_ports, resolved_ports, port_count * sizeof(merged_ports[0]));
     for (size_t p = 0; p < port_count; p++) {
         merged_ports[p].instruction_amount_le = field_amount;
@@ -3448,77 +3431,190 @@ static int render_field_over_path_ports(uint8_t param_type,
 static void test_merged_balance_port_drives_the_field(void) {
     printf("  test_merged_balance_port_drives_the_field\n");
     uint8_t balance[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_500_000
+    const uint8_t input[] = {CS_PORT_DIRECTION_INPUT};
     cs_resolved_port_t ports[1];
     char value[32];
 
-    set_path_port(&ports[0], balance, sizeof(balance), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[0], balance, sizeof(balance), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
     ports[0].amount_kind = CS_AMOUNT_KIND_BALANCE;
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 1, value, sizeof(value)) == 0);
+    assert(
+        render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT, ports, input, 1, value, sizeof(value)) ==
+        0);
     assert(strcmp(value, "1500000") == 0);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 1, value, sizeof(value)) == -1);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_RAW, ports, input, 1, value, sizeof(value)) ==
+           -1);
 
-    set_path_port(&ports[0], NULL, 0, IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[0], NULL, 0, IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
     ports[0].amount_kind = CS_AMOUNT_KIND_BALANCE;
     ports[0].is_symbolic = true;
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 1, value, sizeof(value)) ==
-           -1);
+    assert(
+        render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT, ports, input, 1, value, sizeof(value)) ==
+        -1);
 }
 
-// Two ports read one amount path and a merge rewrote only one of them. The field can show
-// only one figure, so the renderer refuses whatever the order of the ports.
-static void test_ports_sharing_a_path_must_agree(void) {
-    printf("  test_ports_sharing_a_path_must_agree\n");
+// The fee relay of the spec: a merge put the outflow of the source account on the survivor's
+// input port, and its output port keeps the survivor's own figure. Input ports supply the
+// figure of the leaf, output ports only when no input port reads it.
+static void test_input_port_supplies_the_leaf_figure(void) {
+    printf("  test_input_port_supplies_the_leaf_figure\n");
     uint8_t own_amount[] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};     // 1_000_000
     uint8_t merged_amount[] = {0x60, 0xE3, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_500_000
+    uint8_t other_amount[] = {0x80, 0x84, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00};   // 2_000_000
     uint8_t own_amount_u32[] = {0x40, 0x42, 0x0F, 0x00};                         // 1_000_000
-    cs_resolved_port_t ports[2];
+    const uint8_t input_then_output[] = {CS_PORT_DIRECTION_INPUT, CS_PORT_DIRECTION_OUTPUT};
+    const uint8_t output_then_input[] = {CS_PORT_DIRECTION_OUTPUT, CS_PORT_DIRECTION_INPUT};
+    const uint8_t two_inputs[] = {CS_PORT_DIRECTION_INPUT, CS_PORT_DIRECTION_INPUT};
+    const uint8_t two_outputs[] = {CS_PORT_DIRECTION_OUTPUT, CS_PORT_DIRECTION_OUTPUT};
+    const uint8_t input_then_two_outputs[] = {CS_PORT_DIRECTION_INPUT,
+                                              CS_PORT_DIRECTION_OUTPUT,
+                                              CS_PORT_DIRECTION_OUTPUT};
+    cs_resolved_port_t ports[LEAF_PORTS_MAX];
     char value[32];
 
-    set_path_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
-    set_path_port(&ports[1],
+    set_leaf_port(&ports[0],
                   merged_amount,
                   sizeof(merged_amount),
                   IDL_KIND_U64,
                   CS_PORT_UNITS_ORIGINAL);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) ==
-           -1);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 2, value, sizeof(value)) == -1);
+    set_leaf_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        input_then_output,
+                                        2,
+                                        value,
+                                        sizeof(value)) == 0);
+    assert_string_equal(value, "1500000");
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_RAW,
+                                        ports,
+                                        input_then_output,
+                                        2,
+                                        value,
+                                        sizeof(value)) == -1);
 
-    set_path_port(&ports[0],
+    set_leaf_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[1],
                   merged_amount,
                   sizeof(merged_amount),
                   IDL_KIND_U64,
                   CS_PORT_UNITS_ORIGINAL);
-    set_path_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) ==
-           -1);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        output_then_input,
+                                        2,
+                                        value,
+                                        sizeof(value)) == 0);
+    assert_string_equal(value, "1500000");
 
-    // Same figure, but one port now states another token.
-    set_path_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
-    set_path_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_REWRITTEN);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) ==
-           -1);
+    // A merge rewrote the output leg, and the input still states what leaves the source account.
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        input_then_output,
+                                        2,
+                                        value,
+                                        sizeof(value)) == 0);
+    assert_string_equal(value, "1000000");
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_RAW,
+                                        ports,
+                                        input_then_output,
+                                        2,
+                                        value,
+                                        sizeof(value)) == 0);
+    assert_string_equal(value, "1000000");
+
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        two_inputs,
+                                        2,
+                                        value,
+                                        sizeof(value)) == -1);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        two_outputs,
+                                        2,
+                                        value,
+                                        sizeof(value)) == -1);
+
+    set_leaf_port(&ports[0],
+                  merged_amount,
+                  sizeof(merged_amount),
+                  IDL_KIND_U64,
+                  CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[2],
+                  other_amount,
+                  sizeof(other_amount),
+                  IDL_KIND_U64,
+                  CS_PORT_UNITS_ORIGINAL);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        input_then_two_outputs,
+                                        3,
+                                        value,
+                                        sizeof(value)) == 0);
+    assert_string_equal(value, "1500000");
+
+    // Same figure, but one input now states another token.
+    set_leaf_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_REWRITTEN);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        two_inputs,
+                                        2,
+                                        value,
+                                        sizeof(value)) == -1);
 
     // Same figure read through different integer widths.
-    set_path_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
-    set_path_port(&ports[1],
+    set_leaf_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[1],
                   own_amount_u32,
                   sizeof(own_amount_u32),
                   IDL_KIND_U32,
                   CS_PORT_UNITS_ORIGINAL);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) == 0);
-    assert(strcmp(value, "1000000") == 0);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 2, value, sizeof(value)) == -1);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        two_inputs,
+                                        2,
+                                        value,
+                                        sizeof(value)) == 0);
+    assert_string_equal(value, "1000000");
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_RAW,
+                                        ports,
+                                        two_inputs,
+                                        2,
+                                        value,
+                                        sizeof(value)) == -1);
 
-    set_path_port(&ports[0],
+    set_leaf_port(&ports[0],
                   own_amount_u32,
                   sizeof(own_amount_u32),
                   IDL_KIND_U32,
                   CS_PORT_UNITS_ORIGINAL);
-    set_path_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_AMOUNT, ports, 2, value, sizeof(value)) == 0);
-    assert(strcmp(value, "1000000") == 0);
-    assert(render_field_over_path_ports(CS_PARAM_TYPE_RAW, ports, 2, value, sizeof(value)) == -1);
+    set_leaf_port(&ports[1], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        two_inputs,
+                                        2,
+                                        value,
+                                        sizeof(value)) == 0);
+    assert_string_equal(value, "1000000");
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_RAW,
+                                        ports,
+                                        two_inputs,
+                                        2,
+                                        value,
+                                        sizeof(value)) == -1);
+
+    // An unbounded movement on the leaf refuses the field, even when an input port has a figure.
+    set_leaf_port(&ports[0], own_amount, sizeof(own_amount), IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    set_leaf_port(&ports[1], NULL, 0, IDL_KIND_U64, CS_PORT_UNITS_ORIGINAL);
+    ports[1].amount_kind = CS_AMOUNT_KIND_BALANCE;
+    ports[1].is_symbolic = true;
+    assert(render_field_over_leaf_ports(CS_PARAM_TYPE_AMOUNT,
+                                        ports,
+                                        input_then_output,
+                                        2,
+                                        value,
+                                        sizeof(value)) == -1);
 }
 
 // An empty string field starts at the address of the amount leaf after it. Only the amount
@@ -3546,11 +3642,6 @@ static void test_empty_leaf_binds_to_no_port(void) {
 
     cs_value_flow_port_t ports[1];
     memset(ports, 0, sizeof(ports));
-    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
-    ports[0].amount.has_value = true;
-    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
-    ports[0].amount.value.payload = amount_path;
-    ports[0].amount.value.payload_size = sizeof(amount_path);
     template.ports = ports;
     template.port_count = 1;
 
@@ -3562,7 +3653,7 @@ static void test_empty_leaf_binds_to_no_port(void) {
     instr.resolved_count = 2;
 
     cs_resolved_port_t resolved_ports[1];
-    set_path_port(&resolved_ports[0],
+    set_leaf_port(&resolved_ports[0],
                   field_amount,
                   sizeof(field_amount),
                   IDL_KIND_U64,
@@ -4123,14 +4214,8 @@ static int render_iterated_merged_element(uint8_t param_type,
     }
     template.display_field_count = 1;
 
-    uint8_t port_path[] = {3, 0x00, 0x01, 0x00, 0x00};
     cs_value_flow_port_t ports[1];
     memset(ports, 0, sizeof(ports));
-    ports[0].amount.kind = CS_AMOUNT_KIND_NUMERIC;
-    ports[0].amount.has_value = true;
-    ports[0].amount.value.source = CS_VALUE_SOURCE_ARGUMENT_PATH;
-    ports[0].amount.value.payload = port_path;
-    ports[0].amount.value.payload_size = sizeof(port_path);
     template.ports = ports;
     template.port_count = 1;
 
@@ -4193,11 +4278,15 @@ static void test_iterated_instance_follows_its_element_port(void) {
     assert(render_iterated_merged_element(CS_PARAM_TYPE_RAW, first, second, sizeof(first)) == -1);
 }
 
-// Render a u64 field with MAX_LABEL "Unlimited" whose instruction data holds UINT64_MAX, fed by
-// one port carrying `port_amount` in `units`. A TOKEN_AMOUNT field is native SOL under original
-// units, and otherwise takes its token AAA from an account while the port states BBB.
+// Render a field with MAX_LABEL "Unlimited" whose instruction data holds `field_amount` of kind
+// `field_leaf_kind`, fed by one input port carrying `port_amount` in `units`. A TOKEN_AMOUNT field
+// is native SOL under original units, and otherwise takes its token AAA from an account while the
+// port states BBB.
 // Returns the renderer status and copies the rendered value on success.
 static int render_max_label_field(uint8_t param_type,
+                                  const uint8_t *field_amount,
+                                  size_t field_amount_size,
+                                  uint8_t field_leaf_kind,
                                   const uint8_t *port_amount,
                                   size_t port_amount_size,
                                   uint8_t port_leaf_kind,
@@ -4238,10 +4327,15 @@ static int render_max_label_field(uint8_t param_type,
     }
     template.display_field_count = 1;
 
-    uint8_t field_amount[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // UINT64_MAX
+    cs_value_flow_port_t ports[1];
+    memset(ports, 0, sizeof(ports));
+    ports[0].direction = CS_PORT_DIRECTION_INPUT;
+    template.ports = ports;
+    template.port_count = 1;
+
     RENDER_TEST_RESULT(instr);
     instr.template = &template;
-    set_field_value(&instr.resolved[0], IDL_KIND_U64, field_amount, sizeof(field_amount));
+    set_field_value(&instr.resolved[0], field_leaf_kind, field_amount, field_amount_size);
     instr.resolved_count = 1;
     instr.field_mint[0] = field_mint;
 
@@ -4271,24 +4365,69 @@ static int render_max_label_field(uint8_t param_type,
     return status;
 }
 
-// MAX_LABEL names a value of the field's own instruction data. A merged figure at the maximum
-// of its own integer type is shown as a number, and so are the field's own bytes once a merge
-// measured them in another token.
-static void test_max_label_only_for_the_field_own_figure(void) {
-    printf("  test_max_label_only_for_the_field_own_figure\n");
-    uint8_t own_amount[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+// MAX_LABEL replaces the figure shown when it is at the maximum of the field's own leaf type,
+// whatever port supplies the figure and whatever its units.
+static void test_max_label_at_the_maximum_of_the_field_leaf_type(void) {
+    printf("  test_max_label_at_the_maximum_of_the_field_leaf_type\n");
+    const uint8_t max_amount[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    const uint8_t field_amount[8] = {0x40, 0x42, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00};  // 1_000_000
+    const uint8_t field_amount_u32[4] = {0x40, 0x42, 0x0F, 0x00};                      // 1_000_000
+    const uint8_t u32_max_amount_u64[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00};
     uint8_t merged_u8_amount[] = {0xFF};
     char value[32];
 
     assert(render_max_label_field(CS_PARAM_TYPE_AMOUNT,
-                                  own_amount,
-                                  sizeof(own_amount),
+                                  max_amount,
+                                  sizeof(max_amount),
+                                  IDL_KIND_U64,
+                                  max_amount,
+                                  sizeof(max_amount),
                                   IDL_KIND_U64,
                                   CS_PORT_UNITS_ORIGINAL,
                                   value,
                                   sizeof(value)) == 0);
     assert_string_equal(value, "Unlimited");
+    assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                  max_amount,
+                                  sizeof(max_amount),
+                                  IDL_KIND_U64,
+                                  max_amount,
+                                  sizeof(max_amount),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_ORIGINAL,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "Unlimited");
+
+    // A merged figure at the maximum of the field's u64 type.
     assert(render_max_label_field(CS_PARAM_TYPE_AMOUNT,
+                                  field_amount,
+                                  sizeof(field_amount),
+                                  IDL_KIND_U64,
+                                  max_amount,
+                                  sizeof(max_amount),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_ORIGINAL,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "Unlimited");
+    assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                  field_amount,
+                                  sizeof(field_amount),
+                                  IDL_KIND_U64,
+                                  max_amount,
+                                  sizeof(max_amount),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_REWRITTEN,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "Unlimited");
+
+    // A merged figure at the maximum of its own u8 type, below the maximum of the field's type.
+    assert(render_max_label_field(CS_PARAM_TYPE_AMOUNT,
+                                  max_amount,
+                                  sizeof(max_amount),
+                                  IDL_KIND_U64,
                                   merged_u8_amount,
                                   sizeof(merged_u8_amount),
                                   IDL_KIND_U8,
@@ -4297,14 +4436,9 @@ static void test_max_label_only_for_the_field_own_figure(void) {
                                   sizeof(value)) == 0);
     assert_string_equal(value, "255");
     assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
-                                  own_amount,
-                                  sizeof(own_amount),
+                                  max_amount,
+                                  sizeof(max_amount),
                                   IDL_KIND_U64,
-                                  CS_PORT_UNITS_ORIGINAL,
-                                  value,
-                                  sizeof(value)) == 0);
-    assert_string_equal(value, "Unlimited");
-    assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
                                   merged_u8_amount,
                                   sizeof(merged_u8_amount),
                                   IDL_KIND_U8,
@@ -4312,14 +4446,43 @@ static void test_max_label_only_for_the_field_own_figure(void) {
                                   value,
                                   sizeof(value)) == 0);
     assert_string_equal(value, "0.000000255 SOL");
+
+    // A wider merged figure at the maximum of the field's u32 type.
+    assert(render_max_label_field(CS_PARAM_TYPE_AMOUNT,
+                                  field_amount_u32,
+                                  sizeof(field_amount_u32),
+                                  IDL_KIND_U32,
+                                  u32_max_amount_u64,
+                                  sizeof(u32_max_amount_u64),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_ORIGINAL,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "Unlimited");
+
+    // The field's own figure in the token a merge rewrote the port to.
     assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
-                                  own_amount,
-                                  sizeof(own_amount),
+                                  max_amount,
+                                  sizeof(max_amount),
+                                  IDL_KIND_U64,
+                                  max_amount,
+                                  sizeof(max_amount),
                                   IDL_KIND_U64,
                                   CS_PORT_UNITS_REWRITTEN,
                                   value,
                                   sizeof(value)) == 0);
-    assert_string_equal(value, "18446744073709.551615 BBB");
+    assert_string_equal(value, "Unlimited");
+    assert(render_max_label_field(CS_PARAM_TYPE_TOKEN_AMOUNT,
+                                  field_amount,
+                                  sizeof(field_amount),
+                                  IDL_KIND_U64,
+                                  field_amount,
+                                  sizeof(field_amount),
+                                  IDL_KIND_U64,
+                                  CS_PORT_UNITS_REWRITTEN,
+                                  value,
+                                  sizeof(value)) == 0);
+    assert_string_equal(value, "1 BBB");
 }
 
 int main(void) {
@@ -4432,10 +4595,10 @@ int main(void) {
     test_raw_field_refuses_a_merged_port();
     test_split_units_refused();
     test_merged_balance_port_drives_the_field();
-    test_ports_sharing_a_path_must_agree();
+    test_input_port_supplies_the_leaf_figure();
     test_empty_leaf_binds_to_no_port();
     test_iterated_instance_follows_its_element_port();
-    test_max_label_only_for_the_field_own_figure();
+    test_max_label_at_the_maximum_of_the_field_leaf_type();
     test_rewritten_slot_port_refused();
     test_multi_instruction_flat_layout();
     test_multi_instruction_flat_layout_with_fees();

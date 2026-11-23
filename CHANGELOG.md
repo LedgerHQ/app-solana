@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Generic clear signing shows the merged amount in a unit field that reads a port amount, and refuses any other field type on that path when a merge changed the amount
-- Generic clear signing shows a drained balance that a merge moved onto an amount port, and refuses a field whose path is read by ports that a merge left with different amounts or tokens
+- Generic clear signing shows the amount that a merge moved onto a port, a drained balance included, in each amount field and array element that reads it, and refuses other field types when a merge changed that amount
+- Generic clear signing shows the amount that leaves the source account when a merge leaves the input and output ports of one amount with different figures
 
 ## [1.18.1] - 2026-11-19
 
