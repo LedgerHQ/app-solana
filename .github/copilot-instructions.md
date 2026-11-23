@@ -73,6 +73,8 @@ The full ragger test suite takes a really long time, apply the following recomme
 
 **Instructions:** `0x04` config, `0x05` pubkey, `0x06` sign, `0x07` offchain, `0x08` preview, `0x09` delayed sign, `0x20-0x22` trusted name
 
+The APDU exchange is half-duplex, the SDK IO stack does not permit reception of an APDU until the response to the previous has been sent.
+
 ### Pure Solana code (libsol)
 The Libsol is independent of the SDK features (PKI, NBGL, etc) and contains code purely related to the Solana blockchain. (except `libsol/mock/` for tests).
 PRINTF, dynamic allocation, and hashing are available in libsol by mock.
