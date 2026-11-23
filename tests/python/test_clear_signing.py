@@ -2385,9 +2385,9 @@ def _provide_chain_create(sol: SolanaClient, *, reset: bytes = None) -> None:
 
 
 def _provide_chain_transfer(sol: SolanaClient, *, reset: bytes = None) -> None:
-    """The transfer instruction: signer in, junction out, both at the amount its
-    instruction data carries. Its destination field is what the merge rewrites. `reset`
-    given makes it declare what the junction holds once it has filled it."""
+    """The transfer instruction: its first account in, its second account out, both at the
+    amount its instruction data carries, and a "To" field on its second account. `reset` given
+    is declared as its ACCOUNT_RESET."""
     amount_field = _build_amount_display_field(CHAIN_TRANSFER_PATH_AMOUNT, 9, "Amount")
     destination_field = _build_account_display_field(CHAIN_SLOT_JUNCTION, "To")
     input_port = _build_value_flow_port(account_index=CHAIN_SLOT_SIGNER,
@@ -3164,6 +3164,99 @@ def test_cs_full_instruction_display_shows_a_hidden_instruction(backend, sol, sc
     )
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, display_field)
     sol.provide_instruction_substructure(SUBSTRUCTURE_TYPE_HIDE_RULE, hide_rule)
+
+    assert sol.finalize_generic_clear_signing().status == 0x9000
+    with sol.send_prompt_ui_display():
+        scenario_navigator.review_approve_with_spinner(spinner_text="Signing", path=root_pytest_dir)
+    assert sol.get_async_response().status == 0x9000
+    _wipe_session(sol)
+
+
+# ── FEE RELAY: sRFC 41 "Port amount renderability" ───────────────────────────
+#
+#   fee relay  in (signer,   10_000_000) -> out (junction,    5_000_000)
+#   transfer   in (junction,  5_000_000) -> out (destination, 5_000_000)
+#
+# The junction legs agree, so the fee relay folds into the transfer, and the transfer's input
+# leg takes the 10_000_000 that leaves the signer. The other 5_000_000 goes to an account that
+# no port declares. The transfer's input and output ports read one amount argument.
+
+FEE_RELAY_PROGRAM_ID = b'\x38' * 32
+FEE_RELAY_DISCRIMINATOR = b'\x38'
+FEE_RELAY_AMOUNT_IN = 10_000_000
+FEE_RELAY_DESTINATION = bytes(Pubkey.from_string("4K2V1kpVycZ6qSFsNdz2FtpNxnJs17eBNzf9rdCMcKoe"))
+
+# IDL type pool for discriminator || u64 amount in || u64 amount out.
+#   [0] STRUCT(0x20) field_count=3 refs=[1,2,2]
+#   [1] BYTES_FIXED(0x12) fixed_size=1
+#   [2] U64(0x04)
+FEE_RELAY_POOL = bytes([3, 0x20, 3, 1, 2, 2, 0x12, 0x00, 0x01, 0x04])
+FEE_RELAY_PATH_AMOUNT_IN = b'\x01\x01'
+FEE_RELAY_PATH_AMOUNT_OUT = b'\x01\x02'
+
+# Slot layout of both instructions: where the value leaves, then where it goes.
+FEE_RELAY_SLOT_SOURCE = 0
+FEE_RELAY_SLOT_TARGET = 1
+
+
+def _craft_fee_relay_message(sol: SolanaClient) -> bytes:
+    """The fee relay into the junction, then the chain transfer out of it."""
+    sender = Pubkey.from_bytes(sol.get_public_key(SOL.SOL_PACKED_DERIVATION_PATH))
+    signer_meta = AccountMeta(pubkey=sender, is_signer=True, is_writable=True)
+    junction_meta = AccountMeta(pubkey=Pubkey.from_bytes(CHAIN_JUNCTION),
+                                is_signer=False, is_writable=True)
+    destination_meta = AccountMeta(pubkey=Pubkey.from_bytes(FEE_RELAY_DESTINATION),
+                                   is_signer=False, is_writable=True)
+
+    fee_relay = Instruction(
+        program_id=Pubkey.from_bytes(FEE_RELAY_PROGRAM_ID),
+        accounts=[signer_meta, junction_meta],
+        data=FEE_RELAY_DISCRIMINATOR + struct.pack("<QQ", FEE_RELAY_AMOUNT_IN,
+                                                   CHAIN_TRANSFER_AMOUNT),
+    )
+    transfer = Instruction(
+        program_id=Pubkey.from_bytes(CHAIN_TRANSFER_PROGRAM_ID),
+        accounts=[junction_meta, destination_meta],
+        data=CHAIN_TRANSFER_DISCRIMINATOR + struct.pack("<Q", CHAIN_TRANSFER_AMOUNT),
+    )
+    return sol.craft_tx([fee_relay, transfer], sender)
+
+
+def _provide_fee_relay(sol: SolanaClient) -> None:
+    """The fee relay: its input port reads the amount in, its output port the amount out."""
+    amount_field = _build_amount_display_field(FEE_RELAY_PATH_AMOUNT_IN, 9, "Amount")
+    target_field = _build_account_display_field(FEE_RELAY_SLOT_TARGET, "To")
+    input_port = _build_value_flow_port(account_index=FEE_RELAY_SLOT_SOURCE,
+                                       amount_path=FEE_RELAY_PATH_AMOUNT_IN,
+                                       direction=PORT_DIRECTION_INPUT)
+    output_port = _build_value_flow_port(account_index=FEE_RELAY_SLOT_TARGET,
+                                        amount_path=FEE_RELAY_PATH_AMOUNT_OUT,
+                                        direction=PORT_DIRECTION_OUTPUT)
+    substructures = [(SUBSTRUCTURE_TYPE_DISPLAY_FIELD, amount_field),
+                     (SUBSTRUCTURE_TYPE_DISPLAY_FIELD, target_field),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, input_port),
+                     (SUBSTRUCTURE_TYPE_VALUE_FLOW_PORT, output_port)]
+
+    sol.provide_instruction_info(
+        program_id=FEE_RELAY_PROGRAM_ID,
+        discriminator=FEE_RELAY_DISCRIMINATOR,
+        operation_type="Send",
+        program_name="Fee relay",
+        substructures_hash=_substructures_hash(substructures),
+        idl_type_pool=FEE_RELAY_POOL,
+        idl_root_type=0,
+    )
+    for substructure_type, tlv in substructures:
+        sol.provide_instruction_substructure(substructure_type, tlv)
+
+
+def test_cs_fee_relay_shows_the_source_outflow(backend, sol, scenario_navigator,
+                                               root_pytest_dir):
+    """The transfer survives with two figures on its amount argument: 0.01 on its input port,
+    0.005 on its output port. The review shows the 0.01 that leaves the signer."""
+    _begin_session(sol, _craft_fee_relay_message(sol))
+    _provide_fee_relay(sol)
+    _provide_chain_transfer(sol)
 
     assert sol.finalize_generic_clear_signing().status == 0x9000
     with sol.send_prompt_ui_display():

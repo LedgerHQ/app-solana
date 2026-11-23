@@ -996,6 +996,7 @@ static int walk_instruction_inner(const cs_transaction_t *cs_tx,
                     result->resolved_ports[index].amount_unread = true;
                 } else {
                     result->resolved_ports[index].amount_le = leaf->value;
+                    result->resolved_ports[index].instruction_amount_le = leaf->value;
                     result->resolved_ports[index].amount_size = leaf->value_size;
                     result->resolved_ports[index].amount_leaf_kind = leaf->kind;
                 }

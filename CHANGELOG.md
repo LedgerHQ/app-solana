@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Generic clear signing shows the amount that a merge moved onto a port, a drained balance included, in each amount field and array element that reads it, and refuses other field types when a merge changed that amount
+- Generic clear signing shows the amount that leaves the source account when a merge leaves the input and output ports of one amount with different figures
+
 ## [1.18.1] - 2026-11-19
 
 ### Fixed

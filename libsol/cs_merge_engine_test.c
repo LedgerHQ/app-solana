@@ -582,6 +582,41 @@ static void test_exact_relay_collapses_and_propagates(void) {
     assert(mock_mem_outstanding() == 0);
 }
 
+// The fee relay of the spec: A takes 101 and passes 100 on. B survives with A's 101 on its input
+// leg, and each leg keeps the instruction-data leaf B read its own amount from.
+static void test_exact_relay_keeps_the_survivor_leaf(void) {
+    printf("  test_exact_relay_keeps_the_survivor_leaf\n");
+    mock_mem_reset();
+
+    const uint8_t a_input_leaf[8] = {101};
+    const uint8_t a_output_leaf[8] = {100};
+    const uint8_t b_amount_leaf[8] = {100};
+    test_item_t a;
+    test_item_t b;
+    item_init(&a);
+    item_init(&b);
+    item_add_port(&a, CS_PORT_DIRECTION_INPUT, ACCT_SOURCE, a_input_leaf);
+    item_add_port(&a, CS_PORT_DIRECTION_OUTPUT, ACCT_JUNCTION, a_output_leaf);
+    item_add_port(&b, CS_PORT_DIRECTION_INPUT, ACCT_JUNCTION, b_amount_leaf);
+    item_add_port(&b, CS_PORT_DIRECTION_OUTPUT, ACCT_DEST, b_amount_leaf);
+    a.resolved_ports[0].instruction_amount_le = a_input_leaf;
+    a.resolved_ports[1].instruction_amount_le = a_output_leaf;
+    b.resolved_ports[0].instruction_amount_le = b_amount_leaf;
+    b.resolved_ports[1].instruction_amount_le = b_amount_leaf;
+
+    cs_instruction_result_t items[2] = {a.result, b.result};
+    bool survivors[2] = {false, false};
+    assert(cs_merge_engine_run(items, 2, NULL, survivors) == 0);
+    assert(survivors[0] == false);
+    assert(survivors[1] == true);
+    assert(items[1].resolved_ports[0].account == ACCT_SOURCE);
+    assert(items[1].resolved_ports[0].amount_le == a_input_leaf);
+    assert(items[1].resolved_ports[0].instruction_amount_le == b_amount_leaf);
+    assert(items[1].resolved_ports[1].amount_le == b_amount_leaf);
+    assert(items[1].resolved_ports[1].instruction_amount_le == b_amount_leaf);
+    assert(mock_mem_outstanding() == 0);
+}
+
 // Junction amounts differ: not a relay, both survive.
 static void test_exact_relay_amount_mismatch(void) {
     printf("  test_exact_relay_amount_mismatch\n");
@@ -1126,6 +1161,11 @@ static void test_symbolic_junction_collapses(void) {
     test_item_t transfer;
     test_item_t wrap;
     build_wrap_chain(&create, &transfer, &wrap);
+    const uint8_t transfer_amount_leaf[8] = {100};
+    for (size_t p = 0; p < transfer.template.port_count; p++) {
+        transfer.resolved_ports[p].amount_le = transfer_amount_leaf;
+        transfer.resolved_ports[p].instruction_amount_le = transfer_amount_leaf;
+    }
 
     cs_instruction_result_t items[3] = {create.result, transfer.result, wrap.result};
     bool survivors[3] = {false, false, false};
@@ -1133,6 +1173,7 @@ static void test_symbolic_junction_collapses(void) {
     assert(survivors[0] == true);
     assert(survivors[1] == true);
     assert(survivors[2] == false);
+    assert(items[1].resolved_ports[1].instruction_amount_le == transfer_amount_leaf);
 
     // The transfer's output leg now names the token the wrap produced, at the amount the
     // transfer itself declared. The value kind stays with that amount: the figure is a
@@ -1140,7 +1181,7 @@ static void test_symbolic_junction_collapses(void) {
     assert(items[1].resolved_ports[1].account == ACCT_JUNCTION);
     assert(items[1].resolved_ports[1].value_kind == CS_VALUE_KIND_NATIVE);
     assert(items[1].resolved_ports[1].mint == MINT_X);
-    assert(items[1].resolved_ports[1].amount_le == AMT_100);
+    assert(items[1].resolved_ports[1].amount_le == transfer_amount_leaf);
     assert(items[1].resolved_ports[1].is_symbolic == false);
     assert(mock_mem_outstanding() == 0);
 }
@@ -5444,6 +5485,7 @@ int main(void) {
     test_partial_allocation_failure();
 
     test_exact_relay_collapses_and_propagates();
+    test_exact_relay_keeps_the_survivor_leaf();
     test_exact_relay_amount_mismatch();
     test_account_mismatch();
     test_token_mismatch();

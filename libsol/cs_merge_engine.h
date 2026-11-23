@@ -61,6 +61,8 @@ typedef struct cs_resolved_port_s {
     uint8_t value_kind;        // enum cs_value_kind
     uint8_t amount_kind;       // enum cs_amount_kind
     const uint8_t *amount_le;  // little-endian amount bytes, or NULL
+    // Leaf the walk read the amount from in the instruction data, or NULL. A merge keeps it.
+    const uint8_t *instruction_amount_le;
     size_t amount_size;
     uint8_t amount_leaf_kind;  // IDL kind of the amount leaf
     // The port's own AMOUNT_VALUE yielded no figure the device can read: its ARGUMENT_PATH

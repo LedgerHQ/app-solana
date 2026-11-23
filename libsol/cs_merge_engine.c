@@ -2010,7 +2010,7 @@ static bool symbolic_junction_guard(const cs_instruction_result_t *walked_instru
 
 // Copies the value fields of a port.
 static void copy_port_value(cs_resolved_port_t *destination, const cs_resolved_port_t *source) {
-    // account_index is not copied because display fields find their port with it.
+    // account_index and instruction_amount_le name the survivor's own slot and leaf, so they stay.
     destination->account = source->account;
     destination->account_display_mint = source->account_display_mint;
     destination->value_kind = source->value_kind;
