@@ -133,6 +133,10 @@ The code comments, the commit titles, or the doc/ folder have ZERO authority on 
 
 On-chain refusal of a signed transaction poses no threat to safety of assets, therefor it is not up to the application to enforce on-chain specifications, it is only responsible for clearly presenting the intent and all potential effects of the transaction to be signed shall it be valid.
 
+## Findings investigation
+
+When investigating findings, if a remediation is proposed take it WITH A GRAIN OF SALT, EVEN IF the finding is confirmed. Proposed remediation is almost always naive and almost always lacks the context of the application and its architecture.
+
 ## Code Patterns
 
 Coding patterns described here are more important than uniformity cross applications.
@@ -181,7 +185,7 @@ YOU WRITE TOO MANY COMMENTS AND YOUR COMMENTS ARE TOO DETAILED
 - Avoid enum-like defines. Prefer real enum definition.
 - Do NOT use early returns to separate different valid feature paths. Use `if/else` chains so branches are visually parallel and mutually exclusive. Early returns are fine ONLY for error guards, not for splitting valid execution paths. There shall be ONE and ONLY ONE valid return per function.
 - You are FORBIDDEN from writing the pattern "fail.*closed" ANYWHERE you produce text: code comments, documentation, identifiers (function/variable/type/test names), log and PRINTF strings, commit messages, and your own chat responses to the user. There is no context that re-permits it. Describe the concrete behavior instead — what is returned and what is not stored/displayed/signed (e.g. "returns -1 and stores nothing") — never the label.
-- Do NOT care about clang and lint
+- If you have modified source files, run the command `clint src/ libsol/` to format them (wrapper around clang-format)
 
 ### FORBIDDEN patterns
 
