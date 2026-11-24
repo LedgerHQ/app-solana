@@ -8,7 +8,7 @@
 #include "trusted_info.h"
 #include "dynamic_token_info.h"
 #include "handle_provide_gating_descriptor.h"
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
 #include "handle_provide_transaction_check.h"
 #endif
 
@@ -22,7 +22,7 @@ static void pre_send_teardown(uint16_t sw) {
         cs_session_abandon(CS_ABANDON_ERROR);
         reset_trusted_info();
         reset_dynamic_token_info();
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
         clear_transaction_check();
 #endif
         reset_gating_descriptor();

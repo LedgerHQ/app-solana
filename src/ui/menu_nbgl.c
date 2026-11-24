@@ -22,9 +22,9 @@
 #include "ui_api.h"
 #include "utils.h"
 #include "globals.h"
-#include "feature_transaction_check.h"
-#ifdef HAVE_TRANSACTION_CHECKS
-#include "transaction_check_ui.h"
+#ifdef HAVE_TX_CHECK
+#include "transaction_check.h"
+#include "transaction_check_entrypoints.h"
 #endif
 
 static void quit_app_callback(void) {
@@ -46,7 +46,7 @@ enum {
     PUBLIC_KEY_LENGTH_IDX,
     DISPLAY_MODE_IDX,
     FULL_INSTRUCTION_DISPLAY_IDX,
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     TRANSACTION_CHECKS_IDX,
 #endif
     NB_SETTINGS_SWITCHES,
@@ -58,7 +58,7 @@ enum {
     PUBLIC_KEY_LENGTH_TOKEN,
     DISPLAY_MODE_TOKEN,
     FULL_INSTRUCTION_DISPLAY_TOKEN,
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     TRANSACTION_CHECKS_TOKEN,
 #endif
 };
@@ -113,23 +113,22 @@ static void settings_controls_callback(int token, uint8_t index, int page) {
                       sizeof(new_setting));
             PRINTF("Toggling full instruction display to %d\n", new_setting);
             break;
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
         case TRANSACTION_CHECKS_TOKEN:
             if (!N_storage.settings.tx_check_opt_in) {
                 PRINTF("First time enabling Transaction Checks, showing opt-in screen\n");
-                // First time: show consent screen instead of direct toggle.
-                // The opt-in UI will set both tx_check_opt_in and tx_check_enable.
-                ui_transaction_check_opt_in(false);
+                // First time: show the consent screen instead of a direct toggle
+                if (tx_check_opt_in(false) != TX_CHECK_PENDING) {
+                    PRINTF("Error: Transaction Check opt-in screen not displayed\n");
+                }
             } else {
                 new_setting = (G_switches[TRANSACTION_CHECKS_IDX].initState != ON_STATE);
                 G_switches[TRANSACTION_CHECKS_IDX].initState = (nbgl_state_t) new_setting;
-                nvm_write((void *) &N_storage.settings.tx_check_enable,
-                          &new_setting,
-                          sizeof(new_setting));
+                handle_tx_check_set_setting(TX_CHECK_SETTING_ENABLE, new_setting);
                 PRINTF("No-screen toggling TX Checks to %d\n", N_storage.settings.tx_check_enable);
             }
             break;
-#endif  // HAVE_TRANSACTION_CHECKS
+#endif  // HAVE_TX_CHECK
         default:
             PRINTF("Unreachable\n");
             break;
@@ -191,7 +190,7 @@ static void ui_main_menu(uint8_t page) {
         G_switches[FULL_INSTRUCTION_DISPLAY_IDX].initState = ON_STATE;
     }
 
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     G_switches[TRANSACTION_CHECKS_IDX].text = "Transaction Check";
     G_switches[TRANSACTION_CHECKS_IDX].subText =
         "Get real-time warnings about risky transactions. Learn more: ledger.com/tx-check";
@@ -201,7 +200,7 @@ static void ui_main_menu(uint8_t page) {
 #endif
     G_switches[TRANSACTION_CHECKS_IDX].initState = N_storage.settings.tx_check_enable ? ON_STATE
                                                                                       : OFF_STATE;
-#endif  // HAVE_TRANSACTION_CHECKS
+#endif  // HAVE_TX_CHECK
 
     nbgl_useCaseHomeAndSettings(APPNAME,
                                 &ICON_HOME,

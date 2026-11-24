@@ -2,7 +2,7 @@
 #include "cx.h"
 #include "handle_sign_message_preview.h"
 #include "handle_sign_message.h"
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
 #include "handle_provide_transaction_check.h"
 #endif
 #include "apdu.h"
@@ -222,7 +222,7 @@ static int handle_sign_message_delayed_internal(void) {
 int handle_sign_message_delayed(void) {
     int ret = handle_sign_message_delayed_internal();
     clear_preview_state();
-#ifdef HAVE_TRANSACTION_CHECKS
+#ifdef HAVE_TX_CHECK
     clear_transaction_check();
 #endif
     return ret;

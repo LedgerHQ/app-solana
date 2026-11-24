@@ -89,6 +89,14 @@ ENABLE_TLV_LIBRARY = 1
 ENABLE_PKI_LIBRARY = 1
 
 ########################################
+#          Transaction Check           #
+########################################
+# Wallet-size screens only
+ENABLE_TX_CHECK = 1
+# Descriptors and opt-in requests received on the app APDU only
+ENABLE_TX_CHECK_APDU = 0
+
+########################################
 #        Dynamic allocation            #
 ########################################
 ENABLE_DYNAMIC_ALLOC = 1
