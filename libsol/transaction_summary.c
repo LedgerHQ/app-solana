@@ -4,6 +4,8 @@
 #include "sol/printer.h"
 #include "sol/transaction_summary.h"
 #include "util.h"
+#include "sol/string_utils.h"
+#include "app_mem_utils.h"
 #include <string.h>
 
 struct SummaryItem {
@@ -28,6 +30,7 @@ struct SummaryItem {
         SizedString sized_string;
         TokenAmount token_amount;
         const OffchainMessageApplicationDomain *application_domain;
+        char *text;
     };
 };
 
@@ -163,6 +166,8 @@ typedef struct TransactionSummary {
     SummaryItem nonce_account;
     SummaryItem nonce_authority;
     SummaryItem general[NUM_GENERAL_ITEMS];
+    SummaryItem *text_items;
+    size_t text_items_count;
 } TransactionSummary;
 
 static TransactionSummary G_transaction_summary;
@@ -170,7 +175,22 @@ static TransactionSummary G_transaction_summary;
 char G_transaction_summary_title[TITLE_SIZE];
 char G_transaction_summary_text[TEXT_BUFFER_LENGTH];
 
+static void free_text_items(void) {
+    if (G_transaction_summary.text_items == NULL) {
+        PRINTF("No text items to free\n");
+    } else {
+        PRINTF("Freeing %u text items\n", G_transaction_summary.text_items_count);
+        for (size_t i = 0; i < G_transaction_summary.text_items_count; i++) {
+            if (G_transaction_summary.text_items[i].text != NULL) {
+                APP_MEM_FREE_AND_NULL((void **) &G_transaction_summary.text_items[i].text);
+            }
+        }
+        APP_MEM_FREE_AND_NULL((void **) &G_transaction_summary.text_items);
+    }
+}
+
 void transaction_summary_reset() {
+    free_text_items();
     explicit_bzero(&G_transaction_summary, sizeof(TransactionSummary));
     explicit_bzero(&G_transaction_summary_title, TITLE_SIZE);
     explicit_bzero(&G_transaction_summary_text, TEXT_BUFFER_LENGTH);
@@ -219,6 +239,73 @@ SummaryItem *transaction_summary_general_item() {
     PRINTF("No general summary item left\n");
     G_transaction_summary.overflow = true;
     return NULL;
+}
+
+int transaction_summary_allocate_text_items(size_t count) {
+    if (G_transaction_summary.text_items != NULL) {
+        PRINTF("Text items are already allocated\n");
+        return -1;
+    }
+    if (count == 0) {
+        PRINTF("Refusing to allocate zero text items\n");
+        return -1;
+    }
+    PRINTF("Allocating %u text items\n", count);
+    if (!APP_MEM_CALLOC((void **) &G_transaction_summary.text_items,
+                        count * sizeof(*G_transaction_summary.text_items))) {
+        PRINTF("Text items allocation failed\n");
+        return -1;
+    }
+    G_transaction_summary.text_items_count = count;
+    return 0;
+}
+
+static SummaryItem *transaction_summary_text_item(void) {
+    for (size_t i = 0; i < G_transaction_summary.text_items_count; i++) {
+        if (!is_summary_item_used(&G_transaction_summary.text_items[i])) {
+            PRINTF("Using text item %u\n", i);
+            return &G_transaction_summary.text_items[i];
+        }
+    }
+    PRINTF("No text summary item left\n");
+    G_transaction_summary.overflow = true;
+    return NULL;
+}
+
+// Copies the text unchanged into a buffer allocated for the item
+static int render_text_item(SummaryItem *item, const uint8_t *data, size_t data_length) {
+    PRINTF("data_length=%u\n", data_length);
+    if (data_length != 0 && !is_data_ascii(data, data_length)) {
+        PRINTF("Text is not printable ASCII or line feed\n");
+        return -1;
+    }
+    if (!APP_MEM_CALLOC((void **) &item->text, data_length + 1)) {
+        PRINTF("Text buffer allocation failed\n");
+        return -1;
+    }
+    if (data_length == 0) {
+        PRINTF("Empty text, displayed blank\n");
+    } else {
+        PRINTF("Copy the text\n");
+        memcpy(item->text, data, data_length);
+    }
+    return 0;
+}
+
+int transaction_summary_add_text_item(const char *title, const uint8_t *data, size_t data_length) {
+    SummaryItem *item = transaction_summary_text_item();
+    if (item == NULL) {
+        PRINTF("No text item for '%s'\n", title);
+        return -1;
+    }
+    if (render_text_item(item, data, data_length) != 0) {
+        PRINTF("Error rendering text item '%s'\n", title);
+        return -1;
+    }
+    item->kind = SummaryItemText;
+    item->title = title;
+    PRINTF("Text item '%s' = '%s'\n", title, item->text);
+    return 0;
 }
 
 void transaction_summary_set_token_fee_warning(bool fee_warning) {
@@ -353,6 +440,9 @@ static int transaction_summary_update_display_for_item(const SummaryItem *item,
                                   G_transaction_summary_text,
                                   TEXT_BUFFER_LENGTH));
             break;
+        case SummaryItemText:
+            PRINTF("A text item keeps its value in its own buffer\n");
+            return -1;
     }
     // The position is appended here, so a numbered list needs no stored title per position
     if (item->kind == SummaryItemIndexedPubkey) {
@@ -369,6 +459,7 @@ static int transaction_summary_update_display_for_item(const SummaryItem *item,
 // find item_index in G_transaction_summary in the following order:
 //     summary->primary
 //     used items of summary->general[]
+//     used items of summary->text_items[]
 //     used summary->nonce_account
 //     used summary->nonce_authority
 //     summary->fee_payer
@@ -385,6 +476,15 @@ static SummaryItem *transaction_summary_find_item(size_t item_index) {
         if (is_summary_item_used(&summary->general[i])) {
             if (current_index == item_index) {
                 return &summary->general[i];
+            }
+            ++current_index;
+        }
+    }
+
+    for (size_t i = 0; i < summary->text_items_count; i++) {
+        if (is_summary_item_used(&summary->text_items[i])) {
+            if (current_index == item_index) {
+                return &summary->text_items[i];
             }
             ++current_index;
         }
@@ -409,6 +509,19 @@ static SummaryItem *transaction_summary_find_item(size_t item_index) {
     }
 
     return NULL;
+}
+
+int transaction_summary_get_item_kind(size_t item_index, enum SummaryItemKind *kind) {
+    const SummaryItem *item = transaction_summary_find_item(item_index);
+
+    if (item == NULL) {
+        PRINTF("No summary item at index %u\n", item_index);
+        return -1;
+    }
+
+    PRINTF("Summary item %u is kind %d\n", item_index, item->kind);
+    *kind = item->kind;
+    return 0;
 }
 
 int transaction_summary_get_item_amount(size_t item_index, uint64_t *amount) {
@@ -475,22 +588,41 @@ int transaction_summary_get_item_alternate(size_t item_index,
     return 0;
 }
 
-int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags) {
-    const SummaryItem *item;
+int transaction_summary_display_item(size_t item_index,
+                                     enum DisplayFlags flags,
+                                     const char **value) {
+    const SummaryItem *item = transaction_summary_find_item(item_index);
 
-    item = transaction_summary_find_item(item_index);
     if (item == NULL) {
         PRINTF("No summary item at index %u\n", item_index);
-        return 1;
+        return -1;
     }
 
-    return transaction_summary_update_display_for_item(item, flags);
+    if (item->kind == SummaryItemText) {
+        PRINTF("Summary item %u is a text, its value is read from its own buffer\n", item_index);
+        if (print_string(item->title, G_transaction_summary_title, TITLE_SIZE) != 0) {
+            PRINTF("Title of summary text item %u does not fit\n", item_index);
+            return -1;
+        }
+        *value = item->text;
+    } else {
+        PRINTF("Summary item %u is kind %d, its value is rendered in the display buffer\n",
+               item_index,
+               item->kind);
+        if (transaction_summary_update_display_for_item(item, flags) != 0) {
+            PRINTF("Summary item %u cannot be displayed\n", item_index);
+            return -1;
+        }
+        *value = G_transaction_summary_text;
+    }
+    return 0;
 }
 
 bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFlags flags) {
     PRINTF("Checking that the %u summary items can be displayed\n", item_count);
     for (size_t index = 0; index < item_count; index++) {
-        if (transaction_summary_display_item(index, flags) != 0) {
+        const char *value = NULL;
+        if (transaction_summary_display_item(index, flags, &value) != 0) {
             PRINTF("Summary item %u cannot be displayed\n", index);
             return false;
         }
@@ -509,16 +641,16 @@ bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFl
     return true;
 }
 
-#define SET_IF_USED(item, item_kinds, index) \
-    do {                                     \
-        if (item.kind != SummaryItemNone) {  \
-            item_kinds[index++] = item.kind; \
-        }                                    \
+#define COUNT_IF_USED(item, count)          \
+    do {                                    \
+        if (item.kind != SummaryItemNone) { \
+            count++;                        \
+        }                                   \
     } while (0)
 
-int transaction_summary_finalize(enum SummaryItemKind *item_kinds, size_t *item_kinds_len) {
+int transaction_summary_finalize(size_t *item_count) {
     const TransactionSummary *summary = &G_transaction_summary;
-    size_t index = 0;
+    size_t count = 0;
 
     if (summary->overflow) {
         PRINTF("Error transaction summary ran out of items\n");
@@ -531,16 +663,21 @@ int transaction_summary_finalize(enum SummaryItemKind *item_kinds, size_t *item_
     }
     PRINTF("summary->primary.kind = %d\n", summary->primary.kind);
 
-    SET_IF_USED(summary->primary, item_kinds, index);
+    COUNT_IF_USED(summary->primary, count);
 
     for (size_t i = 0; i < NUM_GENERAL_ITEMS; i++) {
-        SET_IF_USED(summary->general[i], item_kinds, index);
+        COUNT_IF_USED(summary->general[i], count);
     }
 
-    SET_IF_USED(summary->nonce_account, item_kinds, index);
-    SET_IF_USED(summary->nonce_authority, item_kinds, index);
-    SET_IF_USED(summary->fee_payer, item_kinds, index);
+    for (size_t i = 0; i < summary->text_items_count; i++) {
+        COUNT_IF_USED(summary->text_items[i], count);
+    }
 
-    *item_kinds_len = index;
+    COUNT_IF_USED(summary->nonce_account, count);
+    COUNT_IF_USED(summary->nonce_authority, count);
+    COUNT_IF_USED(summary->fee_payer, count);
+
+    PRINTF("Summary holds %u items\n", count);
+    *item_count = count;
     return 0;
 }

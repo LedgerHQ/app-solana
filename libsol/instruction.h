@@ -2,6 +2,7 @@
 
 #include "sol/parser.h"
 #include "spl_associated_token_account_instruction.h"
+#include "spl_memo_instruction.h"
 #include "spl_token_instruction.h"
 #include "stake_instruction.h"
 #include "system_instruction.h"
@@ -26,6 +27,7 @@ typedef struct InstructionInfo {
     union {
         SplAssociatedTokenAccountInfo spl_associated_token_account;
         SplTokenInfo spl_token;
+        SplMemoInfo spl_memo;
         StakeInfo stake;
         SystemInfo system;
         VoteInfo vote;

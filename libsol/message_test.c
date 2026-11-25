@@ -24,9 +24,8 @@ void test_process_message_body_ok() {
     transaction_summary_reset();
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == 0);
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 4);
 }
 
@@ -45,10 +44,128 @@ void test_process_message_body_xfer_w_nonce_ok() {
     transaction_summary_reset();
     assert(process_message_body(msg_body, ARRAY_LEN(msg_body), &print_config) == 0);
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 6);
+}
+
+// Pubkeys of a SOL transfer from the fee payer, with the memo program as last account
+static const Pubkey memo_test_accounts[] = {
+    {{171, 88, 202, 32, 185, 160, 182, 116, 130, 185, 73, 48, 13, 216, 170, 71, 172, 195, 165, 123, 87, 70, 130, 219, 5, 157, 240, 187, 26, 191, 158, 218}},
+    {{204, 241, 115, 109, 41, 173, 110, 48, 24, 113, 210, 213, 163, 78, 1, 112, 146, 114, 235, 220, 96, 185, 184, 85, 163, 27, 124, 48, 54, 250, 233, 54}},
+    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {{PROGRAM_ID_SPL_MEMO}},
+};
+#define MEMO_TEST_TRANSFER_IX 2, 2, 0, 1, 12, 2, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0
+#define MEMO_TEST_MEMO_PROGRAM_INDEX 3
+
+static void assert_pubkey_text(const char *text, const Pubkey *expected) {
+    char expected_text[BASE58_PUBKEY_LENGTH];
+    assert(encode_base58(expected, PUBKEY_SIZE, expected_text, sizeof(expected_text)) == 0);
+    assert_string_equal(text, expected_text);
+}
+
+// Processes the body and returns the finalized item count, the fee payer included
+static size_t process_memo_message_body(const uint8_t *msg_body, size_t msg_body_length, size_t instructions_length) {
+    Blockhash blockhash = {{0}};
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 2, 4}, .pubkeys = memo_test_accounts, .blockhash = &blockhash, .instructions_length = instructions_length}, .expert_mode = true };
+    size_t num_kinds = 0;
+
+    transaction_summary_reset();
+    assert(process_message_body(msg_body, msg_body_length, &print_config) == 0);
+    assert(transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
+    assert(transaction_summary_can_display_all_items(num_kinds, DisplayFlagNone));
+    return num_kinds;
+}
+
+static void assert_memo_item(size_t item_index, const char *expected_memo) {
+    enum SummaryItemKind kind;
+    const char *text = NULL;
+    assert(transaction_summary_get_item_kind(item_index, &kind) == 0);
+    assert(kind == SummaryItemText);
+    assert(transaction_summary_display_item(item_index, DisplayFlagNone, &text) == 0);
+    assert_string_equal(G_transaction_summary_title, "Memo");
+    assert_string_equal(text, expected_memo);
+}
+
+void test_process_message_body_transfer_with_memo() {
+    uint8_t memo_after_transfer[] = {
+        MEMO_TEST_TRANSFER_IX,
+        MEMO_TEST_MEMO_PROGRAM_INDEX, 0, 5, 'h', 'e', 'l', 'l', 'o',
+    };
+    uint8_t memo_before_transfer[] = {
+        MEMO_TEST_MEMO_PROGRAM_INDEX, 0, 5, 'h', 'e', 'l', 'l', 'o',
+        MEMO_TEST_TRANSFER_IX,
+    };
+    uint8_t memo_with_nonce[] = {
+        2, 3, 0, 1, 0, 4, 4, 0, 0, 0, // Nonce
+        MEMO_TEST_TRANSFER_IX,
+        MEMO_TEST_MEMO_PROGRAM_INDEX, 0, 5, 'h', 'e', 'l', 'l', 'o',
+    };
+    const char *value = NULL;
+
+    mock_mem_reset();
+
+    // The memo is displayed after the transfer items and before the fee payer
+    assert(process_memo_message_body(memo_after_transfer, ARRAY_LEN(memo_after_transfer), 2) == 5);
+    assert_memo_item(3, "hello");
+
+    assert(process_memo_message_body(memo_before_transfer, ARRAY_LEN(memo_before_transfer), 2) == 5);
+    assert_memo_item(3, "hello");
+
+    // The nonce items are displayed after the memo
+    assert(process_memo_message_body(memo_with_nonce, ARRAY_LEN(memo_with_nonce), 3) == 7);
+    assert_memo_item(3, "hello");
+    assert(transaction_summary_display_item(4, DisplayFlagLongPubkeys, &value) == 0);
+    assert_string_equal(G_transaction_summary_title, "Nonce account");
+    assert_pubkey_text(value, &memo_test_accounts[0]);
+    assert(transaction_summary_display_item(5, DisplayFlagLongPubkeys, &value) == 0);
+    assert_string_equal(G_transaction_summary_title, "Nonce authority");
+    assert_pubkey_text(value, &memo_test_accounts[0]);
+    assert(transaction_summary_display_item(6, DisplayFlagLongPubkeys, &value) == 0);
+    assert_string_equal(G_transaction_summary_title, "Fee payer");
+    assert_pubkey_text(value, &memo_test_accounts[0]);
+
+    transaction_summary_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+void test_process_message_body_transfer_with_memos() {
+    uint8_t msg_body[] = {
+        MEMO_TEST_MEMO_PROGRAM_INDEX, 1, 0, 5, 'f', 'i', 'r', 's', 't',
+        MEMO_TEST_TRANSFER_IX,
+        MEMO_TEST_MEMO_PROGRAM_INDEX, 0, 3, 'a', '\n', 'b',
+        MEMO_TEST_MEMO_PROGRAM_INDEX, 0, 0,
+    };
+
+    mock_mem_reset();
+
+    // Every memo is displayed, in transaction order
+    assert(process_memo_message_body(msg_body, ARRAY_LEN(msg_body), 4) == 7);
+    assert_memo_item(3, "first");
+    assert_memo_item(4, "a\nb");
+    assert_memo_item(5, "");
+
+    transaction_summary_reset();
+    assert(mock_mem_outstanding() == 0);
+}
+
+void test_process_message_body_transfer_with_invalid_memo_fail() {
+    Blockhash blockhash = {{0}};
+    PrintConfig print_config = { .header = {.version = MessageVersionLegacy, .pubkeys_header = {1, 0, 2, 4}, .pubkeys = memo_test_accounts, .blockhash = &blockhash, .instructions_length = 2}, .expert_mode = true };
+    uint8_t non_ascii_utf8[] = {
+        MEMO_TEST_TRANSFER_IX,
+        MEMO_TEST_MEMO_PROGRAM_INDEX, 0, 5, 'c', 'a', 'f', 0xc3, 0xa9,
+    };
+
+    mock_mem_reset();
+
+    transaction_summary_reset();
+    assert(process_message_body(non_ascii_utf8, ARRAY_LEN(non_ascii_utf8), &print_config) == -1);
+
+    transaction_summary_reset();
+    assert(mock_mem_outstanding() == 0);
 }
 
 void test_process_message_body_too_few_ix_fail() {
@@ -146,13 +263,13 @@ static void process_message_body_and_sanity_check_with_title(const uint8_t *mess
     assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     bool title_found = false;
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == expected_fields);
     for (size_t i = 0; i < num_kinds; i++) {
-        assert(transaction_summary_display_item(i, DisplayFlagNone) == 0);
+        const char *value = NULL;
+        assert(transaction_summary_display_item(i, DisplayFlagNone, &value) == 0);
         if (expected_title != NULL && strcmp(G_transaction_summary_title, expected_title) == 0) {
             title_found = true;
         }
@@ -173,13 +290,13 @@ static void process_message_body_and_sanity_check(const uint8_t *message,
 
 // Compares the value shown by the only item of the finalized summary that carries this title
 static void assert_summary_item_shows(const char *title, const char *expected_text) {
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds = 0;
     size_t matches = 0;
 
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     for (size_t i = 0; i < num_kinds; i++) {
-        assert(transaction_summary_display_item(i, DisplayFlagNone) == 0);
+        const char *value = NULL;
+        assert(transaction_summary_display_item(i, DisplayFlagNone, &value) == 0);
         if (strcmp(G_transaction_summary_title, title) == 0) {
             assert_string_equal(G_transaction_summary_text, expected_text);
             matches++;
@@ -190,13 +307,13 @@ static void assert_summary_item_shows(const char *title, const char *expected_te
 
 // Counts the items of the finalized summary that carry this title
 static size_t count_summary_items_with_title(const char *title) {
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds = 0;
     size_t matches = 0;
 
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     for (size_t i = 0; i < num_kinds; i++) {
-        assert(transaction_summary_display_item(i, DisplayFlagNone) == 0);
+        const char *value = NULL;
+        assert(transaction_summary_display_item(i, DisplayFlagNone, &value) == 0);
         if (strcmp(G_transaction_summary_title, title) == 0) {
             matches++;
         }
@@ -221,21 +338,15 @@ static void process_message_body_with_destination_config(const uint8_t *message,
     transaction_summary_set_fee_payer_pubkey(&print_config->header.pubkeys[0]);
 }
 
-static void assert_pubkey_text(const char *text, const Pubkey *expected) {
-    char expected_text[BASE58_PUBKEY_LENGTH];
-    assert(encode_base58(expected, PUBKEY_SIZE, expected_text, sizeof(expected_text)) == 0);
-    assert_string_equal(text, expected_text);
-}
-
 // Compares the full pubkey shown by the only item of the finalized summary that carries this title
 static void assert_summary_item_shows_pubkey(const char *title, const Pubkey *expected) {
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds = 0;
     size_t matches = 0;
 
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     for (size_t i = 0; i < num_kinds; i++) {
-        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys) == 0);
+        const char *value = NULL;
+        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys, &value) == 0);
         if (strcmp(G_transaction_summary_title, title) == 0) {
             assert_pubkey_text(G_transaction_summary_text, expected);
             matches++;
@@ -263,14 +374,14 @@ static void assert_summary_item_with_alternate(const char *title,
                                                const Pubkey *expected_value,
                                                const char *expected_alternate_title,
                                                const Pubkey *expected_alternate_value) {
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds = 0;
     size_t matches = 0;
 
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(transaction_summary_can_display_all_items(num_kinds, DisplayFlagLongPubkeys));
     for (size_t i = 0; i < num_kinds; i++) {
-        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys) == 0);
+        const char *value = NULL;
+        assert(transaction_summary_display_item(i, DisplayFlagLongPubkeys, &value) == 0);
         if (strcmp(G_transaction_summary_title, title) == 0) {
             assert_pubkey_text(G_transaction_summary_text, expected_value);
             const char *alternate_title;
@@ -289,11 +400,10 @@ static void assert_summary_item_with_alternate(const char *title,
 }
 
 static size_t count_summary_items_with_alternate(void) {
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds = 0;
     size_t matches = 0;
 
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     for (size_t i = 0; i < num_kinds; i++) {
         if (transaction_summary_item_has_alternate(i)) {
             matches++;
@@ -315,13 +425,13 @@ static void assert_destination_owner_unknown(const uint8_t *message,
                                                      user_input_is_ata_or_token_account,
                                                      false,
                                                      &print_config);
-        enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
         size_t num_kinds = 0;
         size_t destination_matches = 0;
         size_t owner_matches = 0;
-        assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+        assert(transaction_summary_finalize(&num_kinds) == 0);
         for (size_t item = 0; item < num_kinds; item++) {
-            assert(transaction_summary_display_item(item, DisplayFlagLongPubkeys) == 0);
+            const char *value = NULL;
+            assert(transaction_summary_display_item(item, DisplayFlagLongPubkeys, &value) == 0);
             if (strcmp(G_transaction_summary_title, TRANSFER_DESTINATION_ACCOUNT_TITLE) == 0) {
                 assert_pubkey_text(G_transaction_summary_text,
                                    &print_config.header.pubkeys[destination_index]);
@@ -360,9 +470,8 @@ static void process_message_body_and_sanity_check_for_signer(const uint8_t* mess
     assert(process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0);
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == expected_fields);
 }
 
@@ -395,9 +504,8 @@ static void process_message_body_and_expect_refusal_without_leak(const uint8_t* 
     assert(item != NULL);
     summary_item_set_string(item, "Unrecognized", "format");
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == expected_blind_sign_fields);
 }
 
@@ -1846,7 +1954,8 @@ void test_process_message_body_vote_update_node_v1_0_8() {
     char expected[SUMMARY_LENGTH + 2 + SUMMARY_LENGTH + 1];
     print_summary(bs58_expected, expected, sizeof(expected), SUMMARY_LENGTH, SUMMARY_LENGTH);
 
-    transaction_summary_display_item(1, DisplayFlagNone); // node id
+    const char *value = NULL;
+    transaction_summary_display_item(1, DisplayFlagNone, &value); // node id
     assert_string_equal(G_transaction_summary_text, expected);
 }
 
@@ -4707,7 +4816,7 @@ void test_process_message_body_v1_account_index_out_of_range_fail() {
 }
 
 // Legacy transfer with a unit price and 4 memos: without a unit limit, the estimated limit counts
-// every instruction of the message, also the memos that are not shown
+// every instruction of the message, also the memos
 void test_process_message_body_priority_fee_counts_every_instruction() {
     uint8_t message[] = {
         1,
@@ -4937,6 +5046,9 @@ int main() {
     RUN_TEST(test_process_message_body_v1_invalid_compute_budget_data_accepted);
     RUN_TEST(test_process_message_body_v1_account_index_out_of_range_fail);
     RUN_TEST(test_process_message_body_priority_fee_counts_every_instruction);
+    RUN_TEST(test_process_message_body_transfer_with_memo);
+    RUN_TEST(test_process_message_body_transfer_with_memos);
+    RUN_TEST(test_process_message_body_transfer_with_invalid_memo_fail);
 
     printf("passed\n");
     return 0;

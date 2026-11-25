@@ -17,6 +17,12 @@ TOKEN_DESTINATION_VALUE_POSITIONS = {
     Firmware.FLEX: (240, 240),
     Firmware.APEX_P: (150, 160),
 }
+# Position of the "More" button under a value too long for its review page
+REVIEW_MORE_BUTTON_POSITIONS = {
+    Firmware.STAX: (200, 415),
+    Firmware.FLEX: (240, 362),
+    Firmware.APEX_P: (150, 250),
+}
 
 class NavigationHelper:
     def __init__(self, backend: BackendInterface, navigator: Navigator, scenario_navigator: NavigateWithScenario, test_name: str, root_pytest_dir: str):
@@ -70,6 +76,28 @@ class NavigationHelper:
         self._navigator.navigate_until_text_and_compare(navigate_instruction=navigate_instruction,
                                                         validation_instructions=approve_validation_instructions,
                                                         text=approve_pattern,
+                                                        path=self._root_pytest_dir,
+                                                        test_case_name=self.snapshots_dir_name,
+                                                        screen_change_before_first_instruction=False)
+
+    def open_value_details_and_approve(self, review_swipes: int, last_details_text: str):
+        """Opens the details of a long review value, reads them to the page that shows last_details_text, goes back to the review, then approves"""
+        open_details_nav = [NavInsID.SWIPE_CENTER_TO_LEFT] * review_swipes
+        open_details_nav.append(NavIns(NavInsID.TOUCH, REVIEW_MORE_BUTTON_POSITIONS[self._backend.firmware]))
+        self._navigator.navigate_and_compare(self._root_pytest_dir,
+                                             self.snapshots_dir_name + "_details",
+                                             open_details_nav)
+        # The first details page is already on screen, its snapshot index follows the opening steps
+        self._navigator.navigate_until_text_and_compare(navigate_instruction=NavInsID.USE_CASE_VIEW_DETAILS_NEXT,
+                                                        validation_instructions=[NavInsID.USE_CASE_VIEW_DETAILS_EXIT],
+                                                        text=last_details_text,
+                                                        path=self._root_pytest_dir,
+                                                        test_case_name=self.snapshots_dir_name + "_details",
+                                                        screen_change_before_first_instruction=False,
+                                                        snap_start_idx=len(open_details_nav))
+        self._navigator.navigate_until_text_and_compare(navigate_instruction=NavInsID.SWIPE_CENTER_TO_LEFT,
+                                                        validation_instructions=[NavInsID.USE_CASE_REVIEW_CONFIRM],
+                                                        text="^Hold to sign$",
                                                         path=self._root_pytest_dir,
                                                         test_case_name=self.snapshots_dir_name,
                                                         screen_change_before_first_instruction=False)

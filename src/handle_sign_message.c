@@ -27,8 +27,7 @@ static bool summary_title_is_fee(const char *title) {
 }
 
 // Accept amount + recipient (+ fees)
-static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
-                                       size_t num_summary_steps) {
+static bool check_swap_validity_native(size_t num_summary_steps) {
     bool amount_ok = false;
     bool recipient_ok = false;
     uint8_t expected_steps = 2;
@@ -47,17 +46,23 @@ static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSAC
     }
 
     for (size_t i = 0; i < num_summary_steps; ++i) {
-        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys) != 0) {
+        SummaryItemKind_t kind;
+        const char *value = NULL;
+        if (transaction_summary_get_item_kind(i, &kind) != 0) {
+            PRINTF("Failed to get the kind of summary item %u\n", i);
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_INTERNAL,
+                                   SWAP_EC_APP_GENERIC);
+        }
+        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys, &value) !=
+            0) {
             PRINTF("Failed to display summary item %u\n", i);
             send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                    SWAP_EC_ERROR_INTERNAL,
                                    SWAP_EC_APP_GENERIC);
         }
-        PRINTF("Item (%d) '%s', '%s'\n",
-               kinds[i],
-               G_transaction_summary_title,
-               G_transaction_summary_text);
-        switch (kinds[i]) {
+        PRINTF("Item (%d) '%s', '%s'\n", kind, G_transaction_summary_title, value);
+        switch (kind) {
             case SummaryItemAmount:
                 if (summary_title_is_fee(G_transaction_summary_title)) {
                     if (!check_swap_fee(G_transaction_summary_text)) {
@@ -113,12 +118,12 @@ static bool check_swap_validity_native(const SummaryItemKind_t kinds[MAX_TRANSAC
                 break;
 
             default:
-                PRINTF("Refused kind '%u'\n", kinds[i]);
+                PRINTF("Refused kind '%u'\n", kind);
                 send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
                                             SWAP_EC_ERROR_WRONG_METHOD,
                                             SWAP_EC_APP_GENERIC,
                                             "Unexpected summary kind: %u",
-                                            kinds[i]);
+                                            kind);
         }
     }
     if (!amount_ok || !recipient_ok) {
@@ -158,9 +163,7 @@ static bool check_swap_source_token_account(size_t item_index, bool is_token_202
 }
 
 // Accept token amount + SOL recipient + mint + from + ATA recipient (+ fees)
-static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
-                                      size_t num_summary_steps,
-                                      bool is_token_2022) {
+static bool check_swap_validity_token(size_t num_summary_steps, bool is_token_2022) {
     bool amount_ok = false;
     bool mint_ok = false;
     bool source_ata_ok = false;
@@ -187,17 +190,23 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     }
 
     for (size_t i = 0; i < num_summary_steps; ++i) {
-        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys) != 0) {
+        SummaryItemKind_t kind;
+        const char *value = NULL;
+        if (transaction_summary_get_item_kind(i, &kind) != 0) {
+            PRINTF("Failed to get the kind of summary item %u\n", i);
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_INTERNAL,
+                                   SWAP_EC_APP_GENERIC);
+        }
+        if (transaction_summary_display_item(i, DisplayFlagNone | DisplayFlagLongPubkeys, &value) !=
+            0) {
             PRINTF("Failed to display summary item %u\n", i);
             send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
                                    SWAP_EC_ERROR_INTERNAL,
                                    SWAP_EC_APP_GENERIC);
         }
-        PRINTF("Item (%d) '%s', '%s'\n",
-               kinds[i],
-               G_transaction_summary_title,
-               G_transaction_summary_text);
-        switch (kinds[i]) {
+        PRINTF("Item (%d) '%s', '%s'\n", kind, G_transaction_summary_title, value);
+        switch (kind) {
             case SummaryItemTokenAmount:
                 if (strcmp(G_transaction_summary_title, "Amount") != 0) {
                     PRINTF("Refused title '%s', expecting '%s'\n",
@@ -372,12 +381,12 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
                 break;
 
             default:
-                PRINTF("Refused kind '%u'\n", kinds[i]);
+                PRINTF("Refused kind '%u'\n", kind);
                 send_swap_error_with_string(ApduReplySolanaSummaryFinalizeFailed,
                                             SWAP_EC_ERROR_WRONG_METHOD,
                                             SWAP_EC_APP_GENERIC,
                                             "Unexpected token summary kind: %u",
-                                            kinds[i]);
+                                            kind);
         }
     }
 
@@ -415,8 +424,7 @@ static bool check_swap_validity_token(const SummaryItemKind_t kinds[MAX_TRANSACT
     return true;
 }
 
-static bool check_swap_validity(const SummaryItemKind_t kinds[MAX_TRANSACTION_SUMMARY_ITEMS],
-                                size_t num_summary_steps) {
+static bool check_swap_validity(size_t num_summary_steps) {
     if (!is_swap_extra_id_supported()) {
         PRINTF("Invalid or unknown swap protocol\n");
         send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
@@ -445,9 +453,9 @@ static bool check_swap_validity(const SummaryItemKind_t kinds[MAX_TRANSACTION_SU
                                        SWAP_EC_APP_TRANSFER_HOOK_REFUSED);
             }
         }
-        return check_swap_validity_token(kinds, num_summary_steps, is_token_2022);
+        return check_swap_validity_token(num_summary_steps, is_token_2022);
     } else {
-        return check_swap_validity_native(kinds, num_summary_steps);
+        return check_swap_validity_native(num_summary_steps);
     }
 }
 
@@ -480,17 +488,8 @@ static void __attribute__((noreturn)) swap_finalize(void) {
     os_sched_exit(-1);
 }
 
-static int handle_sign_message_ui(void) {
-    // Display the transaction summary
-    SummaryItemKind_t summary_step_kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
-    size_t num_summary_steps = 0;
-    if (transaction_summary_finalize(summary_step_kinds, &num_summary_steps) != 0) {
-        PRINTF("Error transaction_summary_finalize failed\n");
-        // In theory all errors should have been caught at parsing step, not at finalize step
-        // But let's handle it gracefully just in case
-        return ApduReplySolanaSummaryFinalizeFailed;
-    }
-
+static int handle_sign_message_ui(size_t num_summary_steps) {
+    PRINTF("num_summary_steps=%u\n", num_summary_steps);
     // If we are in swap context, do not redisplay the message data
     // Instead, ensure they are identical with what was previously displayed
     if (G_called_from_swap) {
@@ -502,7 +501,7 @@ static int handle_sign_message_ui(void) {
                                    SWAP_EC_APP_PREVIEW_NOT_SUPPORTED);
         }
 
-        if (check_swap_validity(summary_step_kinds, num_summary_steps)) {
+        if (check_swap_validity(num_summary_steps)) {
             PRINTF("Swap transaction summary validated successfully\n");
             // Reaching here means validation passed
             swap_finalize();
@@ -573,22 +572,60 @@ int handle_sign_message_parse_message(void) {
                                &signer_index,
                                header) != 0) {
         PRINTF("scan_header_for_signer failed\n");
-        return reply_sw(ApduReplySolanaInvalidMessageHeader);
+        if (G_called_from_swap) {
+            PRINTF("Refuse the transaction and return to Exchange\n");
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_GENERIC,
+                                   SWAP_EC_APP_INVALID_MESSAGE);
+        } else {
+            return reply_sw(ApduReplySolanaInvalidMessageHeader);
+        }
     }
     print_config.signer_pubkey = &header->pubkeys[signer_index];
 
     if (G_command.non_confirm) {
         // UI confirmation is not optional for message signing.
         PRINTF("G_command.non_confirm refused\n");
-        return reply_sw(ApduReplySdkNotSupported);
+        if (G_called_from_swap) {
+            PRINTF("Refuse the transaction and return to Exchange\n");
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_WRONG_METHOD,
+                                   SWAP_EC_APP_GENERIC);
+        } else {
+            return reply_sw(ApduReplySdkNotSupported);
+        }
     }
 
     // Set the transaction summary
     transaction_summary_reset();
 
-    if (process_message_body(parser.buffer, parser.buffer_length, &print_config) == 0) {
+    size_t num_summary_steps = 0;
+    bool is_summary_usable = false;
+    if (process_message_body(parser.buffer, parser.buffer_length, &print_config) != 0) {
+        PRINTF("Message not processed\n");
+    } else if (transaction_summary_finalize(&num_summary_steps) != 0) {
+        PRINTF("Error transaction_summary_finalize failed\n");
+        if (G_called_from_swap) {
+            PRINTF("Refuse the transaction and return to Exchange\n");
+            send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
+                                   SWAP_EC_ERROR_INTERNAL,
+                                   SWAP_EC_APP_GENERIC);
+        } else {
+            return reply_sw(ApduReplySolanaSummaryFinalizeFailed);
+        }
+    } else if (G_called_from_swap) {
+        PRINTF("Swap context, the summary is checked and not displayed\n");
+        is_summary_usable = true;
+    } else if (!is_transaction_summary_reviewable(num_summary_steps)) {
+        PRINTF("The review cannot show the full summary, blind signing is necessary\n");
+    } else {
+        PRINTF("Message processed and reviewable\n");
+        is_summary_usable = true;
+    }
+
+    if (is_summary_usable) {
         // Clear signing UI OR Swap bypass
-        int ret = handle_sign_message_ui();
+        int ret = handle_sign_message_ui(num_summary_steps);
         if (ret != 0) {
             return reply_sw(ret);
         }
@@ -596,7 +633,7 @@ int handle_sign_message_parse_message(void) {
         // the response async later, we just return here.
         return 0;
     } else {
-        // Message not processed, throw if blind signing is not enabled or in swap context
+        // Summary not usable, throw if blind signing is not enabled or in swap context
         if (G_called_from_swap) {
             PRINTF("Refuse to process blind transaction in swap context\n");
             send_swap_error_simple(ApduReplySolanaSummaryFinalizeFailed,
@@ -643,8 +680,13 @@ int handle_sign_message_parse_message(void) {
                 return reply_sw(ApduReplySolanaGatingDescriptorMismatch);
             }
 
+            if (transaction_summary_finalize(&num_summary_steps) != 0) {
+                PRINTF("Error transaction_summary_finalize failed for the blind signing summary\n");
+                return reply_sw(ApduReplySolanaSummaryFinalizeFailed);
+            }
+
             // Call the blind sign UI we prepared above
-            int ret = handle_sign_message_ui();
+            int ret = handle_sign_message_ui(num_summary_steps);
             if (ret != 0) {
                 return reply_sw(ret);
             }

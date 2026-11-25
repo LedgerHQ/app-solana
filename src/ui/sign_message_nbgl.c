@@ -99,6 +99,38 @@ bool is_text_reviewable(const char *text) {
     return (pages_number <= MAX_REVIEW_TEXT_PAGES);
 }
 
+static bool is_summary_item_reviewable(size_t index) {
+    SummaryItemKind_t kind;
+    const char *value = NULL;
+    bool is_reviewable = false;
+    if (transaction_summary_get_item_kind(index, &kind) != 0) {
+        PRINTF("No summary item at index %u\n", index);
+    } else if (kind != SummaryItemText) {
+        PRINTF("Summary item %u is kind %d, not a text\n", index, kind);
+        is_reviewable = true;
+    } else if (transaction_summary_display_item(index, review_display_flags(), &value) != 0) {
+        PRINTF("Summary text item %u cannot be displayed\n", index);
+    } else {
+        is_reviewable = is_text_reviewable(value);
+        PRINTF("Summary text item %u is_reviewable=%d\n", index, is_reviewable);
+    }
+    return is_reviewable;
+}
+
+bool is_transaction_summary_reviewable(size_t num_summary_steps) {
+    PRINTF("num_summary_steps=%u\n", num_summary_steps);
+    bool is_reviewable = (num_summary_steps <= MAX_REVIEW_PAIRS);
+    if (!is_reviewable) {
+        PRINTF("%u summary items exceed the %u review pairs\n",
+               num_summary_steps,
+               MAX_REVIEW_PAIRS);
+    }
+    for (size_t index = 0; is_reviewable && index < num_summary_steps; index++) {
+        is_reviewable = is_summary_item_reviewable(index);
+    }
+    return is_reviewable;
+}
+
 // Display flags the review applies to every summary item it shows
 enum DisplayFlags review_display_flags(void) {
     if (N_storage.settings.pubkey_display == PubkeyDisplayLong) {
@@ -156,21 +188,34 @@ static nbgl_contentTagValue_t *get_review_pair(uint8_t index) {
         // G_command.message_text_start is NULL terminated by construct.
         G_current_pair.value = G_command.message_text_start;
     } else {
-        if (transaction_summary_display_item(index, review_display_flags())) {
-            // NBGL gives the pair callback no way to report an error, so the flow refused every
-            // item it cannot format before it started the review
+        // NBGL gives the pair callback no way to report an error, so the flow refused every
+        // item it cannot format before it started the review
+        SummaryItemKind_t kind;
+        const char *value = NULL;
+        if (transaction_summary_get_item_kind(index, &kind) != 0) {
+            PRINTF("Fatal: transaction_summary_get_item_kind failed for index %d\n", index);
+            app_exit();
+        }
+        if (transaction_summary_display_item(index, review_display_flags(), &value) != 0) {
             PRINTF("Fatal: transaction_summary_display_item failed for index %d\n", index);
             app_exit();
         }
         memcpy(&displayed_slots[slot].title,
                &G_transaction_summary_title,
                sizeof(displayed_slots[slot].title));
-        memcpy(&displayed_slots[slot].text,
-               &G_transaction_summary_text,
-               sizeof(displayed_slots[slot].text));
-        G_current_pair.value = displayed_slots[slot].text;
-        if (transaction_summary_item_has_alternate(index)) {
-            set_review_pair_alternate(index, slot);
+        if (kind == SummaryItemText) {
+            // The text outgrows the slot buffer, the pair points to the summary text instead
+            PRINTF("Text item at index %d points to the summary text\n", index);
+            G_current_pair.value = value;
+        } else {
+            PRINTF("Item at index %d is copied in slot %d\n", index, slot);
+            memcpy(&displayed_slots[slot].text,
+                   &G_transaction_summary_text,
+                   sizeof(displayed_slots[slot].text));
+            G_current_pair.value = displayed_slots[slot].text;
+            if (transaction_summary_item_has_alternate(index)) {
+                set_review_pair_alternate(index, slot);
+            }
         }
     }
 

@@ -8,6 +8,7 @@
 #include "trusted_info.h"
 #include "dynamic_token_info.h"
 #include "handle_provide_gating_descriptor.h"
+#include "sol/transaction_summary.h"
 #ifdef HAVE_TX_CHECK
 #include "handle_provide_transaction_check.h"
 #endif
@@ -16,6 +17,8 @@ static void pre_send_teardown(uint16_t sw) {
     // A success reply to an intermediate chunk keeps the buffer for the next chunk
     if (sw != ApduReplySuccess || G_command.state != ApduStatePayloadInProgress) {
         apdu_free_message(&G_command);
+        // The summary describes the released message
+        transaction_summary_reset();
     }
     if (sw != ApduReplySuccess) {
         PRINTF("reply error 0x%04x: abandoning signing session\n", sw);

@@ -7,7 +7,7 @@ from ragger.error import ExceptionRAPDU
 from ledger_app_clients.exchange.test_runner import ExchangeTestRunner, ALL_TESTS_EXCEPT_MEMO_AND_THORSWAP, ALL_TESTS_EXCEPT_MEMO_THORSWAP_AND_FEES
 from ledger_app_clients.exchange.client import PayinExtraDataID
 from application_client.solana import SolanaClient, ErrorType
-from application_client.solana_cmd_builder import SystemInstructionTransfer, ComputeBudgetInstructionSetComputeUnitLimit, ComputeBudgetInstructionSetComputeUnitPrice, verify_signature
+from application_client.solana_cmd_builder import SystemInstructionTransfer, ComputeBudgetInstructionSetComputeUnitLimit, ComputeBudgetInstructionSetComputeUnitPrice, SplMemoInstruction, verify_signature
 from application_client.solana_cmd_builder import ComputeBudgetInstructionType, PROGRAM_ID_COMPUTE_BUDGET
 from application_client.solana_cmd_builder import Message as MessageCustom
 from application_client.solana_utils import sol_to_lamports, lamports_to_bytes
@@ -141,26 +141,31 @@ class TestsSolanaV1PriorityFees:
         SolanaV1PriorityFeesTests(backend, exchange_navigation_helper).run_test(test_to_run)
 
 class SolanaInvalidMessageTests(GenericSolanaTests):
-    def _send_transfer_message(self, destination, send_amount, transform_message):
+    def _send_transfer_message(self, destination, send_amount, extra_instructions, transform_message):
         decoded_destination = SOLANA_ADDRESS_DECODER[destination]
         instruction: SystemInstructionTransfer = SystemInstructionTransfer(SOL.OWNED_PUBLIC_KEY, decoded_destination, send_amount)
-        message: bytes = transform_message(MessageCustom([instruction]).serialize())
+        message: bytes = transform_message(MessageCustom([instruction] + extra_instructions).serialize())
         sol = SolanaClient(self.backend)
         with sol.send_async_sign_message(SOL.SOL_PACKED_DERIVATION_PATH, message):
             pass
 
     def perform_final_tx_unsupported_version(self, destination, send_amount, fees, memo):
-        self._send_transfer_message(destination, send_amount, lambda message: bytes([UNSUPPORTED_MESSAGE_VERSION_BYTE]) + message)
+        self._send_transfer_message(destination, send_amount, [], lambda message: bytes([UNSUPPORTED_MESSAGE_VERSION_BYTE]) + message)
 
     def perform_final_tx_truncated_header(self, destination, send_amount, fees, memo):
         # The header announces accounts that the message does not contain
-        self._send_transfer_message(destination, send_amount, lambda message: message[:LEGACY_MESSAGE_HEADER_LENGTH])
+        self._send_transfer_message(destination, send_amount, [], lambda message: message[:LEGACY_MESSAGE_HEADER_LENGTH])
+
+    def perform_final_tx_with_memo(self, destination, send_amount, fees, memo):
+        # Exchange gives no memo to compare with, so a swap transaction that carries one is refused
+        self._send_transfer_message(destination, send_amount, [SplMemoInstruction(b"memo")], lambda message: message)
 
 
 class TestsSolanaInvalidMessage:
     @pytest.mark.parametrize('fault_test_to_run', [
         "perform_final_tx_unsupported_version",
         "perform_final_tx_truncated_header",
+        "perform_final_tx_with_memo",
     ])
     def test_solana_invalid_message_returns_to_exchange(self, backend, exchange_navigation_helper, fault_test_to_run):
         test_class = SolanaInvalidMessageTests(backend, exchange_navigation_helper)
