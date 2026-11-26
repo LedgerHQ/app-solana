@@ -14,7 +14,15 @@ void parse_spl_memo_instruction(const Instruction *instruction, SplMemoInfo *inf
 
 int print_spl_memo_info(const SplMemoInfo *info) {
     PRINTF("Print memo of length %u\n", info->memo_length);
-    if (transaction_summary_add_text_item("Memo", info->memo, info->memo_length) != 0) {
+    const char *title = NULL;
+    if (info->memo_length == 0) {
+        PRINTF("Empty memo\n");
+        title = "Memo (empty)";
+    } else {
+        PRINTF("Non empty memo\n");
+        title = "Memo";
+    }
+    if (transaction_summary_add_text_item(title, info->memo, info->memo_length) != 0) {
         PRINTF("Error adding the memo text item\n");
         return -1;
     }

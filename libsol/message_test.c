@@ -79,13 +79,13 @@ static size_t process_memo_message_body(const uint8_t *msg_body, size_t msg_body
     return num_kinds;
 }
 
-static void assert_memo_item(size_t item_index, const char *expected_memo) {
+static void assert_memo_item(size_t item_index, const char *expected_title, const char *expected_memo) {
     enum SummaryItemKind kind;
     const char *text = NULL;
     assert(transaction_summary_get_item_kind(item_index, &kind) == 0);
     assert(kind == SummaryItemText);
     assert(transaction_summary_display_item(item_index, DisplayFlagNone, &text) == 0);
-    assert_string_equal(G_transaction_summary_title, "Memo");
+    assert_string_equal(G_transaction_summary_title, expected_title);
     assert_string_equal(text, expected_memo);
 }
 
@@ -109,14 +109,14 @@ void test_process_message_body_transfer_with_memo() {
 
     // The memo is displayed after the transfer items and before the fee payer
     assert(process_memo_message_body(memo_after_transfer, ARRAY_LEN(memo_after_transfer), 2) == 5);
-    assert_memo_item(3, "hello");
+    assert_memo_item(3, "Memo", "hello");
 
     assert(process_memo_message_body(memo_before_transfer, ARRAY_LEN(memo_before_transfer), 2) == 5);
-    assert_memo_item(3, "hello");
+    assert_memo_item(3, "Memo", "hello");
 
     // The nonce items are displayed after the memo
     assert(process_memo_message_body(memo_with_nonce, ARRAY_LEN(memo_with_nonce), 3) == 7);
-    assert_memo_item(3, "hello");
+    assert_memo_item(3, "Memo", "hello");
     assert(transaction_summary_display_item(4, DisplayFlagLongPubkeys, &value) == 0);
     assert_string_equal(G_transaction_summary_title, "Nonce account");
     assert_pubkey_text(value, &memo_test_accounts[0]);
@@ -143,9 +143,9 @@ void test_process_message_body_transfer_with_memos() {
 
     // Every memo is displayed, in transaction order
     assert(process_memo_message_body(msg_body, ARRAY_LEN(msg_body), 4) == 7);
-    assert_memo_item(3, "first");
-    assert_memo_item(4, "a\nb");
-    assert_memo_item(5, "");
+    assert_memo_item(3, "Memo", "first");
+    assert_memo_item(4, "Memo", "a\nb");
+    assert_memo_item(5, "Memo (empty)", "");
 
     transaction_summary_reset();
     assert(mock_mem_outstanding() == 0);

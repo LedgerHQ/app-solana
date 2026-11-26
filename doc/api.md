@@ -339,7 +339,7 @@ The device shows the full memo text on as many pages as necessary.
   transaction needs blind signing.
 - If the device cannot show all the pages of a memo, or if the summary has too many items to
   show, the transaction needs blind signing.
-- The device shows an empty memo as a blank value.
+- The device shows an empty memo with the title "Memo (empty)" and a blank value.
 
 In swap context, the device refuses a transaction that contains a memo.
 
