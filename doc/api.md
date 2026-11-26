@@ -282,7 +282,8 @@ The device can parse the instructions below.
 | Token-2022 extensions     | TransferCheckedWithFee                                                                                                                                                                 |
 | Associated Token Account  | Create, CreateIdempotent                                                                                                                                                                |
 | Compute Budget            | RequestHeapFrame, SetComputeUnitLimit, SetComputeUnitPrice, SetLoadedAccountsDataSizeLimit                                                                                              |
-| SPL Memo and Serum Assert Owner | Accepted, not shown                                                                                                                                                              |
+| SPL Memo                  | Memo, shown (see [Memos](#memos))                                                                                                                                                      |
+| Serum Assert Owner        | Accepted, not shown                                                                                                                                                                    |
 
 The device does not parse these instructions, so they need blind signing:
 
@@ -303,7 +304,8 @@ because the device must show each account.
 When all the instructions are parsed, the device checks their combination. First, it removes
 these instructions:
 
-- The SPL Memo and Serum Assert Owner instructions
+- The SPL Memo instructions. The device shows them separately, see [Memos](#memos).
+- The Serum Assert Owner instructions
 - A first AdvanceNonceAccount instruction
 - The Compute Budget instructions that come next. In a legacy or v0 message, a Compute Budget
   instruction after another instruction is not removed, and the transaction then needs blind
@@ -325,6 +327,21 @@ Then the remaining instructions must be one of these:
   - Create an associated token account, then transfer to it
 
 Any other combination needs blind signing.
+
+##### Memos
+
+The device shows one "Memo" item for each SPL Memo instruction, in transaction order. The items
+come after the items of the other instructions, and before the nonce items and the fee payer.
+The device shows the full memo text on as many pages as necessary.
+
+- The device shows the memo text exactly as it is in the transaction. The memo can contain
+  only printable ASCII characters (`0x20` to `0x7E`) and line feeds. Otherwise the
+  transaction needs blind signing.
+- If the device cannot show all the pages of a memo, or if the summary has too many items to
+  show, the transaction needs blind signing.
+- The device shows an empty memo with the title "Memo (empty)" and a blank value.
+
+In swap context, the device refuses a transaction that contains a memo.
 
 ### SIGN SOLANA OFF-CHAIN MESSAGE
 

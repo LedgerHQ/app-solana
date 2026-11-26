@@ -155,6 +155,37 @@ static int bind_transfer_destination_owners(InstructionInfo *instruction_info,
     return 0;
 }
 
+// Adds one text item per memo, in transaction order
+static int print_memo_instructions(const InstructionInfo *instruction_info,
+                                   size_t instructions_length) {
+    size_t memo_count = 0;
+    for (size_t i = 0; i < instructions_length; i++) {
+        if (instruction_info[i].kind == ProgramIdSplMemo) {
+            memo_count++;
+        }
+    }
+    PRINTF("memo_count=%u\n", memo_count);
+
+    if (memo_count == 0) {
+        PRINTF("No memo to print\n");
+    } else {
+        if (transaction_summary_allocate_text_items(memo_count) != 0) {
+            PRINTF("Error allocating the memo items\n");
+            return -1;
+        }
+        for (size_t i = 0; i < instructions_length; i++) {
+            if (instruction_info[i].kind == ProgramIdSplMemo) {
+                PRINTF("Printing memo of instruction %u\n", i);
+                if (print_spl_memo_info(&instruction_info[i].spl_memo) != 0) {
+                    PRINTF("Error printing memo of instruction %u\n", i);
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 // Inner worker: the instruction buffers are caller-owned (allocated and freed by
 // process_message_body), sized to the transaction's instruction count.
 static int process_message_body_inner(const uint8_t *message_body,
@@ -198,8 +229,8 @@ static int process_message_body_inner(const uint8_t *message_body,
                 break;
             }
             case ProgramIdSplMemo: {
-                // SPL Memo only has one instruction, and we ignore it for now
                 PRINTF("Instruction uses program ProgramIdSplMemo\n");
+                parse_spl_memo_instruction(&instruction, &info->spl_memo);
                 info->kind = program_id;
                 break;
             }
@@ -270,9 +301,12 @@ static int process_message_body_inner(const uint8_t *message_body,
                            display_instruction_count);
                     display_instruction_info[display_instruction_count++] = info;
                     break;
-                // Ignored instructions
                 case ProgramIdSerumAssertOwner:
+                    PRINTF("Serum assert owner is not displayed\n");
+                    break;
+                // Printed after the transaction, the instruction combinations do not include it
                 case ProgramIdSplMemo:
+                    PRINTF("Memo of instruction %u printed after the transaction\n", ins_idx);
                     break;
             }
         }
@@ -298,6 +332,11 @@ static int process_message_body_inner(const uint8_t *message_body,
     BAIL_IF(message_print_extension_warning());
     if (print_transaction(print_config, display_instruction_info, display_instruction_count) != 0) {
         PRINTF("print_transaction failed\n");
+        return -1;
+    }
+
+    if (print_memo_instructions(instruction_info, header->instructions_length) != 0) {
+        PRINTF("print_memo_instructions failed\n");
         return -1;
     }
 

@@ -71,13 +71,12 @@ static int setup_offchain_signing_ui(const OffchainMessageHeader *header,
     // prepare_primary_items returns true if it set primary item
     bool has_primary_item = prepare_primary_items(header, is_clear_signable, signer_index);
 
-    enum SummaryItemKind summary_step_kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_summary_steps = 0;
 
     if (has_primary_item) {
         PRINTF("Primary item set, finalizing summary items\n");
         // Items were set in prepare_primary_items(), finalize them
-        if (transaction_summary_finalize(summary_step_kinds, &num_summary_steps) != 0) {
+        if (transaction_summary_finalize(&num_summary_steps) != 0) {
             PRINTF("Error finalizing transaction summary\n");
             return ApduReplySolanaSummaryFinalizeFailed;
         }

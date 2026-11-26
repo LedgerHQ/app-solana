@@ -5,7 +5,7 @@
 #include "spl/token.h"
 
 // Singleton summary of the transaction to display.
-// Items show in this order: primary (required), general, nonce_account, nonce_authority,
+// Items show in this order: primary (required), general, text, nonce_account, nonce_authority,
 // fee_payer (required). Finalization fails when a required item is not set.
 
 // Largest general item count: the larger of two composite printers, plus the items its callers add.
@@ -18,13 +18,6 @@
 #define NUM_GENERAL_ITEMS          (Token_MAX_SIGNERS + 3 + 1 + 2)
 #define DEFAULT_COMPUTE_UNIT_LIMIT 200000
 #define COMPUTE_UNIT_PRICE_DIVIDER 1000000
-#define MAX_TRANSACTION_SUMMARY_ITEMS           \
-    (1                   /* primary */          \
-     + NUM_GENERAL_ITEMS /* optional generic */ \
-     + 1                 /* nonce_account */    \
-     + 1                 /* nonce_authority */  \
-     + 1                 /* fee_payer */        \
-    )
 
 typedef struct TokenAmount {
     uint64_t value;
@@ -46,6 +39,7 @@ enum SummaryItemKind {
     SummaryItemString,
     SummaryItemTimestamp,
     SummaryItemOffchainMessageApplicationDomain,
+    SummaryItemText,
 };
 typedef enum SummaryItemKind SummaryItemKind_t;
 
@@ -62,7 +56,10 @@ enum DisplayFlags {
     DisplayFlagLongPubkeys = 1 << 0,
     DisplayFlagAll = DisplayFlagLongPubkeys,
 };
-int transaction_summary_display_item(size_t item_index, enum DisplayFlags flags);
+// Writes the title of an item to G_transaction_summary_title and gives a pointer to its value
+int transaction_summary_display_item(size_t item_index,
+                                     enum DisplayFlags flags,
+                                     const char **value);
 // Reads the lamports of an amount item, so a caller can add amounts instead of comparing the
 // strings they display as
 int transaction_summary_get_item_amount(size_t item_index, uint64_t *amount);
@@ -74,7 +71,8 @@ int transaction_summary_get_item_alternate(size_t item_index,
                                            const char **title,
                                            char *text,
                                            size_t text_size);
-int transaction_summary_finalize(enum SummaryItemKind *item_kinds, size_t *item_kinds_len);
+int transaction_summary_get_item_kind(size_t item_index, enum SummaryItemKind *kind);
+int transaction_summary_finalize(size_t *item_count);
 // Whether every one of the first item_count items fits the display buffers
 bool transaction_summary_can_display_all_items(size_t item_count, enum DisplayFlags flags);
 
@@ -99,6 +97,11 @@ SummaryItem *transaction_summary_general_item();
 SummaryItem *transaction_summary_primary_or_general_item();
 
 int transaction_summary_set_fee_payer_pubkey(const Pubkey *pubkey);
+
+// Allocates the text items of the summary, once per summary
+int transaction_summary_allocate_text_items(size_t count);
+// Refuses text that is not printable ASCII or line feed
+int transaction_summary_add_text_item(const char *title, const uint8_t *data, size_t data_length);
 
 // Assign type/title/value to a SummaryItem
 void summary_item_set_amount(SummaryItem *item, const char *title, uint64_t value);

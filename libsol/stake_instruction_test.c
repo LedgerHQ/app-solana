@@ -479,9 +479,8 @@ void test_print_stake_initialize_info_without_lockup() {
 
     transaction_summary_reset();
     assert(print_stake_initialize_info("Init stake acct", &info, &print_config) == 0);
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     /* primary + new authority */
     assert(num_kinds == 2);
 }

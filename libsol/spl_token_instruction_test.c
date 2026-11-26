@@ -975,21 +975,21 @@ static void check_freeze_thaw_display(const uint8_t *message,
     transaction_summary_reset();
     assert(print_spl_token_info(&info, &print_config) == 0);
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 4);
 
-    assert(transaction_summary_display_item(0, DisplayFlagLongPubkeys) == 0);
+    const char *value = NULL;
+    assert(transaction_summary_display_item(0, DisplayFlagLongPubkeys, &value) == 0);
     assert_string_equal(G_transaction_summary_title, primary_title);
     assert_string_equal(G_transaction_summary_text, TOKEN_ACCOUNT_BS58);
 
-    assert(transaction_summary_display_item(1, DisplayFlagLongPubkeys) == 0);
+    assert(transaction_summary_display_item(1, DisplayFlagLongPubkeys, &value) == 0);
     assert_string_equal(G_transaction_summary_title, "Token address");
     assert_string_equal(G_transaction_summary_text, MINT_ACCOUNT_BS58);
 
-    assert(transaction_summary_display_item(2, DisplayFlagLongPubkeys) == 0);
+    assert(transaction_summary_display_item(2, DisplayFlagLongPubkeys, &value) == 0);
     assert_string_equal(G_transaction_summary_title, "Owner");
     assert_string_equal(G_transaction_summary_text, OWNER_ACCOUNT_BS58);
 }
@@ -1086,21 +1086,21 @@ void test_print_spl_token_freeze_account_multisig() {
     transaction_summary_reset();
     assert(print_spl_token_info(&info, &print_config) == 0);
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 5);
 
-    assert(transaction_summary_display_item(1, DisplayFlagLongPubkeys) == 0);
+    const char *value = NULL;
+    assert(transaction_summary_display_item(1, DisplayFlagLongPubkeys, &value) == 0);
     assert_string_equal(G_transaction_summary_title, "Token address");
     assert_string_equal(G_transaction_summary_text, MINT_ACCOUNT_BS58);
 
-    assert(transaction_summary_display_item(2, DisplayFlagLongPubkeys) == 0);
+    assert(transaction_summary_display_item(2, DisplayFlagLongPubkeys, &value) == 0);
     assert_string_equal(G_transaction_summary_title, "Owner");
     assert_string_equal(G_transaction_summary_text, MULTISIG_ACCOUNT_BS58);
 
-    assert(transaction_summary_display_item(3, DisplayFlagLongPubkeys) == 0);
+    assert(transaction_summary_display_item(3, DisplayFlagLongPubkeys, &value) == 0);
     assert_string_equal(G_transaction_summary_title, "Signers");
     assert_string_equal(G_transaction_summary_text, "3");
 }

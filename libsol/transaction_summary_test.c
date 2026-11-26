@@ -2,6 +2,7 @@
 #include "sol/transaction_summary.h"
 #include "transaction_summary.c"
 #include "test_utils.h"
+#include "app_mem_utils.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -113,6 +114,9 @@ void test_summary_item_as_unused() {
 
 void test_transaction_summary_reset() {
     memset(&G_transaction_summary, 1, sizeof(TransactionSummary));
+    // The text items are owned allocations, the reset frees them
+    G_transaction_summary.text_items = NULL;
+    G_transaction_summary.text_items_count = 0;
     memset(G_transaction_summary_title, 1, TITLE_SIZE);
     memset(G_transaction_summary_text, 1, TEXT_BUFFER_LENGTH);
 
@@ -277,23 +281,25 @@ void test_transaction_summary_item_alternate() {
                                                   sizeof(alternate_text)) == -1);
 }
 
-#define display_item_test_helper(item, item_index)                                  \
-    do {                                                                            \
-        SummaryItem *si;                                                            \
-        assert((si = transaction_summary_##item##_item()) != NULL);                 \
-        summary_item_set_u64(si, #item, 42);                                        \
-        assert(transaction_summary_display_item(item_index, DisplayFlagNone) == 0); \
-        assert_transaction_summary_display(#item, "42");                            \
+#define display_item_test_helper(item, item_index)                                          \
+    do {                                                                                    \
+        SummaryItem *si;                                                                    \
+        assert((si = transaction_summary_##item##_item()) != NULL);                         \
+        summary_item_set_u64(si, #item, 42);                                                \
+        const char *value = NULL;                                                           \
+        assert(transaction_summary_display_item(item_index, DisplayFlagNone, &value) == 0); \
+        assert_transaction_summary_display(#item, "42");                                    \
     } while (0)
 
-#define display_item_test_helper_general_item(general_index)                               \
-    do {                                                                                   \
-        SummaryItem *si;                                                                   \
-        const char *title = "general_" #general_index;                                     \
-        assert((si = transaction_summary_general_item()) != NULL);                         \
-        summary_item_set_u64(si, title, 42);                                               \
-        assert(transaction_summary_display_item(general_index + 1, DisplayFlagNone) == 0); \
-        assert_transaction_summary_display(title, "42");                                   \
+#define display_item_test_helper_general_item(general_index)                                       \
+    do {                                                                                           \
+        SummaryItem *si;                                                                           \
+        const char *title = "general_" #general_index;                                             \
+        assert((si = transaction_summary_general_item()) != NULL);                                 \
+        summary_item_set_u64(si, title, 42);                                                       \
+        const char *value = NULL;                                                                  \
+        assert(transaction_summary_display_item(general_index + 1, DisplayFlagNone, &value) == 0); \
+        assert_transaction_summary_display(title, "42");                                           \
     } while (0)
 
 void test_transaction_summary_display_item() {
@@ -310,22 +316,19 @@ void test_transaction_summary_display_item() {
     display_item_test_helper(fee_payer, 1 + NUM_GENERAL_ITEMS + 2);
 }
 
-#define zero_kinds_array(kinds) \
-    explicit_bzero(kinds, MAX_TRANSACTION_SUMMARY_ITEMS * sizeof(enum SummaryItemKind))
-
-#define assert_kinds_array(kinds, num_kinds)                         \
-    do {                                                             \
-        for (size_t k = 0; k < MAX_TRANSACTION_SUMMARY_ITEMS; k++) { \
-            if (k < num_kinds) {                                     \
-                assert(kinds[k] == SummaryItemU64);                  \
-            } else {                                                 \
-                assert(kinds[k] == SummaryItemNone);                 \
-            }                                                        \
-        }                                                            \
-    } while (0)
+// Asserts the finalized items are all u64 and that no used item follows them
+static void assert_u64_kinds(size_t num_kinds) {
+    enum SummaryItemKind kind;
+    for (size_t k = 0; k < num_kinds; k++) {
+        assert(transaction_summary_get_item_kind(k, &kind) == 0);
+        assert(kind == SummaryItemU64);
+    }
+    if (transaction_summary_get_item_kind(num_kinds, &kind) == 0) {
+        assert(kind == SummaryItemNone);
+    }
+}
 
 void test_transaction_summary_can_display_all_items() {
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     SummaryItem *item;
 
@@ -334,7 +337,7 @@ void test_transaction_summary_can_display_all_items() {
     summary_item_set_u64(item, "item", 42);
     item = transaction_summary_general_item();
     summary_item_set_token_amount(item, "Amount", 1, "JUP", 6);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(transaction_summary_can_display_all_items(num_kinds, DisplayFlagNone));
 
     // A decimal count this large does not fit the display buffer
@@ -346,19 +349,17 @@ void test_transaction_summary_can_display_all_items() {
     assert(!transaction_summary_can_display_all_items(num_kinds, DisplayFlagNone));
 
     // A count larger than the summary holds is refused
-    assert(!transaction_summary_can_display_all_items(MAX_TRANSACTION_SUMMARY_ITEMS + 1,
-                                                      DisplayFlagNone));
+    assert(!transaction_summary_can_display_all_items(num_kinds + 1, DisplayFlagNone));
 }
 
 void test_transaction_summary_finalize() {
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     SummaryItem *item;
 
     transaction_summary_reset();
 
     // No items set fails
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 1);
+    assert(transaction_summary_finalize(&num_kinds) == 1);
 
     // Only optional items set fails
     size_t i;
@@ -370,57 +371,52 @@ void test_transaction_summary_finalize() {
     summary_item_set_u64(item, "item", 42);
     item = transaction_summary_nonce_authority_item();
     summary_item_set_u64(item, "item", 42);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 1);
+    assert(transaction_summary_finalize(&num_kinds) == 1);
 
     // No primary set fails
     item = transaction_summary_fee_payer_item();
     summary_item_set_u64(item, "item", 42);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 1);
+    assert(transaction_summary_finalize(&num_kinds) == 1);
 
     // Minimum items set (primary) succeeds
     transaction_summary_reset();
     item = transaction_summary_primary_item();
     summary_item_set_u64(item, "item", 42);
     num_kinds = 0;
-    zero_kinds_array(kinds);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 1);
-    assert_kinds_array(kinds, num_kinds);
+    assert_u64_kinds(num_kinds);
 
     item = transaction_summary_fee_payer_item();
     summary_item_set_u64(item, "item", 42);
     num_kinds = 0;
-    zero_kinds_array(kinds);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 2);
-    assert_kinds_array(kinds, num_kinds);
+    assert_u64_kinds(num_kinds);
 
     // Optionals still succeed and count
     for (i = 0; i < NUM_GENERAL_ITEMS; i++) {
         item = transaction_summary_general_item();
         summary_item_set_u64(item, "item", 42);
         num_kinds = 0;
-        zero_kinds_array(kinds);
-        assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+        assert(transaction_summary_finalize(&num_kinds) == 0);
         assert(num_kinds == (2 + 1 + i));
-        assert_kinds_array(kinds, num_kinds);
+        assert_u64_kinds(num_kinds);
     }
 
     item = transaction_summary_nonce_account_item();
     summary_item_set_u64(item, "item", 42);
     num_kinds = 0;
-    zero_kinds_array(kinds);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == (2 + NUM_GENERAL_ITEMS + 1));
-    assert_kinds_array(kinds, num_kinds);
+    assert_u64_kinds(num_kinds);
 
     item = transaction_summary_nonce_authority_item();
     summary_item_set_u64(item, "item", 42);
     num_kinds = 0;
-    zero_kinds_array(kinds);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == (2 + NUM_GENERAL_ITEMS + 2));
-    assert_kinds_array(kinds, num_kinds);
+    assert_u64_kinds(num_kinds);
 }
 
 void test_transaction_summary_overflow_fails_finalize() {
@@ -430,25 +426,24 @@ void test_transaction_summary_overflow_fails_finalize() {
     item = transaction_summary_primary_item();
     summary_item_set_u64(item, "item", 42);
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
 
     // Asking for an item that is not there is sticky and fails finalization
     for (size_t i = 0; i < NUM_GENERAL_ITEMS; i++) {
         item = transaction_summary_general_item();
         summary_item_set_u64(item, "item", 42);
     }
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(transaction_summary_general_item() == NULL);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 1);
+    assert(transaction_summary_finalize(&num_kinds) == 1);
 
     // Claiming an item twice fails the same way
     transaction_summary_reset();
     item = transaction_summary_primary_item();
     summary_item_set_u64(item, "item", 42);
     assert(transaction_summary_primary_item() == NULL);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 1);
+    assert(transaction_summary_finalize(&num_kinds) == 1);
 
     // Probing the primary item and falling back to a general one is not an overflow
     transaction_summary_reset();
@@ -456,7 +451,7 @@ void test_transaction_summary_overflow_fails_finalize() {
     summary_item_set_u64(item, "item", 42);
     item = transaction_summary_primary_or_general_item();
     summary_item_set_u64(item, "item", 42);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 2);
 
     transaction_summary_reset();
@@ -486,22 +481,133 @@ void test_repro_unrecognized_format_reverse_nav_hash_corruption_bug() {
     item = transaction_summary_primary_item();
     summary_item_set_string(item, primary_title, primary_text);
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds = 0;
-    zero_kinds_array(kinds);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 3);
 
-    assert(transaction_summary_display_item(0, DisplayFlagNone) == 0);
+    const char *value = NULL;
+    assert(transaction_summary_display_item(0, DisplayFlagNone, &value) == 0);
     assert_transaction_summary_display(primary_title, primary_text);
-    assert(transaction_summary_display_item(1, DisplayFlagNone) == 0);
+    assert(transaction_summary_display_item(1, DisplayFlagNone, &value) == 0);
     assert_transaction_summary_display(message_hash_title, message_hash_text);
-    assert(transaction_summary_display_item(2, DisplayFlagNone) == 0);
+    assert(transaction_summary_display_item(2, DisplayFlagNone, &value) == 0);
     assert_transaction_summary_display(fee_payer_title, fee_payer_text);
-    assert(transaction_summary_display_item(1, DisplayFlagNone) == 0);
+    assert(transaction_summary_display_item(1, DisplayFlagNone, &value) == 0);
     assert_transaction_summary_display(message_hash_title, message_hash_text);
-    assert(transaction_summary_display_item(0, DisplayFlagNone) == 0);
+    assert(transaction_summary_display_item(0, DisplayFlagNone, &value) == 0);
     assert_transaction_summary_display(primary_title, primary_text);
+}
+
+void test_transaction_summary_text_items() {
+    const char *text = NULL;
+    enum SummaryItemKind kind;
+    size_t num_kinds = 0;
+    SummaryItem *item;
+    const uint8_t hello[] = {'h', 'e', 'l', 'l', 'o'};
+    const uint8_t line_feed[] = {'a', '\n', 'b'};
+    const uint8_t accented[] = {'c', 'a', 'f', 0xc3, 0xa9};
+    const uint8_t invalid_utf8[] = {'a', 0xff};
+    const uint8_t embedded_nul[] = {'a', 0x00, 'b'};
+    const uint8_t tab[] = {'a', '\t', 'b'};
+    const uint8_t delete_character[] = {'a', 0x7f};
+    uint8_t long_text[100];
+    memset(long_text, 'x', sizeof(long_text));
+
+    mock_mem_reset();
+    transaction_summary_reset();
+
+    // Refused without a count, and allocated once per summary
+    assert(transaction_summary_allocate_text_items(0) == -1);
+    assert(transaction_summary_add_text_item("Memo", hello, sizeof(hello)) == -1);
+    transaction_summary_reset();
+    assert(transaction_summary_allocate_text_items(4) == 0);
+    assert(transaction_summary_allocate_text_items(1) == -1);
+
+    item = transaction_summary_primary_item();
+    summary_item_set_u64(item, "primary", 42);
+    item = transaction_summary_general_item();
+    summary_item_set_u64(item, "general", 42);
+    item = transaction_summary_fee_payer_item();
+    summary_item_set_u64(item, "fee payer", 42);
+
+    assert(transaction_summary_add_text_item("Memo", hello, sizeof(hello)) == 0);
+    assert(transaction_summary_add_text_item("Memo", line_feed, sizeof(line_feed)) == 0);
+    assert(transaction_summary_add_text_item("Memo", NULL, 0) == 0);
+    assert(transaction_summary_add_text_item("Memo", long_text, sizeof(long_text)) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
+    assert(num_kinds == 7);
+
+    // Text items come after the general items and before the fee payer
+    assert(transaction_summary_get_item_kind(1, &kind) == 0);
+    assert(kind == SummaryItemU64);
+    assert(transaction_summary_get_item_kind(2, &kind) == 0);
+    assert(kind == SummaryItemText);
+    assert(transaction_summary_get_item_kind(6, &kind) == 0);
+    assert(kind == SummaryItemU64);
+    assert(transaction_summary_display_item(1, DisplayFlagNone, &text) == 0);
+    assert_string_equal(G_transaction_summary_title, "general");
+    assert(text == G_transaction_summary_text);
+    assert_string_equal(text, "42");
+    assert(transaction_summary_display_item(7, DisplayFlagNone, &text) == -1);
+
+    assert(transaction_summary_display_item(2, DisplayFlagNone, &text) == 0);
+    assert_string_equal(G_transaction_summary_title, "Memo");
+    assert_string_equal(text, "hello");
+
+    assert(transaction_summary_display_item(3, DisplayFlagNone, &text) == 0);
+    assert_string_equal(text, "a\nb");
+
+    assert(transaction_summary_display_item(4, DisplayFlagNone, &text) == 0);
+    assert_string_equal(text, "");
+
+    // A text longer than the display buffer is never cut, it is read from its own buffer
+    assert(transaction_summary_display_item(5, DisplayFlagNone, &text) == 0);
+    assert(strlen(text) == sizeof(long_text));
+    assert(memcmp(text, long_text, sizeof(long_text)) == 0);
+    assert(transaction_summary_can_display_all_items(num_kinds, DisplayFlagNone));
+
+    // More texts than allocated overflow the summary
+    assert(transaction_summary_add_text_item("Memo", hello, sizeof(hello)) == -1);
+    assert(transaction_summary_finalize(&num_kinds) == 1);
+
+    transaction_summary_reset();
+    assert(mock_mem_outstanding() == 0);
+
+    // Text that is not printable ASCII or line feed is refused and leaves the item unused
+    assert(transaction_summary_allocate_text_items(1) == 0);
+    assert(transaction_summary_add_text_item("Memo", accented, sizeof(accented)) == -1);
+    assert(transaction_summary_add_text_item("Memo", invalid_utf8, sizeof(invalid_utf8)) == -1);
+    assert(transaction_summary_add_text_item("Memo", embedded_nul, sizeof(embedded_nul)) == -1);
+    assert(transaction_summary_add_text_item("Memo", tab, sizeof(tab)) == -1);
+    assert(transaction_summary_add_text_item("Memo", delete_character, sizeof(delete_character)) ==
+           -1);
+    assert(transaction_summary_add_text_item("Memo", hello, sizeof(hello)) == 0);
+    transaction_summary_reset();
+    assert(mock_mem_outstanding() == 0);
+
+    // A title longer than the title buffer is refused, not cut
+    char long_title[TITLE_SIZE + 1];
+    memset(long_title, 'T', TITLE_SIZE);
+    long_title[TITLE_SIZE] = '\0';
+    assert(transaction_summary_allocate_text_items(1) == 0);
+    item = transaction_summary_primary_item();
+    summary_item_set_u64(item, "primary", 42);
+    assert(transaction_summary_add_text_item(long_title, hello, sizeof(hello)) == 0);
+    assert(transaction_summary_display_item(1, DisplayFlagNone, &text) == -1);
+    transaction_summary_reset();
+    assert(mock_mem_outstanding() == 0);
+
+    // Allocation failures are reported
+    mock_mem_fail_after(0);
+    assert(transaction_summary_allocate_text_items(1) == -1);
+    mock_mem_fail_after(-1);
+    assert(transaction_summary_allocate_text_items(1) == 0);
+    mock_mem_fail_after(0);
+    assert(transaction_summary_add_text_item("Memo", hello, sizeof(hello)) == -1);
+    mock_mem_fail_after(-1);
+    assert(transaction_summary_add_text_item("Memo", hello, sizeof(hello)) == 0);
+    transaction_summary_reset();
+    assert(mock_mem_outstanding() == 0);
 }
 
 int main() {
@@ -516,6 +622,7 @@ int main() {
     RUN_TEST(test_transaction_summary_can_display_all_items);
     RUN_TEST(test_transaction_summary_finalize);
     RUN_TEST(test_transaction_summary_overflow_fails_finalize);
+    RUN_TEST(test_transaction_summary_text_items);
 
     RUN_TEST(test_repro_unrecognized_format_reverse_nav_hash_corruption_bug);
 

@@ -6,10 +6,22 @@ from nacl.signing import VerifyKey
 
 PROGRAM_ID_SYSTEM = "11111111111111111111111111111111"
 PROGRAM_ID_COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111"
+PROGRAM_ID_SPL_MEMO = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
 
 # Fake blockhash so this example doesn't need a network connection. It should be queried from the cluster in normal use.
 FAKE_RECENT_BLOCKHASH = "11111111111111111111111111111111"
 FAKE_RECENT_BLOCKHASH_BYTES = base58.b58decode(FAKE_RECENT_BLOCKHASH)
+
+
+def encode_compact_u16(value: int) -> bytes:
+    """Encodes a length in the Solana compact-u16 format: 7 bits per byte, low bits first"""
+    assert 0 <= value <= 0xFFFF, f"{value} does not fit a compact-u16"
+    encoded = bytearray()
+    while value >= 0x80:
+        encoded.append((value & 0x7F) | 0x80)
+        value >>= 7
+    encoded.append(value)
+    return bytes(encoded)
 
 
 def verify_signature(from_public_key: bytes, message: bytes, signature: bytes):
@@ -88,6 +100,12 @@ class ComputeBudgetInstructionSetComputeUnitPrice(Instruction):
         self.accounts = []
         self.data = (ComputeBudgetInstructionType.SetComputeUnitPrice).to_bytes(1, byteorder='little') + (microLamports).to_bytes(8, byteorder='little')
 
+class SplMemoInstruction(Instruction):
+    def __init__(self, memo: bytes):
+        self.program_id = base58.b58decode(PROGRAM_ID_SPL_MEMO)
+        self.accounts = []
+        self.data = memo
+
 # Cheat as we only support 1 SystemInstructionTransfer currently
 # TODO add support for multiple transfers and other instructions if the needs arises
 class CompiledInstruction:
@@ -102,10 +120,10 @@ class CompiledInstruction:
 
     def serialize(self) -> bytes:
         serialized: bytes = self.program_id_index.to_bytes(1, byteorder='little')
-        serialized += len(self.accounts).to_bytes(1, byteorder='little')
+        serialized += encode_compact_u16(len(self.accounts))
         for account in self.accounts:
             serialized += (account).to_bytes(1, byteorder='little')
-        serialized += len(self.data).to_bytes(1, byteorder='little')
+        serialized += encode_compact_u16(len(self.data))
         serialized += self.data
         return serialized
 
@@ -137,11 +155,11 @@ class Message:
 
     def serialize(self) -> bytes:
         serialized: bytes = self.header.serialize()
-        serialized += len(self.account_keys).to_bytes(1, byteorder='little')
+        serialized += encode_compact_u16(len(self.account_keys))
         for account_key in self.account_keys:
             serialized += account_key
         serialized += self.recent_blockhash
-        serialized += len(self.compiled_instructions).to_bytes(1, byteorder='little')
+        serialized += encode_compact_u16(len(self.compiled_instructions))
         for instruction in self.compiled_instructions:
             serialized += instruction.serialize()
         return serialized

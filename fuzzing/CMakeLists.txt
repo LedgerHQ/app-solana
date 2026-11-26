@@ -1,12 +1,18 @@
-cmake_minimum_required(VERSION 3.4)
+cmake_minimum_required(VERSION 3.10)
 
 project(SolanaFuzzer VERSION 1.0.5 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 
-add_compile_options(-g -ggdb2 -O3)
-
+if(NOT DEFINED ENV{FLEX_SDK})
+    message(FATAL_ERROR "Environment variable FLEX_SDK is not set")
+endif()
+set(SDK_DIR "$ENV{FLEX_SDK}")
 set(LIBSOL_DIR "../libsol")
+
+add_compile_options(-g -ggdb2 -O3)
+# libsol is instrumented too, so libFuzzer gets coverage feedback from it and the sanitizers check it
+add_compile_options(-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined)
 
 # Build with code coverage generation
 if(CODE_COVERAGE)
@@ -21,29 +27,25 @@ if(CODE_COVERAGE)
     endif()
 endif()
 
+# Same sources as the libsol unit tests: every libsol file except the tests, with the host mocks
+file(GLOB LIBSOL_SOURCES ${LIBSOL_DIR}/*.c ${LIBSOL_DIR}/mock/*.c)
+list(FILTER LIBSOL_SOURCES EXCLUDE REGEX "_test\\.c$")
+
 add_library(sol
-    ${LIBSOL_DIR}/instruction.c
-    ${LIBSOL_DIR}/message.c
-    ${LIBSOL_DIR}/parser.c
-    ${LIBSOL_DIR}/print_config.c
-    ${LIBSOL_DIR}/printer.c
-    ${LIBSOL_DIR}/rfc3339.c
-    ${LIBSOL_DIR}/serum_assert_owner_instruction.c
-    ${LIBSOL_DIR}/spl_associated_token_account_instruction.c
-    ${LIBSOL_DIR}/spl_memo_instruction.c
-    ${LIBSOL_DIR}/spl_token_instruction.c
-    ${LIBSOL_DIR}/stake_instruction.c
-    ${LIBSOL_DIR}/system_instruction.c
-    ${LIBSOL_DIR}/token_info.c
-    ${LIBSOL_DIR}/transaction_summary.c
-    ${LIBSOL_DIR}/transaction_printers.c
-    ${LIBSOL_DIR}/vote_instruction.c
-    ${LIBSOL_DIR}/compute_budget_instruction.c
+    ${LIBSOL_SOURCES}
+    ${SDK_DIR}/src/os_printf.c
+    ${SDK_DIR}/lib_standard_app/base58.c
 )
-target_include_directories(sol PUBLIC ${LIBSOL_DIR}/include)
+target_include_directories(sol PUBLIC
+    ${LIBSOL_DIR}/include
+    ${LIBSOL_DIR}/mock
+    ${SDK_DIR}/include
+    ${SDK_DIR}/io/include
+    ${SDK_DIR}/target/flex/include
+    ${SDK_DIR}/lib_standard_app
+)
 
 add_executable(fuzz_message fuzz_message.c)
 
 target_link_libraries(fuzz_message PUBLIC sol)
-target_compile_options(fuzz_message PUBLIC -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined)
 target_link_options(fuzz_message PUBLIC -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined)

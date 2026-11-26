@@ -37,6 +37,8 @@ void ui_reset_gating_screen(void);
 
 bool is_text_reviewable(const char *text);
 
+bool is_transaction_summary_reviewable(size_t num_summary_steps);
+
 enum DisplayFlags review_display_flags(void);
 
 void start_sign_offchain_message_ui(bool is_clear_signable,

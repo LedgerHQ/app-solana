@@ -98,10 +98,9 @@ void test_parse_system_advance_nonce_account_instruction() {
 
     transaction_summary_reset();
     assert(print_system_advance_nonce_account(&info, &print_config) == 0);
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 3);
 
     SystemInfo info2;
@@ -113,7 +112,7 @@ void test_parse_system_advance_nonce_account_instruction() {
     transaction_summary_reset();
     assert(print_system_info(&info2, &print_config) == 0);
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 3);
 }
 
@@ -278,10 +277,9 @@ void test_system_create_account_instruction() {
     print_config.signer_pubkey = &pubkeys[1];
     transaction_summary_reset();
     assert(print_system_create_account_info("Create account", ca_info, &print_config, true) == 0);
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     transaction_summary_set_fee_payer_pubkey(&header.pubkeys[0]);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     /* primary(to) + deposit + from + data_size + owner_program + fee_payer = 6 */
     assert(num_kinds == 6);
 #undef CA_FROM_PUBKEY
@@ -315,13 +313,13 @@ void test_process_system_transfer() {
     transaction_summary_reset();
     assert(print_system_info(&info, &print_config) == 0);
 
-    enum SummaryItemKind kinds[MAX_TRANSACTION_SUMMARY_ITEMS];
     size_t num_kinds;
     transaction_summary_set_fee_payer_pubkey(&print_config.header.pubkeys[0]);
-    assert(transaction_summary_finalize(kinds, &num_kinds) == 0);
+    assert(transaction_summary_finalize(&num_kinds) == 0);
     assert(num_kinds == 4);
 
-    transaction_summary_display_item(0, DisplayFlagNone);
+    const char *value = NULL;
+    transaction_summary_display_item(0, DisplayFlagNone, &value);
     assert_string_equal(G_transaction_summary_text, "0.000000042 SOL");
 }
 
