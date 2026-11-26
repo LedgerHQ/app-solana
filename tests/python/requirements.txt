@@ -1,5 +1,5 @@
-base58
-ecdsa
-ragger[tests,speculos]
-solders
-solana
+base58==2.1.1
+ecdsa==0.19.2
+ragger[tests,speculos]==1.49.0
+solders==0.29.0
+solana==0.42.0
