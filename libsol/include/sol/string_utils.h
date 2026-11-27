@@ -5,6 +5,8 @@
 
 bool is_data_utf8(const uint8_t *data, size_t length);
 bool is_data_ascii(const uint8_t *data, size_t length);
+// Accepts 0x20 to 0x7E only
+bool is_data_printable_ascii(const uint8_t *data, size_t length);
 
 // Encode raw bytes to lowercase hexadecimal. Returns encoded length or -1.
 int encode_hex(const uint8_t *in, size_t in_len, char *out, size_t out_size);

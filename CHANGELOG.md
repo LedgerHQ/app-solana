@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In swap context, the application returns to Exchange when it refuses a transaction because the signer is not in the message, the confirmation is skipped, or the summary cannot be finalized
 - Generic clear signing shows the amount that a merge moved onto a port, a drained balance included, in each amount field and array element that reads it, and refuses other field types when a merge changed that amount
 - Generic clear signing shows the amount that leaves the source account when a merge leaves the input and output ports of one amount with different figures
+- In expert mode, a transaction whose seed the screen cannot show whole and unchanged needs blind signing
 
 ## [1.18.1] - 2026-11-19
 

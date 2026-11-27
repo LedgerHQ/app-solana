@@ -205,6 +205,54 @@ void test_system_create_account_with_seed_instruction() {
     assert(parse_system_instructions(&instruction, &header, &info) == 0);
 }
 
+void test_print_system_with_seed_refuses_undisplayable_seed() {
+    Pubkey from = {{BYTES32_BS58_2}};
+    Pubkey to = {{BYTES32_BS58_3}};
+    Pubkey base = {{BYTES32_BS58_4}};
+    Pubkey stake_program = {{PROGRAM_ID_STAKE}};
+    const char hidden_suffix[] = {'s', 'e', 0x00, 'e', 'd'};
+    SystemCreateAccountWithSeedInfo create_info = {
+        .from = &from,
+        .to = &to,
+        .base = &base,
+        .seed = {sizeof(hidden_suffix), hidden_suffix},
+        .lamports = 1,
+        .space = 16,
+        .owner = &stake_program,
+    };
+    SystemAllocateWithSeedInfo allocate_info = {
+        .account = &to,
+        .base = &base,
+        .seed = {sizeof(hidden_suffix), hidden_suffix},
+        .space = 16,
+        .owner = &stake_program,
+    };
+    PrintConfig print_config;
+    memset(&print_config, 0, sizeof(print_config));
+    print_config.signer_pubkey = &from;
+
+    print_config.expert_mode = true;
+    transaction_summary_reset();
+    assert(print_system_create_account_with_seed_info("Create account",
+                                                      &create_info,
+                                                      &print_config,
+                                                      true) != 0);
+    transaction_summary_reset();
+    assert(print_system_allocate_with_seed_info("Allocate acct", &allocate_info, &print_config) !=
+           0);
+
+    // Only the expert review shows the seed
+    print_config.expert_mode = false;
+    transaction_summary_reset();
+    assert(print_system_create_account_with_seed_info("Create account",
+                                                      &create_info,
+                                                      &print_config,
+                                                      true) == 0);
+    transaction_summary_reset();
+    assert(print_system_allocate_with_seed_info("Allocate acct", &allocate_info, &print_config) ==
+           0);
+}
+
 void test_system_create_account_instruction() {
 #define CA_FROM_PUBKEY  BYTES32_BS58_2
 #define CA_TO_PUBKEY    BYTES32_BS58_3
@@ -412,6 +460,7 @@ int main() {
     RUN_TEST(test_parse_system_advance_nonce_account_instruction);
     RUN_TEST(test_system_create_account_instruction);
     RUN_TEST(test_system_create_account_with_seed_instruction);
+    RUN_TEST(test_print_system_with_seed_refuses_undisplayable_seed);
     RUN_TEST(test_process_system_transfer);
 
     printf("passed\n");

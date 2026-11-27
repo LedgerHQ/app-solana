@@ -125,7 +125,8 @@ void summary_item_set_indexed_pubkey(SummaryItem *item,
                                      uint8_t index,
                                      const Pubkey *value);
 void summary_item_set_hash(SummaryItem *item, const char *title, const Hash *value);
-void summary_item_set_sized_string(SummaryItem *item, const char *title, const SizedString *value);
+// Refuses a value the display layer cannot show whole, as printable ASCII
+int summary_item_set_sized_string(SummaryItem *item, const char *title, const SizedString *value);
 void summary_item_set_string(SummaryItem *item, const char *title, const char *value);
 // Refuses a value the display layer cannot render as a date
 int summary_item_set_timestamp(SummaryItem *item, const char *title, int64_t value);

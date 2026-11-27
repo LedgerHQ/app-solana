@@ -116,12 +116,28 @@ void summary_item_set_hash(SummaryItem *item, const char *title, const Hash *val
     item->hash = value;
 }
 
-void summary_item_set_sized_string(SummaryItem *item, const char *title, const SizedString *value) {
-    RETURN_IF_NO_ITEM(item);
+static bool is_sized_string_displayable(const SizedString *value) {
+    bool displayable = false;
+    if (value->length >= TEXT_BUFFER_LENGTH) {
+        PRINTF("Sized string of length %llu does not fit the display\n", value->length);
+    } else if (!is_data_printable_ascii((const uint8_t *) value->string, value->length)) {
+        PRINTF("Sized string holds a byte the screen does not draw\n");
+    } else {
+        PRINTF("Sized string of length %llu is displayable\n", value->length);
+        displayable = true;
+    }
+    return displayable;
+}
+
+int summary_item_set_sized_string(SummaryItem *item, const char *title, const SizedString *value) {
+    BAIL_IF(item == NULL);
+    // The display callback can only exit on failure, pre-check now that every byte is displayed
+    BAIL_IF(!is_sized_string_displayable(value));
     item->kind = SummaryItemSizedString;
     item->title = title;
     item->sized_string.length = value->length;
     item->sized_string.string = value->string;
+    return 0;
 }
 
 void summary_item_set_string(SummaryItem *item, const char *title, const char *value) {
@@ -429,7 +445,9 @@ static int transaction_summary_update_display_for_item(const SummaryItem *item,
             print_string(item->string, G_transaction_summary_text, TEXT_BUFFER_LENGTH);
             break;
         case SummaryItemSizedString:
-            print_sized_string(&item->sized_string, G_transaction_summary_text, TEXT_BUFFER_LENGTH);
+            BAIL_IF(print_sized_string(&item->sized_string,
+                                       G_transaction_summary_text,
+                                       TEXT_BUFFER_LENGTH));
             break;
         case SummaryItemTimestamp:
             BAIL_IF(print_timestamp(item->i64, G_transaction_summary_text, TEXT_BUFFER_LENGTH));

@@ -60,6 +60,21 @@ bool is_data_ascii(const uint8_t *data, size_t length) {
     return true;
 }
 
+bool is_data_printable_ascii(const uint8_t *data, size_t length) {
+    if (data == NULL) {
+        PRINTF("is_data_printable_ascii: NULL data\n");
+        return false;
+    }
+    bool printable = true;
+    for (size_t i = 0; printable && i < length; ++i) {
+        if (data[i] < 0x20 || data[i] > 0x7e) {
+            PRINTF("is_data_printable_ascii: byte 0x%02x at %u is not printable\n", data[i], i);
+            printable = false;
+        }
+    }
+    return printable;
+}
+
 int encode_hex(const uint8_t *in, size_t in_len, char *out, size_t out_size) {
     static const char digits[] = "0123456789abcdef";
 

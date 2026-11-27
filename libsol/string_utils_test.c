@@ -79,6 +79,30 @@ void test_is_utf8_invalid_null() {
     assert(is_data_utf8(message, sizeof(message)) == false);
 }
 
+void test_is_printable_ascii() {
+    uint8_t message[] = " stake:0 ~";
+    assert(is_data_printable_ascii(message, sizeof(message) - 1) == true);
+    assert(is_data_printable_ascii(message, 0) == true);
+}
+
+void test_is_printable_ascii_invalid_bytes() {
+    uint8_t nul[] = {'a', 0x00, 'b'};
+    uint8_t line_feed[] = {'a', 0x0A, 'b'};
+    uint8_t unit_separator[] = {'a', 0x1F, 'b'};
+    uint8_t del[] = {'a', 0x7F, 'b'};
+    uint8_t accent[] = {'c', 'a', 'f', 0xC3, 0xA9};
+
+    assert(is_data_printable_ascii(nul, sizeof(nul)) == false);
+    assert(is_data_printable_ascii(line_feed, sizeof(line_feed)) == false);
+    assert(is_data_printable_ascii(unit_separator, sizeof(unit_separator)) == false);
+    assert(is_data_printable_ascii(del, sizeof(del)) == false);
+    assert(is_data_printable_ascii(accent, sizeof(accent)) == false);
+}
+
+void test_is_printable_ascii_invalid_null() {
+    assert(is_data_printable_ascii(NULL, 0) == false);
+}
+
 void test_encode_text_valid() {
     uint8_t message[] = "hello world";
     char out[32];
@@ -157,6 +181,10 @@ int main() {
     RUN_TEST(test_is_ascii_invalid_end_char);
     RUN_TEST(test_is_ascii_invalid_emoji);
     RUN_TEST(test_is_ascii_invalid_null);
+
+    RUN_TEST(test_is_printable_ascii);
+    RUN_TEST(test_is_printable_ascii_invalid_bytes);
+    RUN_TEST(test_is_printable_ascii_invalid_null);
 
     RUN_TEST(test_is_utf8);
     RUN_TEST(test_is_utf8_2);

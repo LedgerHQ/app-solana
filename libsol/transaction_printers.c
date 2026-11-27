@@ -463,10 +463,11 @@ static int print_stake_split_with_seed(const PrintConfig *print_config,
     // The funding line sits right after the destination on all six branches. The derivation is
     // never checked against the destination, so it trails as expert context
     if (print_config->expert_mode) {
+        PRINTF("Printing split destination derivation\n");
         SummaryItem *item = transaction_summary_general_item();
         summary_item_set_pubkey(item, "Base", base);
         item = transaction_summary_general_item();
-        summary_item_set_sized_string(item, "Seed", seed);
+        BAIL_IF(summary_item_set_sized_string(item, "Seed", seed));
     }
 
     BAIL_IF(print_stake_split_info2(ss_info, print_config));
