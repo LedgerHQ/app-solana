@@ -187,9 +187,7 @@ static int parse_spl_token2022_sign(const MessageHeader *header,
         sign->kind = SplTokenSignKindMulti;
         PRINTF("Multi signers transaction\n");
         BAIL_IF(instruction_accounts_iterator_next(it, &sign->multi.account));
-        BAIL_IF(instruction_accounts_iterator_next(it, &sign->multi.signers.accounts[0]));
-        size_t signers_count = 1;
-        // Resolve all next signers
+        size_t signers_count = 0;
         while (instruction_accounts_iterator_remaining(it) > 0) {
             current_account_index = instruction_accounts_iterator_get_current_account_index(it);
             PRINTF("Checking account[%u] = %d: ",
@@ -208,6 +206,11 @@ static int parse_spl_token2022_sign(const MessageHeader *header,
                 PRINTF("NOT a signer\n");
                 break;
             }
+        }
+        // Clients always place the multisig signers right after the owner
+        if (signers_count == 0) {
+            PRINTF("No signer right after the multisig owner\n");
+            return -1;
         }
         sign->multi.signers.count = signers_count;
         PRINTF("Multi signers count = %d\n", sign->multi.signers.count);
