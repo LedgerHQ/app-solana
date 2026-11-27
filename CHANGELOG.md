@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generic clear signing shows the amount that a merge moved onto a port, a drained balance included, in each amount field and array element that reads it, and refuses other field types when a merge changed that amount
 - Generic clear signing shows the amount that leaves the source account when a merge leaves the input and output ports of one amount with different figures
 - In expert mode, a transaction whose seed the screen cannot show whole and unchanged needs blind signing
+- Refuse a Token-2022 multisig transfer that has no signer right after the multisig owner
 
 ## [1.18.1] - 2026-11-19
 

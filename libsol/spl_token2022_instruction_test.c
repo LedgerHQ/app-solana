@@ -465,6 +465,78 @@ void test_parse_spl_token2022_transfer_hook_long_account_list() {
     assert(info.transfer.is_transfer_checked_with_hook);
 }
 
+// Builds a Token-2022 TransferChecked message from the given instruction account indices, then runs
+// the SPL token parser on it. Index 5 is the unsigned multisig owner, index 1 a signer, index 6 an
+// unsigned account.
+static int parse_multisig_transfer_with(const uint8_t *instruction_accounts,
+                                        uint8_t instruction_accounts_length,
+                                        SplTokenInfo *info) {
+    enum { MAX_INSTRUCTION_ACCOUNTS = 8 };
+    uint8_t message_prefix[] = {2,
+                                1,
+                                4,
+                                8,
+                                SIGNER1,
+                                SIGNER2,
+                                TOKEN_ACCOUNT,
+                                DEST_ACCOUNT,
+                                MINT_ACCOUNT,
+                                MULTISIG_ACCOUNT,
+                                SIGNER3,
+                                PROGRAM_ID_SPL_TOKEN_2022,
+                                BLOCKHASH,
+                                1,
+                                7,
+                                instruction_accounts_length};
+    uint8_t message_suffix[] = {10, 12, 42, 0, 0, 0, 0, 0, 0, 0, 9};
+
+    assert(instruction_accounts_length <= MAX_INSTRUCTION_ACCOUNTS);
+    // info points into the message, so the message must stay valid after the return
+    static uint8_t
+        message[sizeof(message_prefix) + MAX_INSTRUCTION_ACCOUNTS + sizeof(message_suffix)];
+    memcpy(message, message_prefix, sizeof(message_prefix));
+    memcpy(message + sizeof(message_prefix), instruction_accounts, instruction_accounts_length);
+    memcpy(message + sizeof(message_prefix) + instruction_accounts_length,
+           message_suffix,
+           sizeof(message_suffix));
+    size_t message_length = sizeof(message_prefix) + instruction_accounts_length +
+                            sizeof(message_suffix);
+
+    Parser parser = {message, message_length};
+    MessageHeader header;
+    assert(parse_message_header(&parser, &header) == 0);
+
+    Instruction instruction;
+    assert(parse_instruction(&parser, &instruction) == 0);
+    assert(instruction_validate(&instruction, &header) == 0);
+
+    bool ignore_instruction_info;
+    return parse_spl_token_instructions(&instruction, &header, info, &ignore_instruction_info);
+}
+
+// Checks a Token-2022 multisig transfer reads its signers right after the multisig owner, and is
+// refused when an unsigned account comes first
+void test_parse_spl_token2022_transfer_multisig_first_signer() {
+    SplTokenInfo info;
+
+    const uint8_t signer_first_accounts[] = {2, 4, 3, 5, 1, 6};
+    assert(parse_multisig_transfer_with(signer_first_accounts,
+                                        ARRAY_LEN(signer_first_accounts),
+                                        &info) == 0);
+    assert(info.kind == SplTokenKind(TransferChecked));
+    assert(info.transfer.sign.kind == SplTokenSignKindMulti);
+    assert(info.transfer.sign.multi.signers.count == 1);
+    const Pubkey signer2 = {{SIGNER2}};
+    assert_pubkey_equal(info.transfer.sign.multi.signers.accounts[0], &signer2);
+    assert(info.transfer.is_transfer_checked_with_hook);
+
+    // The unsigned account can be the hook validation account, which never signs
+    const uint8_t unsigned_first_accounts[] = {2, 4, 3, 5, 6, 1};
+    assert(parse_multisig_transfer_with(unsigned_first_accounts,
+                                        ARRAY_LEN(unsigned_first_accounts),
+                                        &info) != 0);
+}
+
 // Checks a Token-2022 multisig transfer is refused when the signer accounts outnumber the multisig
 // limit, including when their count wraps a byte wide counter
 void test_parse_spl_token2022_transfer_multisig_signers_overflow() {
@@ -1007,6 +1079,7 @@ int main() {
     RUN_TEST(test_parse_spl_token_create_multisig);
     RUN_TEST(test_parse_spl_token_transfer);
     RUN_TEST(test_parse_spl_token2022_transfer_hook_long_account_list);
+    RUN_TEST(test_parse_spl_token2022_transfer_multisig_first_signer);
     RUN_TEST(test_parse_spl_token2022_transfer_multisig_signers_overflow);
     RUN_TEST(test_parse_spl_token_approve);
     RUN_TEST(test_parse_spl_token_revoke);
