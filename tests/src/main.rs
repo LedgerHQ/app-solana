@@ -1727,6 +1727,7 @@ fn main() {
     match do_run_tests() {
         Err(e @ RemoteWalletError::LedgerError(LedgerError::UserCancel)) => {
             println!(" >>> {} <<<", e);
+            std::process::exit(1);
         }
         Err(e) => Err(e).unwrap(),
         Ok(()) => (),

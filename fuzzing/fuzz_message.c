@@ -12,12 +12,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {
 
     memset(&print_config, 0, sizeof(print_config));
     print_config.expert_mode = true;
-    print_config.signer_pubkey = NULL;
 
     if (parse_message_header(&parser, header)) {
         PRINTF("Not a valid Solana message header\n");
         return 0;
     }
+    // Production requires the Ledger signer in the message, the first signer stands for it
+    if (header->pubkeys_header.num_required_signatures == 0) {
+        PRINTF("Message has no signer\n");
+        return 0;
+    }
+    print_config.signer_pubkey = &header->pubkeys[0];
     transaction_summary_reset();
     process_message_body(parser.buffer, parser.buffer_length, &print_config);
 
