@@ -120,20 +120,15 @@ int print_sized_string(const SizedString *string, char *out, size_t out_length) 
         PRINTF("print_sized_string called with an empty output buffer\n");
         return -1;
     }
-    size_t len = MIN(out_length, string->length);
-    strncpy(out, string->string, len);
-    if (string->length < out_length) {
-        out[string->length] = '\0';
-        return 0;
-    } else {
-        PRINTF("Truncating sized string of length %llu\n", string->length);
-        out[--out_length] = '\0';
-        if (out_length != 0) {
-            /* signal truncation */
-            out[out_length - 1] = '~';
-        }
-        return 1;
+    if (string->length >= out_length) {
+        PRINTF("Sized string of length %llu does not fit in %u bytes\n",
+               string->length,
+               out_length);
+        return -1;
     }
+    memcpy(out, string->string, string->length);
+    out[string->length] = '\0';
+    return 0;
 }
 
 int print_string(const char *in, char *out, size_t out_length) {

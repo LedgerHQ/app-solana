@@ -116,18 +116,23 @@ void test_print_sized_string() {
     assert(print_sized_string(&string, buf, sizeof(buf)) == 0);
     assert_string_equal(buf, "test");
 
-    assert(print_sized_string(&string, buf, 4) == 1);
-    assert_string_equal(buf, "te~");
-
-    assert(print_sized_string(&string, buf, 2) == 1);
-    assert_string_equal(buf, "~");
-
-    assert(print_sized_string(&string, buf, 1) == 1);
-    assert_string_equal(buf, "");
+    // A string without room for its terminator is refused and nothing is written
+    memset(buf, 'X', sizeof(buf));
+    assert(print_sized_string(&string, buf, 4) == -1);
+    assert(print_sized_string(&string, buf, 1) == -1);
+    assert(memcmp(buf, "XXXXX", sizeof(buf)) == 0);
 
     char guard[4] = "AAA";
     assert(print_sized_string(&string, guard + 2, 0) == -1);
     assert_string_equal(guard, "AAA");
+
+    // The length delimits the string, a NUL byte inside it does not stop the copy
+    const char embedded_nul[] = {0x74, 0x00, 0x73, 0x74};
+    SizedString with_nul = {sizeof(embedded_nul), embedded_nul};
+    memset(buf, 'X', sizeof(buf));
+    assert(print_sized_string(&with_nul, buf, sizeof(buf)) == 0);
+    assert(memcmp(buf, embedded_nul, sizeof(embedded_nul)) == 0);
+    assert(buf[sizeof(embedded_nul)] == '\0');
 }
 
 void test_print_string() {

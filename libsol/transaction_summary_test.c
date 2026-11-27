@@ -66,7 +66,7 @@ void test_summary_item_setters() {
         sizeof(string_data),
         (char *) string_data,
     };
-    summary_item_set_sized_string(&item, "sizedString", &sized_string);
+    assert(summary_item_set_sized_string(&item, "sizedString", &sized_string) == 0);
     assert(item.kind == SummaryItemSizedString);
     assert_string_equal(item.title, "sizedString");
     assert(item.sized_string.length == sizeof(string_data));
@@ -76,6 +76,44 @@ void test_summary_item_setters() {
     assert(item.kind == SummaryItemTimestamp);
     assert_string_equal(item.title, "timestamp");
     assert(item.i64 == 42);
+}
+
+static void assert_sized_string_refused(const uint8_t *data, size_t length) {
+    SummaryItem item;
+    item.kind = SummaryItemNone;
+    SizedString sized_string = {length, (const char *) data};
+    assert(summary_item_set_sized_string(&item, "Seed", &sized_string) != 0);
+    assert(item.kind == SummaryItemNone);
+}
+
+void test_summary_item_set_sized_string_refuses_undisplayable() {
+    const uint8_t hidden_suffix[] = {'s', 'e', 0x00, 'e', 'd'};
+    const uint8_t line_feed[] = {'s', 'e', 0x0A, 'e', 'd'};
+    const uint8_t del[] = {'s', 'e', 0x7F, 'e', 'd'};
+    const uint8_t accent[] = {'c', 'a', 'f', 0xC3, 0xA9};
+    uint8_t too_long[TEXT_BUFFER_LENGTH];
+    memset(too_long, 'a', sizeof(too_long));
+
+    assert_sized_string_refused(hidden_suffix, sizeof(hidden_suffix));
+    assert_sized_string_refused(line_feed, sizeof(line_feed));
+    assert_sized_string_refused(del, sizeof(del));
+    assert_sized_string_refused(accent, sizeof(accent));
+    assert_sized_string_refused(too_long, sizeof(too_long));
+
+    SizedString valid = {sizeof(too_long) - 1, (const char *) too_long};
+    assert(summary_item_set_sized_string(NULL, "Seed", &valid) != 0);
+}
+
+void test_summary_item_set_sized_string_longest_displayed_whole() {
+    char longest[TEXT_BUFFER_LENGTH];
+    memset(longest, 'a', sizeof(longest) - 1);
+    longest[sizeof(longest) - 1] = '\0';
+    SizedString sized_string = {sizeof(longest) - 1, longest};
+
+    SummaryItem item;
+    assert(summary_item_set_sized_string(&item, "Seed", &sized_string) == 0);
+    assert(transaction_summary_update_display_for_item(&item, DisplayFlagNone) == 0);
+    assert_string_equal(G_transaction_summary_text, longest);
 }
 
 void test_summary_item_as_unused() {
@@ -226,7 +264,7 @@ void test_transaction_summary_update_display_for_item() {
 
     uint8_t string_data[] = {0x74, 0x65, 0x73, 0x74};
     SizedString sized_string = {sizeof(string_data), (char *) string_data};
-    summary_item_set_sized_string(&item, "sizedString", &sized_string);
+    assert(summary_item_set_sized_string(&item, "sizedString", &sized_string) == 0);
     assert(transaction_summary_update_display_for_item(&item, DisplayFlagNone) == 0);
     assert_transaction_summary_display("sizedString", "test");
 
@@ -612,6 +650,8 @@ void test_transaction_summary_text_items() {
 
 int main() {
     RUN_TEST(test_summary_item_setters);
+    RUN_TEST(test_summary_item_set_sized_string_refuses_undisplayable);
+    RUN_TEST(test_summary_item_set_sized_string_longest_displayed_whole);
     RUN_TEST(test_summary_item_as_unused);
 
     RUN_TEST(test_transaction_summary_reset);

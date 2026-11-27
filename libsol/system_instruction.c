@@ -498,11 +498,12 @@ int print_system_create_account_with_seed_info(const char *primary_title,
     }
 
     if (print_config->expert_mode) {
+        PRINTF("Printing create account with seed derivation\n");
         item = transaction_summary_general_item();
         summary_item_set_pubkey(item, "Base", info->base);
 
         item = transaction_summary_general_item();
-        summary_item_set_sized_string(item, "Seed", &info->seed);
+        BAIL_IF(summary_item_set_sized_string(item, "Seed", &info->seed));
     }
 
     return 0;
@@ -549,7 +550,7 @@ int print_system_allocate_with_seed_info(const char *primary_title,
         summary_item_set_pubkey(item, "Base", info->base);
 
         item = transaction_summary_general_item();
-        summary_item_set_sized_string(item, "Seed", &info->seed);
+        BAIL_IF(summary_item_set_sized_string(item, "Seed", &info->seed));
     }
 
     return 0;

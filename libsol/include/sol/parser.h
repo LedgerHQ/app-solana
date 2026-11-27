@@ -22,8 +22,6 @@ enum Option {
 
 typedef struct SizedString {
     uint64_t length;
-    // TODO: This can technically contain UTF-8. Need to figure out a
-    // nano-s-compatible strategy for dealing with non-ASCII chars...
     const char *string;
 } SizedString;
 
