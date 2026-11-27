@@ -93,11 +93,3 @@ bash$ pytest tests/python/ --tb=short -v --device flex -k ""
 ```
 
 To regenerate golden snapshots, use the `--golden_run` option.
-
-### Integration
-
-First enable blind signing in the app settings:
-
-```sh
-bash$ cargo run --manifest-path tests/Cargo.toml
-```
