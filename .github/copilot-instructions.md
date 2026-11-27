@@ -43,7 +43,7 @@ qb_run_in_docker COVERAGE=1 make -C libsol QUIET=1
 # Build with memory_profiling flag, run pytest with -s to capture allocator logs, pipe to valground.py
 # Clean if previous compilation was with a different flag, e.g. from dbg_trusted_name_test to memory_profiling
 qb -ce -f memory_profiling
-venv && pytest tests/python/ --device flex -s 2>&1 | tools/valground.py -q
++venv && pytest tests/python/ --device flex -s 2>&1 | qb_run_in_docker bash -c 'python3 $FLEX_SDK/tools/valground.py -q'
 ```
 
 ### Optimizing test duration
