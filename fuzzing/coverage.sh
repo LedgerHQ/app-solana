@@ -10,7 +10,7 @@ HTMLCOVDIR="$SCRIPTDIR/html-coverage"
 
 # Compile the fuzzer with code coverage support
 rm -rf "$BUILDDIR" "$HTMLCOVDIR"
-cmake -DCMAKE_C_COMPILER=clang -DCODE_COVERAGE=1 -B"$BUILDDIR" -H.
+cmake -DCMAKE_C_COMPILER=clang -DCODE_COVERAGE=1 -B"$BUILDDIR" -H"$SCRIPTDIR"
 cmake --build "$BUILDDIR" --target fuzz_message
 
 # Run the fuzzer on the corpus files
