@@ -43,6 +43,8 @@ typedef struct safe_account_s {
     size_t declarer_index;
     // Restricts which instruction may rely on the reset. NULL admits any of them.
     const cs_reset_scope_t *scope;
+    // Witnessed scope only: the ledger the declarer wrote, or NULL when its address is unknown.
+    const uint8_t *witness_ledger_account;
 } safe_account_t;
 
 // Domain whose balance a collapse must trust, and the instructions with a symbolic leg on it.
@@ -831,6 +833,26 @@ static bool attested_state_declares_empty_native_balance(const cs_token_account_
     return true;
 }
 
+// Whether the raw writable list of an instruction can contain the account.
+static bool instruction_may_write_account(const cs_instruction_result_t *item,
+                                          const uint8_t *account) {
+    bool may_write = false;
+    if (!item->writable_complete) {
+        // An unresolved writable account can be this one, and nothing here can prove otherwise.
+        PRINTF("instruction_may_write_account: writable list incomplete, cannot rule it out\n");
+        may_write = true;
+    } else {
+        for (size_t w = 0; w < item->writable_account_count && !may_write; w++) {
+            if (memcmp(item->writable_accounts[w], account, PUBKEY_SIZE) == 0) {
+                PRINTF("instruction_may_write_account: the account is writable at %d\n", (int) w);
+                may_write = true;
+            }
+        }
+    }
+    PRINTF("instruction_may_write_account: may_write=%d\n", may_write);
+    return may_write;
+}
+
 // Whether an instruction could have put value into an account. Answers conservatively:
 // only a definite no counts as no deposit.
 static bool instruction_may_deposit(const cs_instruction_result_t *item, const uint8_t *account) {
@@ -849,21 +871,11 @@ static bool instruction_may_deposit(const cs_instruction_result_t *item, const u
             return true;
         }
     }
-    // An unresolved writable account could be this one, and nothing here can prove
-    // otherwise.
-    if (!item->writable_complete) {
-        PRINTF("instruction_may_deposit: writable list incomplete, cannot rule it out\n");
-        return true;
-    }
     // The raw list catches what no descriptor declared, whether a misdeclared overlay or
     // a legitimate write to an account the descriptor had no reason to mention.
-    for (size_t w = 0; w < item->writable_account_count; w++) {
-        if (memcmp(item->writable_accounts[w], account, PUBKEY_SIZE) == 0) {
-            PRINTF("instruction_may_deposit: the account is writable here\n");
-            return true;
-        }
-    }
-    return false;
+    bool may_write = instruction_may_write_account(item, account);
+    PRINTF("instruction_may_deposit: may_write=%d\n", may_write);
+    return may_write;
 }
 
 static bool deposit_precedes_instruction(const cs_instruction_result_t *walked_instructions,
@@ -1328,6 +1340,7 @@ static void add_attested_safe_accounts(merge_scratch_t *scratch) {
             scratch->safe_accounts[scratch->safe_account_count]
                 .declarer_index = ATTESTED_DECLARER_INDEX;
             scratch->safe_accounts[scratch->safe_account_count].scope = NULL;
+            scratch->safe_accounts[scratch->safe_account_count].witness_ledger_account = NULL;
             scratch->safe_account_count++;
             PRINTF("add_attested_safe_accounts: state %d vouches for domain %d\n",
                    (int) i,
@@ -1374,6 +1387,10 @@ static void build_safe_accounts(const cs_instruction_result_t *walked_instructio
                    &domain,
                    sizeof(domain));
             scratch->safe_accounts[scratch->safe_account_count].declarer_index = i;
+            scratch->safe_accounts[scratch->safe_account_count]
+                .witness_ledger_account = walked_instructions[i]
+                                              .resolved_resets[r]
+                                              .witness_ledger_account;
             if (walked_instructions[i].template->account_resets[r].has_scope) {
                 scratch->safe_accounts[scratch->safe_account_count]
                     .scope = &walked_instructions[i].template->account_resets[r].scope;
@@ -1387,54 +1404,148 @@ static void build_safe_accounts(const cs_instruction_result_t *walked_instructio
     PRINTF("build_safe_accounts: %d entries\n", (int) scratch->safe_account_count);
 }
 
+static bool discriminator_prefix_matches(const cs_reset_consumer_t *scope_consumer,
+                                         const cs_instruction_result_t *consumer) {
+    bool matches = false;
+    // An empty prefix matches every instruction, and keeps NULL out of memcmp.
+    if (scope_consumer->discriminator_size == 0) {
+        PRINTF("discriminator_prefix_matches: empty prefix matches\n");
+        matches = true;
+    } else if (consumer->instruction_data_size < scope_consumer->discriminator_size) {
+        PRINTF("discriminator_prefix_matches: data of %d bytes shorter than the prefix\n",
+               (int) consumer->instruction_data_size);
+    } else {
+        matches = (memcmp(consumer->instruction_data,
+                          scope_consumer->discriminator,
+                          scope_consumer->discriminator_size) == 0);
+        PRINTF("discriminator_prefix_matches: matches=%d\n", matches);
+    }
+    return matches;
+}
+
+// Whether no instruction strictly between the declarer and the consumer may write the ledger.
+static bool ledger_untouched_between(const cs_instruction_result_t *walked_instructions,
+                                     const uint8_t *ledger,
+                                     size_t declarer_index,
+                                     size_t consumer_index) {
+    bool untouched = true;
+    // A later write to the ledger is a later snapshot, which the consumer reads instead.
+    for (size_t k = declarer_index + 1; k < consumer_index && untouched; k++) {
+        if (instruction_may_write_account(&walked_instructions[k], ledger)) {
+            PRINTF("ledger_untouched_between: instruction %d may write the ledger\n", (int) k);
+            untouched = false;
+        }
+    }
+    PRINTF("ledger_untouched_between: untouched=%d\n", untouched);
+    return untouched;
+}
+
+// Whether the consumer reads, at the WITNESS_CONSUMER slot, the ledger the declarer wrote.
+static bool witness_consumer_admits(const cs_reset_consumer_t *witness_consumer,
+                                    const uint8_t *witness_ledger_account,
+                                    size_t declarer_index,
+                                    const cs_instruction_result_t *walked_instructions,
+                                    size_t consumer_index) {
+    bool admits = false;
+    if (witness_ledger_account == NULL) {
+        PRINTF("witness_consumer_admits: the declared ledger address is unknown\n");
+    } else if (consumer_index <= declarer_index) {
+        PRINTF("witness_consumer_admits: consumer %d does not follow declarer %d\n",
+               (int) consumer_index,
+               (int) declarer_index);
+    } else if (witness_consumer->consumer_account_index >=
+               walked_instructions[consumer_index].account_count) {
+        PRINTF("witness_consumer_admits: slot %d out of range of %d accounts\n",
+               witness_consumer->consumer_account_index,
+               (int) walked_instructions[consumer_index].account_count);
+    } else if (walked_instructions[consumer_index]
+                   .accounts[witness_consumer->consumer_account_index] == NULL) {
+        PRINTF("witness_consumer_admits: slot %d address is unknown\n",
+               witness_consumer->consumer_account_index);
+    } else if (memcmp(walked_instructions[consumer_index]
+                          .accounts[witness_consumer->consumer_account_index],
+                      witness_ledger_account,
+                      PUBKEY_SIZE) != 0) {
+        PRINTF("witness_consumer_admits: slot %d reads another ledger\n",
+               witness_consumer->consumer_account_index);
+    } else {
+        admits = ledger_untouched_between(walked_instructions,
+                                          witness_ledger_account,
+                                          declarer_index,
+                                          consumer_index);
+    }
+    PRINTF("witness_consumer_admits: admits=%d\n", admits);
+    return admits;
+}
+
+// Whether one of the scope's consumer entries admits the consumer.
+static bool scope_consumers_admit(const cs_reset_scope_t *scope,
+                                  const uint8_t *witness_ledger_account,
+                                  size_t declarer_index,
+                                  const cs_instruction_result_t *walked_instructions,
+                                  size_t consumer_index) {
+    bool admits = false;
+    // The entries are alternatives, so the first one that admits settles it.
+    for (size_t d = 0; d < scope->consumer_count && !admits; d++) {
+        if (!discriminator_prefix_matches(&scope->consumers[d],
+                                          &walked_instructions[consumer_index])) {
+            PRINTF("scope_consumers_admit: entry %d prefix does not match\n", (int) d);
+        } else if (scope->has_witness) {
+            PRINTF("scope_consumers_admit: entry %d prefix matches, checking witness\n", (int) d);
+            admits = witness_consumer_admits(&scope->consumers[d],
+                                             witness_ledger_account,
+                                             declarer_index,
+                                             walked_instructions,
+                                             consumer_index);
+        } else {
+            PRINTF("scope_consumers_admit: consumer matches entry %d\n", (int) d);
+            admits = true;
+        }
+    }
+    PRINTF("scope_consumers_admit: admits=%d\n", admits);
+    return admits;
+}
+
 // Whether a reset's scope lets this consumer rely on it. Some resets only hold for one
 // program's own entry points: a ledger snapshot means nothing to any other program,
 // which still sees the account's full balance.
 static bool reset_scope_admits(const cs_reset_scope_t *scope,
-                               const cs_instruction_result_t *consumer) {
-    // An unscoped reset changed the account itself, so it holds for anyone.
+                               const uint8_t *witness_ledger_account,
+                               size_t declarer_index,
+                               const cs_instruction_result_t *walked_instructions,
+                               size_t consumer_index) {
+    bool admits = false;
     if (scope == NULL) {
-        return true;
-    }
-    // The program is the whole point of a scope, so one without it narrows to nothing.
-    if (!scope->has_program_id) {
+        // An unscoped reset changed the account itself, so it holds for anyone.
+        PRINTF("reset_scope_admits: unscoped reset holds for any consumer\n");
+        admits = true;
+    } else if (!scope->has_program_id) {
+        // The program is the whole point of a scope, so one without it narrows to nothing.
         PRINTF("reset_scope_admits: scope carries no program id, admits nothing\n");
-        return false;
-    }
-    if (memcmp(scope->scope_program_id, consumer->template->program_id, PUBKEY_SIZE) != 0) {
+    } else if (memcmp(scope->scope_program_id,
+                      walked_instructions[consumer_index].template->program_id,
+                      PUBKEY_SIZE) != 0) {
         PRINTF("reset_scope_admits: consumer program is out of scope\n");
-        return false;
-    }
-    // Naming the program but no instruction admits all of that program's instructions.
-    if (scope->discriminator_count == 0) {
+    } else if (scope->consumer_count == 0 && !scope->has_witness) {
+        // Naming the program but no instruction admits all of that program's instructions.
         PRINTF("reset_scope_admits: any instruction of the scoped program\n");
-        return true;
+        admits = true;
+    } else {
+        admits = scope_consumers_admit(scope,
+                                       witness_ledger_account,
+                                       declarer_index,
+                                       walked_instructions,
+                                       consumer_index);
     }
-    // Otherwise the consumer's data has to begin with one of the listed prefixes; the
-    // list is alternatives, so the first match settles it.
-    for (size_t d = 0; d < scope->discriminator_count; d++) {
-        // An empty prefix matches every instruction, and keeps NULL out of memcmp.
-        if (scope->discriminators[d].size == 0) {
-            PRINTF("reset_scope_admits: empty discriminator %d matches\n", (int) d);
-            return true;
-        }
-        if (consumer->instruction_data_size >= scope->discriminators[d].size &&
-            memcmp(consumer->instruction_data,
-                   scope->discriminators[d].data,
-                   scope->discriminators[d].size) == 0) {
-            PRINTF("reset_scope_admits: consumer matches discriminator %d\n", (int) d);
-            return true;
-        }
-    }
-    PRINTF("reset_scope_admits: consumer matches no scoped discriminator\n");
-    return false;
+    PRINTF("reset_scope_admits: consumer %d admits=%d\n", (int) consumer_index, admits);
+    return admits;
 }
 
 // Whether one reset declaration vouches for this account, towards the instruction at
 // `leg_owner_index` resting a leg on it, at a junction starting on `junction_index`.
 static bool safe_account_entry_covers(const safe_account_t *entry,
                                       const value_domain_t *domain,
-                                      const cs_instruction_result_t *leg_owner,
+                                      const cs_instruction_result_t *walked_instructions,
                                       size_t leg_owner_index,
                                       bool owner_reads_balance,
                                       size_t junction_index) {
@@ -1462,14 +1573,18 @@ static bool safe_account_entry_covers(const safe_account_t *entry,
     PRINTF("safe_account_entry_covers: reset declared at %d is in time for leg owner %d\n",
            (int) entry->declarer_index,
            (int) leg_owner_index);
-    return reset_scope_admits(entry->scope, leg_owner);
+    return reset_scope_admits(entry->scope,
+                              entry->witness_ledger_account,
+                              entry->declarer_index,
+                              walked_instructions,
+                              leg_owner_index);
 }
 
 // Whether anything in the transaction vouches for this account towards one instruction
 // resting a symbolic leg on it.
 static bool safe_account_admits(const merge_scratch_t *scratch,
                                 const value_domain_t *domain,
-                                const cs_instruction_result_t *leg_owner,
+                                const cs_instruction_result_t *walked_instructions,
                                 size_t leg_owner_index,
                                 bool owner_reads_balance,
                                 size_t junction_index) {
@@ -1477,7 +1592,7 @@ static bool safe_account_admits(const merge_scratch_t *scratch,
     for (size_t s = 0; s < scratch->safe_account_count; s++) {
         if (safe_account_entry_covers(&scratch->safe_accounts[s],
                                       domain,
-                                      leg_owner,
+                                      walked_instructions,
                                       leg_owner_index,
                                       owner_reads_balance,
                                       junction_index)) {
@@ -1500,7 +1615,7 @@ static bool guarded_account_is_vouched(const merge_scratch_t *scratch,
     bool vouched = true;
     if (guarded->survivor_owns_leg && !safe_account_admits(scratch,
                                                            &guarded->domain,
-                                                           &walked_instructions[survivor_index],
+                                                           walked_instructions,
                                                            survivor_index,
                                                            guarded->survivor_reads_balance,
                                                            junction_index)) {
@@ -1509,7 +1624,7 @@ static bool guarded_account_is_vouched(const merge_scratch_t *scratch,
     }
     if (guarded->consumed_owns_leg && !safe_account_admits(scratch,
                                                            &guarded->domain,
-                                                           &walked_instructions[consumed_index],
+                                                           walked_instructions,
                                                            consumed_index,
                                                            guarded->consumed_reads_balance,
                                                            junction_index)) {
@@ -1527,22 +1642,20 @@ static bool entry_covers_a_leg_owner(const safe_account_t *entry,
                                      size_t consumed_index,
                                      size_t junction_index) {
     bool covers = false;
-    if (guarded->survivor_owns_leg &&
-        safe_account_entry_covers(entry,
-                                  &guarded->domain,
-                                  &walked_instructions[survivor_index],
-                                  survivor_index,
-                                  guarded->survivor_reads_balance,
-                                  junction_index)) {
+    if (guarded->survivor_owns_leg && safe_account_entry_covers(entry,
+                                                                &guarded->domain,
+                                                                walked_instructions,
+                                                                survivor_index,
+                                                                guarded->survivor_reads_balance,
+                                                                junction_index)) {
         covers = true;
     }
-    if (guarded->consumed_owns_leg &&
-        safe_account_entry_covers(entry,
-                                  &guarded->domain,
-                                  &walked_instructions[consumed_index],
-                                  consumed_index,
-                                  guarded->consumed_reads_balance,
-                                  junction_index)) {
+    if (guarded->consumed_owns_leg && safe_account_entry_covers(entry,
+                                                                &guarded->domain,
+                                                                walked_instructions,
+                                                                consumed_index,
+                                                                guarded->consumed_reads_balance,
+                                                                junction_index)) {
         covers = true;
     }
     PRINTF("entry_covers_a_leg_owner: covers=%d\n", covers);
@@ -2503,7 +2616,11 @@ static bool condition_account_used_elsewhere(const cs_instruction_result_t *walk
             }
         }
         for (size_t a = 0; a < walked_instructions[i].account_count; a++) {
-            if (memcmp(walked_instructions[i].accounts[a], target, PUBKEY_SIZE) == 0) {
+            if (walked_instructions[i].accounts[a] == NULL) {
+                PRINTF("condition_account_used_elsewhere: instruction %d slot %d unknown\n",
+                       (int) i,
+                       (int) a);
+            } else if (memcmp(walked_instructions[i].accounts[a], target, PUBKEY_SIZE) == 0) {
                 PRINTF("condition_account_used_elsewhere: instruction %d lists it raw\n", (int) i);
                 return true;
             }
@@ -2578,7 +2695,9 @@ static bool instruction_displays_account(const cs_instruction_result_t *item,
 static bool instruction_lists_account_raw(const cs_instruction_result_t *item,
                                           const uint8_t *account) {
     for (size_t a = 0; a < item->account_count; a++) {
-        if (memcmp(item->accounts[a], account, PUBKEY_SIZE) == 0) {
+        if (item->accounts[a] == NULL) {
+            PRINTF("instruction_lists_account_raw: raw slot %d unknown\n", (int) a);
+        } else if (memcmp(item->accounts[a], account, PUBKEY_SIZE) == 0) {
             PRINTF("instruction_lists_account_raw: raw slot %d lists the account\n", (int) a);
             return true;
         }
@@ -2602,7 +2721,13 @@ static bool survivor_folds_scoped_consumer(size_t current_index,
     }
     for (size_t k = 0; k < count; k++) {
         if (scratch->states[survivor_index].merged_from[k] &&
-            reset_scope_admits(scope, &walked_instructions[k])) {
+            reset_scope_admits(scope,
+                               walked_instructions[current_index]
+                                   .resolved_resets[reset_index]
+                                   .witness_ledger_account,
+                               current_index,
+                               walked_instructions,
+                               k)) {
             PRINTF("survivor_folds_scoped_consumer: survivor %d folded in scoped consumer %d\n",
                    (int) survivor_index,
                    (int) k);

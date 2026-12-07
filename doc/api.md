@@ -925,6 +925,22 @@ A reset carrying `RESET_SCOPE` serves the safe-account set alone. It establishes
 balance and drops any balance already held for the account, and its `RESET_VALUE` is ignored:
 what it vouches for is the scope.
 
+A `RESET_SCOPE` is plain or witnessed:
+
+- A plain scope carries `SCOPE_PROGRAM_ID` (`0x01`) and zero or more `SCOPE_DISCRIMINATOR`
+  (`0x02`).
+- A witnessed scope carries `SCOPE_PROGRAM_ID` (`0x01`), one `WITNESS_RESET_INDEX` (`0x03`) and
+  at least one `WITNESS_CONSUMER` (`0x04`), and no `SCOPE_DISCRIMINATOR`. `WITNESS_RESET_INDEX`
+  is the slot of the ledger in the declaring instruction. A `WITNESS_CONSUMER` is the slot of
+  the ledger in the consumer (1 byte), followed by a discriminator prefix of 0 to 8 bytes.
+
+The device refuses any other combination with `6CD0`. A witnessed scope admits a consumer only
+when its program and a `WITNESS_CONSUMER` prefix match, the address at that slot of the consumer
+equals the declared ledger, and no instruction between the two lists the ledger as writable. An
+unknown address matches nothing. A writable slot with an unknown address, between the two
+instructions, counts as a write to the ledger. A `WITNESS_RESET_INDEX` out of range of the
+declaring instruction refuses the transaction at [FINALIZE](#finalize-generic-clear-signing).
+
 ##### Command
 
 | _CLA_ | _INS_ | _P1_ | _P2_                      |   _Lc_   | _Le_ |

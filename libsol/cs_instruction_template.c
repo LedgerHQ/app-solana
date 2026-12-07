@@ -42,15 +42,15 @@ static void free_hide_rule_owned_buffers(cs_hide_rule_t *rule) {
 static void free_account_reset_owned_buffers(cs_account_reset_t *reset) {
     free_stored_value(&reset->reset_value.value);
     free_stored_value(&reset->token.value);
-    for (size_t d = 0; d < reset->scope.discriminator_count; d++) {
-        if (reset->scope.discriminators[d].data != NULL) {
-            APP_MEM_FREE_AND_NULL((void **) &reset->scope.discriminators[d].data);
+    for (size_t d = 0; d < reset->scope.consumer_count; d++) {
+        if (reset->scope.consumers[d].discriminator != NULL) {
+            APP_MEM_FREE_AND_NULL((void **) &reset->scope.consumers[d].discriminator);
         }
     }
-    if (reset->scope.discriminators != NULL) {
-        APP_MEM_FREE_AND_NULL((void **) &reset->scope.discriminators);
+    if (reset->scope.consumers != NULL) {
+        APP_MEM_FREE_AND_NULL((void **) &reset->scope.consumers);
     }
-    reset->scope.discriminator_count = 0;
+    reset->scope.consumer_count = 0;
 }
 
 // Free every heap buffer a template owns; leaves the template block itself intact.
@@ -841,36 +841,40 @@ int cs_instruction_template_add_account_reset(const cs_account_reset_t *reset) {
     }
     if (reset->has_scope) {
         slot->scope.has_program_id = reset->scope.has_program_id;
+        slot->scope.has_witness = reset->scope.has_witness;
+        slot->scope.witness_reset_index = reset->scope.witness_reset_index;
+        PRINTF("cs_instruction_template_add_account_reset: scope has_witness=%d\n",
+               reset->scope.has_witness);
         if (reset->scope.has_program_id) {
             memcpy(slot->scope.scope_program_id, reset->scope.scope_program_id, PUBKEY_SIZE);
         }
-        if (reset->scope.discriminator_count > 0) {
-            if (!APP_MEM_CALLOC(
-                    (void **) &slot->scope.discriminators,
-                    reset->scope.discriminator_count * sizeof(*slot->scope.discriminators))) {
-                PRINTF(
-                    "cs_instruction_template_add_account_reset: discriminator array alloc "
-                    "failed\n");
+        if (reset->scope.consumer_count > 0) {
+            if (!APP_MEM_CALLOC((void **) &slot->scope.consumers,
+                                reset->scope.consumer_count * sizeof(*slot->scope.consumers))) {
+                PRINTF("cs_instruction_template_add_account_reset: consumer array alloc failed\n");
                 free_account_reset_owned_buffers(slot);
                 return -1;
             }
             // Set the count before filling data so a mid-loop failure frees cleanly.
-            slot->scope.discriminator_count = reset->scope.discriminator_count;
-            for (size_t d = 0; d < reset->scope.discriminator_count; d++) {
-                if (reset->scope.discriminators[d].size == 0) {
+            slot->scope.consumer_count = reset->scope.consumer_count;
+            for (size_t d = 0; d < reset->scope.consumer_count; d++) {
+                slot->scope.consumers[d].consumer_account_index = reset->scope.consumers[d]
+                                                                      .consumer_account_index;
+                if (reset->scope.consumers[d].discriminator_size == 0) {
                     continue;
                 }
-                if (!APP_MEM_CALLOC((void **) &slot->scope.discriminators[d].data,
-                                    reset->scope.discriminators[d].size)) {
+                if (!APP_MEM_CALLOC((void **) &slot->scope.consumers[d].discriminator,
+                                    reset->scope.consumers[d].discriminator_size)) {
                     PRINTF(
                         "cs_instruction_template_add_account_reset: discriminator alloc failed\n");
                     free_account_reset_owned_buffers(slot);
                     return -1;
                 }
-                memcpy(slot->scope.discriminators[d].data,
-                       reset->scope.discriminators[d].data,
-                       reset->scope.discriminators[d].size);
-                slot->scope.discriminators[d].size = reset->scope.discriminators[d].size;
+                memcpy(slot->scope.consumers[d].discriminator,
+                       reset->scope.consumers[d].discriminator,
+                       reset->scope.consumers[d].discriminator_size);
+                slot->scope.consumers[d].discriminator_size = reset->scope.consumers[d]
+                                                                  .discriminator_size;
             }
         }
     }
